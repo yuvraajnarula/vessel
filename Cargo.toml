@@ -1,7 +1,7 @@
 [package]
 name = "vessel"
 version = "0.1.0"
-edition = "2026"
+edition = "2021"
 description = "A developer-grade container runtime"
 license = "MIT"
 
