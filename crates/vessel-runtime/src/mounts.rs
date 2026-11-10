@@ -78,7 +78,10 @@ pub fn parse_mount(
             "rslave" => propagation = Some(MsFlags::MS_SLAVE | MsFlags::MS_REC),
             "unbindable" => propagation = Some(MsFlags::MS_UNBINDABLE),
             "runbindable" => propagation = Some(MsFlags::MS_UNBINDABLE | MsFlags::MS_REC),
+            // devpts requires newinstance as a mount option, not an fstab
+            // flag; pass it through as filesystem data.
             "defaults" | "seclabel" => {}
+            "newinstance" => data.push(option.to_string()),
             option if option.contains('=') => data.push(option.to_string()),
             other => {
                 return Err(VesselError::InvalidArgument(format!(
@@ -179,6 +182,25 @@ mod tests {
     fn rejects_relative_and_traversing_destinations() {
         assert!(parse_mount(Path::new("proc"), None, Some("proc"), &[]).is_err());
         assert!(parse_mount(Path::new("/a/../b"), None, Some("tmpfs"), &[]).is_err());
+    }
+
+    #[test]
+    fn passes_devpts_newinstance_as_data() {
+        let mount = parse_mount(
+            Path::new("/dev/pts"),
+            Some(Path::new("devpts")),
+            Some("devpts"),
+            &[
+                "newinstance".into(),
+                "ptmxmode=0666".into(),
+                "mode=0620".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            mount.data.as_deref(),
+            Some("newinstance,ptmxmode=0666,mode=0620")
+        );
     }
 
     #[test]
