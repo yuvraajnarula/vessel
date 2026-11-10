@@ -4,8 +4,9 @@
 //! code, so the same care applies as in `child.rs`: no `?`, `panic!`, `unwrap`
 //! or `expect` in those paths.
 
+use std::io::Write;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -24,8 +25,17 @@ macro_rules! hook_try {
 
 /// Runs hooks from the runtime's (host) namespaces.
 pub fn run_host_hooks(hooks: &[HookSpec], bundle: &Path) -> Result<(), VesselError> {
+    run_host_hooks_with_state(hooks, bundle, None)
+}
+
+/// Runs host hooks, passing an OCI state document on stdin.
+pub fn run_host_hooks_with_state(
+    hooks: &[HookSpec],
+    bundle: &Path,
+    state: Option<&str>,
+) -> Result<(), VesselError> {
     for hook in hooks {
-        run_hook(hook, bundle)?;
+        run_hook(hook, bundle, state)?;
     }
     Ok(())
 }
@@ -33,6 +43,15 @@ pub fn run_host_hooks(hooks: &[HookSpec], bundle: &Path) -> Result<(), VesselErr
 /// Runs hooks from inside the container namespaces (still before or after
 /// pivot_root depending on the hook phase).
 pub fn run_child_hooks(hooks: &[HookSpec], cwd: &Path) -> Result<(), VesselError> {
+    run_child_hooks_with_state(hooks, cwd, None)
+}
+
+/// Runs container-namespace hooks, passing an OCI state document on stdin.
+pub fn run_child_hooks_with_state(
+    hooks: &[HookSpec],
+    cwd: &Path,
+    state: Option<&str>,
+) -> Result<(), VesselError> {
     for hook in hooks {
         if !hook.path.is_absolute() {
             return Err(VesselError::RuntimeSetup(format!(
@@ -53,10 +72,19 @@ pub fn run_child_hooks(hooks: &[HookSpec], cwd: &Path) -> Result<(), VesselError
                 command.env(key, value);
             }
         }
+        command.stdin(Stdio::piped());
         let mut child = hook_try!(
             format!("cannot start hook {}", hook.path.display()),
             command.spawn()
         );
+        if let Some(state) = state {
+            if let Some(mut stdin) = child.stdin.take() {
+                hook_try!(
+                    format!("cannot write state to hook {}", hook.path.display()),
+                    stdin.write_all(state.as_bytes())
+                );
+            }
+        }
         let status = hook_try!(
             format!("cannot wait for hook {}", hook.path.display()),
             wait_with_timeout(&mut child, hook.timeout_seconds)
@@ -75,7 +103,7 @@ pub fn run_child_hooks(hooks: &[HookSpec], cwd: &Path) -> Result<(), VesselError
     Ok(())
 }
 
-fn run_hook(hook: &HookSpec, bundle: &Path) -> Result<(), VesselError> {
+fn run_hook(hook: &HookSpec, bundle: &Path, state: Option<&str>) -> Result<(), VesselError> {
     if !hook.path.is_absolute() {
         return Err(VesselError::RuntimeSetup(format!(
             "hook path {} is not absolute",
@@ -95,12 +123,23 @@ fn run_hook(hook: &HookSpec, bundle: &Path) -> Result<(), VesselError> {
             command.env(key, value);
         }
     }
+    command.stdin(Stdio::piped());
     let mut child = command.spawn().map_err(|error| {
         VesselError::RuntimeSetup(format!(
             "cannot start hook {}: {error}",
             hook.path.display()
         ))
     })?;
+    if let Some(state) = state {
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(state.as_bytes()).map_err(|error| {
+                VesselError::RuntimeSetup(format!(
+                    "cannot write state to hook {}: {error}",
+                    hook.path.display()
+                ))
+            })?;
+        }
+    }
     let status = wait_with_timeout(&mut child, hook.timeout_seconds)?;
     if !status.success() {
         return Err(VesselError::RuntimeSetup(format!(
