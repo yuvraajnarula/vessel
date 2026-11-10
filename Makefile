@@ -21,8 +21,10 @@ test-e2e: build
 	bash tests/e2e/run.sh
 
 # Root-only tests. They never touch the developer's real Vessel state.
+# This is the only target allowed to need root (AGENTS.md).
 test-root: build
 	sudo -E env VESSEL_ROOT=$(VESSEL_TEST_ROOT) PATH="$(PATH)" $(CARGO) test -- --ignored --test-threads=1
+	sudo -E env VESSEL_ROOT=$(VESSEL_TEST_ROOT) PATH="$(PATH)" VESSEL_BIN=$(CURDIR)/target/debug/vessel bash tests/security/run.sh
 
 lint: fmt-check clippy
 

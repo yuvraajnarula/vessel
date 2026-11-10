@@ -9,10 +9,12 @@ only when its acceptance check passes. Record decisions in `docs/adr/`.
 
 ## Current phase
 
-**Phase 2: workspace, state and cgroup limits** (tasks 2.1-2.8) is complete and
-verified as root. Phase 3 (isolation and security defaults) is next. DG1 was
-answered on 2026-11-10: rootful-first as planned, with rootless designed in for
-phase 10 (ADR 0005).
+**Phase 3: isolation and security defaults.** Tasks 3.1-3.9 are complete and
+verified as root (ADR 0008). Task 3.10 (`vessel-oci`) remains: the runtime
+already supports OCI mount plans, lifecycle hooks and a create/start pause FIFO,
+but the `vessel-oci` binary and the external runtime-tools validation are still
+missing. Do not start phase 4 until 3.10 passes. DG1 was answered on 2026-11-10:
+rootful-first as planned, with rootless designed in for phase 10 (ADR 0005).
 
 ## Repository layout
 
@@ -28,6 +30,7 @@ phase 10 (ADR 0005).
 | `crates/vessel-mcp/` | MCP server stub (phase 9) |
 | `crates/vessel/tests/root_smoke.rs` | root-only tests, marked `#[ignore]` |
 | `tests/e2e/run.sh` | unprivileged CLI end-to-end checks |
+| `tests/security/run.sh` | adversarial isolation checks, root-only (task 3.9) |
 | `docs/adr/` | architecture decision records |
 | `docs/benchmarks.md` | baseline and performance numbers |
 
@@ -36,9 +39,8 @@ phase 10 (ADR 0005).
 ```bash
 make build          # debug build
 make release        # release build
-make lint           # cargo fmt --check + cargo clippy -D warnings
-make test           # unit tests + unprivileged e2e
-make test-root      # sudo tests with an isolated VESSEL_ROOT
+make lint           # cargo fmt --check + cargo clippy -D warningsmake test       # unit tests + unprivileged e2e
+make test-root      # sudo tests plus the adversarial security suite, isolated VESSEL_ROOT
 sudo -E env HOME="$HOME" make baseline   # 100-run timing baseline
 cargo test          # unit tests only
 ```

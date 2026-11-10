@@ -197,16 +197,17 @@ kill -9 <vessel pid> mid-run, then `vessel ps -a`  # container marked dead/exite
 
 **Goal:** a container can't trivially escape. No API exists yet, so get this right first.
 
-- [ ] 3.1 Add IPC, network (empty netns, loopback up) and cgroup namespaces. Optionally time namespace behind a flag.
-- [ ] 3.2 **Capabilities.** Default set = Docker's 14: `CHOWN DAC_OVERRIDE FSETID FOWNER MKNOD NET_RAW SETGID SETUID SETFCAP SETPCAP NET_BIND_SERVICE SYS_CHROOT KILL AUDIT_WRITE` (keeps ordinary images working). `--cap-drop ALL` and `--cap-add X` supported. A `strict` profile (drop all) is used for agent callers in phase 9. Clear bounding, inheritable, permitted, effective and ambient sets properly.
-- [ ] 3.3 `PR_SET_NO_NEW_PRIVS` on by default (`--allow-new-privs` to disable).
-- [ ] 3.4 **Seccomp** with the `seccompiler` crate, using Docker's default profile (vendor moby's `default.json`; it is Apache-2.0, so keep attribution). Load after `no_new_privs`, as the last step before exec. Support `--seccomp unconfined|<file>`.
-- [ ] 3.5 Masked paths (bind `/dev/null` or tmpfs over): `/proc/kcore`, `/proc/keys`, `/proc/timer_list`, `/proc/sched_debug`, `/proc/scsi`, `/sys/firmware`. Read-only paths: `/proc/asound`, `/proc/bus`, `/proc/fs`, `/proc/irq`, `/proc/sys`, `/proc/sysrq-trigger`.
-- [ ] 3.6 `--read-only` rootfs (remount `MS_RDONLY`), with tmpfs for `/tmp`, `/run`.
-- [ ] 3.7 Landlock as an optional extra layer (kernel 5.13+): per-path rules behind `--landlock` (spike; skip if the crate is awkward).
-- [ ] 3.8 `--privileged` exists but is **denied by default policy** (phase 9 makes that real; for now it logs a loud warning).
-- [ ] 3.9 Adversarial test suite in `tests/security/`: each test runs a command inside a container and asserts it is refused.
+- [x] 3.1 Add IPC, network (empty netns, loopback up) and cgroup namespaces. Optionally time namespace behind a flag.
+- [x] 3.2 **Capabilities.** Default set = Docker's 14: `CHOWN DAC_OVERRIDE FSETID FOWNER MKNOD NET_RAW SETGID SETUID SETFCAP SETPCAP NET_BIND_SERVICE SYS_CHROOT KILL AUDIT_WRITE` (keeps ordinary images working). `--cap-drop ALL` and `--cap-add X` supported. A `strict` profile (drop all) is used for agent callers in phase 9. Clear bounding, inheritable, permitted, effective and ambient sets properly.
+- [x] 3.3 `PR_SET_NO_NEW_PRIVS` on by default (`--allow-new-privs` to disable).
+- [x] 3.4 **Seccomp** with the `seccompiler` crate, using Docker's default profile (vendor moby's `default.json`; it is Apache-2.0, so keep attribution). Load after `no_new_privs`, as the last step before exec. Support `--seccomp unconfined|<file>`.
+- [x] 3.5 Masked paths (bind `/dev/null` or tmpfs over): `/proc/kcore`, `/proc/keys`, `/proc/timer_list`, `/proc/sched_debug`, `/proc/scsi`, `/sys/firmware`. Read-only paths: `/proc/asound`, `/proc/bus`, `/proc/fs`, `/proc/irq`, `/proc/sys`, `/proc/sysrq-trigger`.
+- [x] 3.6 `--read-only` rootfs (remount `MS_RDONLY`), with tmpfs for `/tmp`, `/run`.
+- [x] 3.7 Landlock as an optional extra layer (kernel 5.13+): per-path rules behind `--landlock` (spike; skip if the crate is awkward).
+- [x] 3.8 `--privileged` exists but is **denied by default policy** (phase 9 makes that real; for now it logs a loud warning).
+- [x] 3.9 Adversarial test suite in `tests/security/`: each test runs a command inside a container and asserts it is refused.
 - [ ] 3.10 **OCI runtime interface (moved up from phase 13).** Build `vessel-oci`, a thin binary over `vessel-runtime` implementing `create | start | state | kill | delete` for an OCI bundle (`config.json`, using the `oci-spec` crate), including lifecycle hooks (`createRuntime`, `createContainer`, `startContainer`, `poststart`, `poststop`) and the `features` output. This lets Docker, Podman and containerd drive Vessel's runtime early, and gives you the OCI `runtime-tools` validation suite as an external correctness test. Record pass/fail counts in `docs/COMPAT.md`.
+  Runtime groundwork (OCI mount list, lifecycle hooks, create/start pause FIFO and the launcher readiness pipe) is in place. The `vessel-oci` binary and the external validation run remain; this environment has no Go toolchain, so the acceptance counts could not be produced yet.
 
 **Acceptance (all must fail inside the container):**
 ```bash
