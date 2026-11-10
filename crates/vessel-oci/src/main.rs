@@ -81,7 +81,7 @@ fn try_main() -> Result<()> {
     match cli.command {
         Command::Create { bundle, id } => {
             let state_dir = cli.root.join(&id);
-            create(&state_dir, &cli.root, &bundle, &id)?;
+            create(&cli.root, &state_dir, &bundle, &id)?;
         }
         Command::Start { id } => {
             let state_dir = cli.root.join(&id);
