@@ -151,6 +151,7 @@ impl Engine {
             set_hostname: true,
             command,
             env: Vec::new(),
+            default_env: true,
             cwd: PathBuf::from("/"),
             user: None,
             no_init: options.no_init,
@@ -169,8 +170,12 @@ impl Engine {
             oom_score_adj: None,
             sysctls: Vec::new(),
             pause_fifo: None,
+            create_gate: None,
+            detach: false,
             create_container_hooks: Vec::new(),
+            create_container_hook_state: None,
             start_hooks: Vec::new(),
+            start_hook_state: None,
         };
         let handle = match spawn(&spec) {
             Ok(handle) => handle,
@@ -466,6 +471,27 @@ mod tests {
             limits: CgroupLimits::default(),
             security: vessel_core::config::ContainerSecurity::default(),
         }
+    }
+
+    #[test]
+    fn default_profile_compiles_a_seccomp_filter() {
+        let (security, compiled) = resolve_security(ContainerSecurity::default()).unwrap();
+        assert_eq!(security.capabilities.len(), 14);
+        assert!(security.no_new_privs);
+        assert!(compiled.is_some(), "the default profile must compile");
+    }
+
+    #[test]
+    fn privileged_profile_opens_everything() {
+        let (security, compiled) = resolve_security(ContainerSecurity {
+            privileged: true,
+            ..ContainerSecurity::default()
+        })
+        .unwrap();
+        assert_eq!(security.capabilities.len(), caps::ALL_CAPABILITIES.len());
+        assert!(!security.no_new_privs);
+        assert_eq!(security.seccomp, SeccompPolicy::Unconfined);
+        assert!(compiled.is_none());
     }
 
     #[test]
