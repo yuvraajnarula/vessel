@@ -1,0 +1,5 @@
+# Clippy configuration shared by every crate.
+# Keep the MSRV in sync with docs/ARCHITECTURE.md when one is declared.
+avoid-breaking-exported-api = false
+too-many-arguments-threshold = 8
+type-complexity-threshold = 250

@@ -24,7 +24,13 @@ pub enum Commands {
     },
     Pull {
         image: String,
-    }, // <-- Added the missing comma here to separate the variants!
+    },
     Ps,
     Images,
+    /// Check whether this host can run Vessel containers.
+    Doctor {
+        /// Print one JSON document instead of a human-readable table.
+        #[arg(long)]
+        json: bool,
+    },
 }

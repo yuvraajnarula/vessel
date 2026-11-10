@@ -1,0 +1,45 @@
+.PHONY: all build release test test-unit test-e2e test-root lint fmt fmt-check clippy doctor baseline clean
+
+CARGO ?= cargo
+VESSEL_TEST_ROOT ?= /var/lib/vessel-test
+
+all: lint test
+
+build:
+	$(CARGO) build
+
+release:
+	$(CARGO) build --release
+
+# Default suite: everything that does not need root.
+test: test-unit test-e2e
+
+test-unit: build
+	$(CARGO) test
+
+test-e2e: build
+	bash tests/e2e/run.sh
+
+# Root-only tests. They never touch the developer's real Vessel state.
+test-root: build
+	sudo -E env VESSEL_ROOT=$(VESSEL_TEST_ROOT) PATH="$(PATH)" $(CARGO) test -- --ignored
+
+lint: fmt-check clippy
+
+fmt:
+	$(CARGO) fmt
+
+fmt-check:
+	$(CARGO) fmt --check
+
+clippy:
+	$(CARGO) clippy --all-targets --all-features -- -D warnings
+
+doctor: build
+	./target/debug/vessel doctor
+
+baseline:
+	bash scripts/bench-baseline.sh
+
+clean:
+	$(CARGO) clean
