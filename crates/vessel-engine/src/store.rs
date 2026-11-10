@@ -1,0 +1,454 @@
+//! Per-container state on disk.
+//!
+//! Layout: `<data-root>/containers/<id>/{config.json,state.json}`.
+//! Writes are atomic (temp file, fsync, rename, fsync directory). A global
+//! `flock` serialises create/remove and name checks; each container has its own
+//! lock for state updates. Readers rely on atomic renames, so they never see a
+//! partial document.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use nix::fcntl::{Flock, FlockArg};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
+use vessel_core::config::{Container, ContainerConfig, ContainerState};
+use vessel_core::error::VesselError;
+use vessel_core::id::is_full_id;
+
+const CONFIG_FILE: &str = "config.json";
+const STATE_FILE: &str = "state.json";
+const LOCK_FILE: &str = "lock";
+
+pub struct ContainerStore {
+    root: PathBuf,
+}
+
+impl ContainerStore {
+    pub fn new(root: PathBuf) -> Self {
+        ContainerStore { root }
+    }
+
+    pub fn open_default() -> Self {
+        ContainerStore::new(vessel_core::paths::containers_dir())
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Creates the container directory and its initial records. Refuses a name
+    /// that is still in use by any container, including an exited one.
+    pub fn create(
+        &self,
+        config: &ContainerConfig,
+        state: &ContainerState,
+    ) -> Result<(), VesselError> {
+        if !is_full_id(&config.id) {
+            return Err(VesselError::Internal(format!(
+                "generated invalid container id {:?}",
+                config.id
+            )));
+        }
+        self.ensure_root()?;
+        let _lock = self.lock_global()?;
+
+        for existing in self.scan_configs()? {
+            if existing.name == config.name {
+                return Err(VesselError::ContainerNameConflict(config.name.clone()));
+            }
+        }
+
+        let directory = self.root.join(&config.id);
+        if directory.exists() {
+            return Err(VesselError::Internal(format!(
+                "container directory {} already exists",
+                directory.display()
+            )));
+        }
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .map_err(|error| {
+                VesselError::Filesystem(format!(
+                    "cannot create container directory {}: {error}",
+                    directory.display()
+                ))
+            })?;
+
+        if let Err(error) = write_json(&directory, CONFIG_FILE, config)
+            .and_then(|()| write_json(&directory, STATE_FILE, state))
+            .and_then(|()| sync_dir(&directory))
+        {
+            let _ = fs::remove_dir_all(&directory);
+            return Err(error);
+        }
+        sync_dir(&self.root)?;
+        Ok(())
+    }
+
+    /// Loads every well-formed container. Corrupt directories are logged and
+    /// skipped so one bad record cannot break `vessel ps`.
+    pub fn list(&self) -> Result<Vec<Container>, VesselError> {
+        if !self.root.exists() {
+            return Ok(Vec::new());
+        }
+        let mut containers = Vec::new();
+        let entries = fs::read_dir(&self.root).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot read container store {}: {error}",
+                self.root.display()
+            ))
+        })?;
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    tracing::warn!(%error, "cannot read container store entry");
+                    continue;
+                }
+            };
+            let name = entry.file_name();
+            let Some(id) = name.to_str() else {
+                continue;
+            };
+            if !is_full_id(id) || !entry.path().is_dir() {
+                continue;
+            }
+            match self.load_dir(&entry.path()) {
+                Ok(container) => containers.push(container),
+                Err(error) => {
+                    tracing::warn!(id, %error, "skipping unreadable container record");
+                }
+            }
+        }
+        containers.sort_by(|a, b| {
+            b.config
+                .created_at
+                .cmp(&a.config.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(containers)
+    }
+
+    /// Finds by full ID, name, or an unambiguous ID prefix.
+    pub fn find(&self, selector: &str) -> Result<Container, VesselError> {
+        if selector.is_empty() {
+            return Err(VesselError::InvalidArgument(
+                "container identifier is empty".into(),
+            ));
+        }
+        let containers = self.list()?;
+        if let Some(found) = containers
+            .iter()
+            .find(|container| container.id == selector || container.name == selector)
+        {
+            return Ok(found.clone());
+        }
+
+        let matches: Vec<&Container> = containers
+            .iter()
+            .filter(|container| container.id.starts_with(selector))
+            .collect();
+        match matches.as_slice() {
+            [found] => Ok((*found).clone()),
+            [] => Err(VesselError::ContainerNotFound(selector.to_string())),
+            _ => Err(VesselError::InvalidArgument(format!(
+                "container identifier {selector:?} is ambiguous"
+            ))),
+        }
+    }
+
+    /// Replaces `state.json` under the container's lock.
+    pub fn update_state(&self, id: &str, state: &ContainerState) -> Result<(), VesselError> {
+        if !is_full_id(id) {
+            return Err(VesselError::InvalidArgument(format!(
+                "invalid container id {id:?}"
+            )));
+        }
+        let directory = self.root.join(id);
+        if !directory.is_dir() {
+            return Err(VesselError::ContainerNotFound(id.to_string()));
+        }
+        let lock = open_lock(&directory.join(LOCK_FILE))?;
+        let _guard = Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, error)| {
+            VesselError::Filesystem(format!("cannot lock container {id}: {error}"))
+        })?;
+        write_json(&directory, STATE_FILE, state)
+    }
+
+    /// Deletes the container directory. The caller must stop it first.
+    pub fn remove(&self, id: &str) -> Result<(), VesselError> {
+        if !is_full_id(id) {
+            return Err(VesselError::InvalidArgument(format!(
+                "invalid container id {id:?}"
+            )));
+        }
+        let _lock = self.lock_global()?;
+        let directory = self.root.join(id);
+        if !directory.is_dir() {
+            return Err(VesselError::ContainerNotFound(id.to_string()));
+        }
+        fs::remove_dir_all(&directory).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot remove container directory {}: {error}",
+                directory.display()
+            ))
+        })?;
+        sync_dir(&self.root)
+    }
+
+    fn ensure_root(&self) -> Result<(), VesselError> {
+        fs::create_dir_all(&self.root).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot create container store {}: {error}",
+                self.root.display()
+            ))
+        })?;
+        fs::set_permissions(&self.root, fs::Permissions::from_mode(0o700)).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot set permissions on {}: {error}",
+                self.root.display()
+            ))
+        })
+    }
+
+    fn lock_global(&self) -> Result<Flock<File>, VesselError> {
+        self.ensure_root()?;
+        let file = open_lock(&self.root.join(".lock"))?;
+        Flock::lock(file, FlockArg::LockExclusive).map_err(|(_, error)| {
+            VesselError::Filesystem(format!(
+                "cannot lock container store {}: {error}",
+                self.root.display()
+            ))
+        })
+    }
+
+    fn load_dir(&self, directory: &Path) -> Result<Container, VesselError> {
+        let config: ContainerConfig = read_json(directory, CONFIG_FILE)?;
+        let state: ContainerState = read_json(directory, STATE_FILE)?;
+        Ok(Container::new(config, state))
+    }
+
+    fn scan_configs(&self) -> Result<Vec<ContainerConfig>, VesselError> {
+        let mut configs = Vec::new();
+        if !self.root.exists() {
+            return Ok(configs);
+        }
+        for entry in fs::read_dir(&self.root).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot read container store {}: {error}",
+                self.root.display()
+            ))
+        })? {
+            let entry = entry.map_err(|error| {
+                VesselError::Filesystem(format!("cannot read container store entry: {error}"))
+            })?;
+            let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !is_full_id(&id) || !entry.path().is_dir() {
+                continue;
+            }
+            match read_json::<ContainerConfig>(&entry.path(), CONFIG_FILE) {
+                Ok(config) => configs.push(config),
+                Err(error) => {
+                    tracing::warn!(id, %error, "skipping unreadable container config");
+                }
+            }
+        }
+        Ok(configs)
+    }
+}
+
+fn open_lock(path: &Path) -> Result<File, VesselError> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+        .map_err(|error| {
+            VesselError::Filesystem(format!("cannot open lock {}: {error}", path.display()))
+        })
+}
+
+fn read_json<T: DeserializeOwned>(directory: &Path, file: &str) -> Result<T, VesselError> {
+    let path = directory.join(file);
+    let bytes = fs::read(&path).map_err(|error| {
+        VesselError::Filesystem(format!("cannot read {}: {error}", path.display()))
+    })?;
+    serde_json::from_slice(&bytes).map_err(|error| {
+        VesselError::Filesystem(format!("cannot parse {}: {error}", path.display()))
+    })
+}
+
+fn write_json<T: Serialize>(directory: &Path, file: &str, value: &T) -> Result<(), VesselError> {
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|error| VesselError::Internal(format!("cannot serialize {file}: {error}")))?;
+    atomic_write(directory, file, &bytes)
+}
+
+fn atomic_write(directory: &Path, file: &str, bytes: &[u8]) -> Result<(), VesselError> {
+    let temporary = directory.join(format!(
+        ".{file}.tmp.{}.{}",
+        std::process::id(),
+        vessel_core::time::now_unix()
+    ));
+    let result = (|| {
+        let mut handle = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)
+            .map_err(|error| {
+                VesselError::Filesystem(format!(
+                    "cannot create temporary file {}: {error}",
+                    temporary.display()
+                ))
+            })?;
+        handle.write_all(bytes).map_err(|error| {
+            VesselError::Filesystem(format!("cannot write {}: {error}", temporary.display()))
+        })?;
+        handle.sync_all().map_err(|error| {
+            VesselError::Filesystem(format!("cannot fsync {}: {error}", temporary.display()))
+        })?;
+        fs::rename(&temporary, directory.join(file)).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot rename {} to {}: {error}",
+                temporary.display(),
+                directory.join(file).display()
+            ))
+        })?;
+        sync_dir(directory)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn sync_dir(directory: &Path) -> Result<(), VesselError> {
+    let handle = File::open(directory).map_err(|error| {
+        VesselError::Filesystem(format!(
+            "cannot open directory {} for fsync: {error}",
+            directory.display()
+        ))
+    })?;
+    handle.sync_all().map_err(|error| {
+        VesselError::Filesystem(format!("cannot fsync {}: {error}", directory.display()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use vessel_core::config::{CgroupLimits, ContainerStatus};
+    use vessel_core::time::now_unix;
+
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    fn temp_store() -> (ContainerStore, PathBuf) {
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "vessel-store-test-{}-{}-{unique}",
+            std::process::id(),
+            now_unix()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        (ContainerStore::new(root.clone()), root)
+    }
+
+    fn config(id: &str, name: &str) -> ContainerConfig {
+        ContainerConfig {
+            id: id.into(),
+            name: name.into(),
+            image: "alpine".into(),
+            rootfs: PathBuf::from("/tmp/rootfs"),
+            command: vec!["/bin/true".into()],
+            hostname: id[..12].into(),
+            no_init: false,
+            remove_on_exit: false,
+            created_at: now_unix(),
+            limits: CgroupLimits::default(),
+        }
+    }
+
+    #[test]
+    fn creates_and_lists_containers() {
+        let (store, root) = temp_store();
+        let id = "a".repeat(64);
+        store
+            .create(&config(&id, "one"), &ContainerState::created())
+            .unwrap();
+        let containers = store.list().unwrap();
+        assert_eq!(containers.len(), 1);
+        assert_eq!(containers[0].id, id);
+        assert_eq!(containers[0].state.status, ContainerStatus::Created);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refuses_duplicate_names() {
+        let (store, root) = temp_store();
+        let first = "a".repeat(64);
+        let second = "b".repeat(64);
+        store
+            .create(&config(&first, "same"), &ContainerState::created())
+            .unwrap();
+        let error = store
+            .create(&config(&second, "same"), &ContainerState::created())
+            .unwrap_err();
+        assert_eq!(error.code(), "E_CONTAINER_NAME_CONFLICT");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn finds_by_name_and_prefix() {
+        let (store, root) = temp_store();
+        let id = format!("{}{}", "a".repeat(63), "b");
+        store
+            .create(&config(&id, "named"), &ContainerState::created())
+            .unwrap();
+        assert_eq!(store.find("named").unwrap().id, id);
+        assert_eq!(store.find(&id[..10]).unwrap().id, id);
+        assert_eq!(
+            store.find("missing").unwrap_err().code(),
+            "E_CONTAINER_NOT_FOUND"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn updates_state_and_removes() {
+        let (store, root) = temp_store();
+        let id = "c".repeat(64);
+        store
+            .create(&config(&id, "stateful"), &ContainerState::created())
+            .unwrap();
+        let mut state = ContainerState::created();
+        state.status = ContainerStatus::Exited;
+        state.exit_code = Some(7);
+        store.update_state(&id, &state).unwrap();
+        assert_eq!(store.find(&id).unwrap().state.exit_code, Some(7));
+        store.remove(&id).unwrap();
+        assert!(store.list().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ignores_junk_directories() {
+        let (store, root) = temp_store();
+        fs::create_dir_all(root.join("not-a-container")).unwrap();
+        store
+            .create(&config(&"d".repeat(64), "real"), &ContainerState::created())
+            .unwrap();
+        assert_eq!(store.list().unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

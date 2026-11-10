@@ -8,10 +8,11 @@
 
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -20,22 +21,16 @@ use nix::mount::{mount, umount2, MntFlags, MsFlags};
 use nix::sched::{unshare, CloneFlags};
 use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
 use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
-use nix::unistd::{chdir, fork, sethostname, ForkResult, Pid};
+use nix::unistd::{chdir, fork, getpid, getppid, sethostname, ForkResult, Pid};
 use std::os::unix::process::CommandExt;
 
-use crate::error::{code_from_wire, VesselError, E_RUNTIME_SETUP};
+use vessel_core::error::{code_from_wire, VesselError, E_RUNTIME_SETUP};
 
 const PROC_SUPER_MAGIC: i64 = 0x9fa0;
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// Everything PID 1 needs to set up and start the payload.
-pub struct ContainerSpec {
-    pub rootfs: PathBuf,
-    pub hostname: String,
-    pub command: Vec<String>,
-    pub no_init: bool,
-}
+use crate::spec::ContainerSpec;
 
 static FORWARD_PID: AtomicI32 = AtomicI32::new(0);
 
@@ -78,13 +73,31 @@ pub fn set_forward_target(pid: Pid) {
     FORWARD_PID.store(pid.as_raw(), Ordering::Relaxed);
 }
 
-/// Runs in the first child: unshare, fork PID 1, wait for it, propagate status.
+/// Runs in the first child: join the cgroup, unshare, fork PID 1, wait for it,
+/// propagate status.
 pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd) -> ! {
+    // If the foreground CLI is killed, the container must not keep running
+    // unsupervised (there is no shim until phase 5). This cascades to PID 1.
+    let cli = getppid();
+    if let Err(error) = die_with_parent(cli) {
+        fail(
+            &error_pipe,
+            &VesselError::RuntimeSetup(format!("cannot arm parent-death signal: {error}")),
+        );
+    }
     if let Err(error) = set_dumpable_false() {
         fail(
             &error_pipe,
             &VesselError::Internal(format!("PR_SET_DUMPABLE failed: {error}")),
         );
+    }
+    if let Some(cgroup) = &spec.cgroup_path {
+        if let Err(error) = join_cgroup(cgroup) {
+            fail(
+                &error_pipe,
+                &VesselError::Cgroup(format!("cannot join cgroup {}: {error}", cgroup.display())),
+            );
+        }
     }
     if let Err(error) =
         unshare(CloneFlags::CLONE_NEWUTS | CloneFlags::CLONE_NEWPID | CloneFlags::CLONE_NEWNS)
@@ -104,6 +117,7 @@ pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd) -> ! {
         fail(&error_pipe, &error);
     }
 
+    let setup_pid = getpid();
     // SAFETY: this process is single-threaded. The child is PID 1 in the new
     // PID namespace; the parent only waits and forwards signals.
     match unsafe { fork() } {
@@ -114,7 +128,7 @@ pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd) -> ! {
             // SAFETY: _exit is async-signal-safe and never returns.
             unsafe { libc::_exit(code) }
         }
-        Ok(ForkResult::Child) => run_pid1(spec, error_pipe),
+        Ok(ForkResult::Child) => run_pid1(spec, error_pipe, setup_pid),
         Err(error) => fail(
             &error_pipe,
             &VesselError::RuntimeSetup(format!("cannot fork PID 1: {error}")),
@@ -122,7 +136,15 @@ pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd) -> ! {
     }
 }
 
-fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd) -> ! {
+fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, setup_pid: Pid) -> ! {
+    // Arm this first: the parent died between fork and here is the only window
+    // the signal cannot cover.
+    if let Err(error) = die_with_parent(setup_pid) {
+        fail(
+            &error_pipe,
+            &VesselError::RuntimeSetup(format!("cannot arm parent-death signal: {error}")),
+        );
+    }
     set_process_name(b"vessel-init\0");
     if let Err(error) = setup_mounts(spec) {
         fail(&error_pipe, &error);
@@ -434,6 +456,37 @@ fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd) -> ! {
     unsafe { libc::_exit(exit_code) }
 }
 
+/// Asks the kernel to SIGKILL this process when `expected` (its parent) dies.
+/// The `getppid` check closes the race where the parent died before `prctl`.
+fn die_with_parent(expected: Pid) -> std::io::Result<()> {
+    // SAFETY: PR_SET_PDEATHSIG takes integer arguments only and does not
+    // retain pointers.
+    let result = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) };
+    if result == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let parent = getppid();
+    // Inside a new PID namespace a parent outside the namespace has PID 0.
+    // There is no way to compare it with the host PID; the death signal still
+    // works because the kernel tracks the real parent.
+    if parent != expected && parent.as_raw() != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "parent already exited",
+        ));
+    }
+    Ok(())
+}
+
+/// Writes this process's PID into the pre-created cgroup. Descendants inherit
+/// the membership, so the whole container is covered before the first exec.
+fn join_cgroup(path: &Path) -> std::io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .open(path.join("cgroup.procs"))?;
+    file.write_all(b"0\n")
+}
+
 fn set_dumpable_false() -> std::io::Result<()> {
     // SAFETY: prctl with PR_SET_DUMPABLE and integer arguments has no pointer
     // arguments and cannot affect memory safety.
@@ -556,7 +609,7 @@ pub fn parse_child_error(bytes: &[u8]) -> Option<VesselError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::{E_FILESYSTEM, E_INTERNAL, E_NAMESPACE};
+    use vessel_core::error::{E_FILESYSTEM, E_INTERNAL, E_NAMESPACE};
 
     #[test]
     fn parses_child_failure_lines() {

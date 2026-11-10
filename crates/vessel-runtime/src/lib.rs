@@ -1,0 +1,14 @@
+//! Synchronous container runtime primitives.
+//!
+//! This crate never uses tokio and never spawns threads. `child` runs only
+//! after `fork()` and therefore avoids `?`, `panic!`, `unwrap` and `expect`.
+
+pub mod cgroup;
+pub mod child;
+pub mod launcher;
+pub mod process;
+pub mod rootfs;
+pub mod spec;
+
+pub use launcher::{spawn, ChildHandle, Exit};
+pub use spec::ContainerSpec;

@@ -22,7 +22,7 @@ test-e2e: build
 
 # Root-only tests. They never touch the developer's real Vessel state.
 test-root: build
-	sudo -E env VESSEL_ROOT=$(VESSEL_TEST_ROOT) PATH="$(PATH)" $(CARGO) test -- --ignored
+	sudo -E env VESSEL_ROOT=$(VESSEL_TEST_ROOT) PATH="$(PATH)" $(CARGO) test -- --ignored --test-threads=1
 
 lint: fmt-check clippy
 

@@ -1,0 +1,9 @@
+[package]
+name = "vessel-shim"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

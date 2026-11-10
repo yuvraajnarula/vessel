@@ -1,0 +1,409 @@
+//! Container lifecycle above the runtime: create, run, list, inspect, remove,
+//! and startup reconciliation.
+//!
+//! There is no daemon yet (phase 5). The foreground CLI owns the child and is
+//! therefore also the supervisor; if it dies, PID 1 is killed through the
+//! parent-death signal and a later command reconciles the stale record.
+
+use std::path::PathBuf;
+use std::thread::sleep;
+use std::time::Duration;
+
+use nix::sys::signal::{kill, Signal};
+use nix::unistd::Pid;
+
+use vessel_core::config::{
+    CgroupLimits, Container, ContainerConfig, ContainerState, ContainerStatus,
+};
+use vessel_core::error::VesselError;
+use vessel_core::name::{validate_container_name, validate_hostname};
+use vessel_core::paths;
+use vessel_core::time::now_unix;
+use vessel_core::{id, name};
+use vessel_runtime::cgroup::{self, Cgroup};
+use vessel_runtime::{process, rootfs, spawn, ContainerSpec};
+
+use crate::store::ContainerStore;
+
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_POLL: Duration = Duration::from_millis(20);
+const CREATED_GRACE_SECONDS: u64 = 60;
+
+#[derive(Debug, Clone)]
+pub struct RunOptions {
+    pub image: String,
+    pub name: Option<String>,
+    pub hostname: Option<String>,
+    pub no_init: bool,
+    pub remove_on_exit: bool,
+    pub command: Vec<String>,
+    pub limits: CgroupLimits,
+}
+
+pub struct Engine {
+    store: ContainerStore,
+}
+
+impl Engine {
+    pub fn new(store: ContainerStore) -> Self {
+        Engine { store }
+    }
+
+    pub fn open_default() -> Self {
+        Engine::new(ContainerStore::open_default())
+    }
+
+    pub fn store(&self) -> &ContainerStore {
+        &self.store
+    }
+
+    /// Creates, starts and waits for one container, returning its exit code.
+    pub fn run(&self, options: RunOptions) -> Result<i32, VesselError> {
+        name::validate_image_name(&options.image)?;
+        if let Some(name) = &options.name {
+            validate_container_name(name)?;
+        }
+        if let Some(hostname) = &options.hostname {
+            validate_hostname(hostname)?;
+        }
+        let rootfs = paths::resolve_rootfs(&options.image)?;
+
+        let id = id::full_id()?;
+        let short = id[..12].to_string();
+        let name = options.name.unwrap_or_else(|| short.clone());
+        let hostname = options.hostname.unwrap_or(short);
+        let command = if options.command.is_empty() {
+            vec!["/bin/sh".to_string()]
+        } else {
+            options.command.clone()
+        };
+
+        rootfs::prepare(&rootfs)?;
+
+        let config = ContainerConfig {
+            id: id.clone(),
+            name,
+            image: options.image.clone(),
+            rootfs: rootfs.clone(),
+            command: command.clone(),
+            hostname: hostname.clone(),
+            no_init: options.no_init,
+            remove_on_exit: options.remove_on_exit,
+            created_at: now_unix(),
+            limits: options.limits.clone(),
+        };
+        self.store.create(&config, &ContainerState::created())?;
+
+        let cgroup = match Cgroup::create(&id, &options.limits) {
+            Ok(cgroup) => cgroup,
+            Err(error) => {
+                self.finish_failed(&config, &error);
+                return Err(error);
+            }
+        };
+
+        let spec = ContainerSpec {
+            rootfs,
+            hostname,
+            command,
+            no_init: options.no_init,
+            cgroup_path: Some(cgroup.path().to_path_buf()),
+        };
+        let handle = match spawn(&spec) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let _ = cgroup.remove();
+                self.finish_failed(&config, &error);
+                return Err(error);
+            }
+        };
+
+        let Some(start_time) = handle.start_time() else {
+            let _ = kill(Pid::from_raw(handle.pid()), Signal::SIGKILL);
+            let _ = handle.wait();
+            let _ = cgroup.remove();
+            let error =
+                VesselError::RuntimeSetup("cannot read the container process start time".into());
+            self.finish_failed(&config, &error);
+            return Err(error);
+        };
+        let running = ContainerState::running(handle.pid(), Some(start_time), now_unix());
+        if let Err(error) = self.store.update_state(&id, &running) {
+            // Never leave an unrecorded container behind.
+            let _ = kill(Pid::from_raw(handle.pid()), Signal::SIGKILL);
+            let _ = handle.wait();
+            let _ = cgroup.remove();
+            return Err(VesselError::Filesystem(format!(
+                "cannot record running state for {id}: {error}"
+            )));
+        }
+
+        let result = handle.wait();
+        let oom_killed = cgroup.oom_killed().unwrap_or_else(|error| {
+            tracing::warn!(id, %error, "cannot read cgroup OOM events");
+            false
+        });
+        let mut final_state = running;
+        final_state.finished_at = Some(now_unix());
+        final_state.oom_killed = oom_killed;
+
+        let exit_result = match result {
+            Ok(exit) => {
+                final_state.status = ContainerStatus::Exited;
+                final_state.exit_code = Some(exit.code);
+                final_state.signal = exit.signal;
+                final_state.reason = Some(
+                    if oom_killed {
+                        "oom"
+                    } else if exit.signal.is_some() {
+                        "signaled"
+                    } else {
+                        "exited"
+                    }
+                    .to_string(),
+                );
+                if oom_killed {
+                    final_state.reason_detail =
+                        Some("kernel OOM killer terminated the cgroup".into());
+                }
+                Ok(exit.code)
+            }
+            Err(error) => {
+                final_state.status = ContainerStatus::Dead;
+                final_state.exit_code = Some(error.exit_code());
+                final_state.reason = Some("runtime_error".into());
+                final_state.reason_detail = Some(error.to_string());
+                Err(error)
+            }
+        };
+
+        if let Err(error) = self.store.update_state(&id, &final_state) {
+            tracing::warn!(id, %error, "cannot record final container state");
+        }
+        if let Err(error) = cgroup.remove() {
+            tracing::warn!(id, %error, "cannot remove container cgroup");
+        }
+        if config.remove_on_exit {
+            if let Err(error) = self.store.remove(&id) {
+                tracing::warn!(id, %error, "cannot remove --rm container");
+            }
+        }
+
+        exit_result
+    }
+
+    /// Lists containers, reconciling stale `running` records first. Without
+    /// `all`, only running containers are returned (like `docker ps`).
+    pub fn list(&self, all: bool) -> Result<Vec<Container>, VesselError> {
+        self.reconcile()?;
+        let mut containers = self.store.list()?;
+        if !all {
+            containers.retain(|container| container.state.status == ContainerStatus::Running);
+        }
+        Ok(containers)
+    }
+
+    pub fn inspect(&self, selector: &str) -> Result<Container, VesselError> {
+        self.reconcile()?;
+        self.store.find(selector)
+    }
+
+    /// Removes a stopped container, or kills a running one when `force` is set.
+    pub fn remove(&self, selector: &str, force: bool) -> Result<(), VesselError> {
+        self.reconcile()?;
+        let container = self.store.find(selector)?;
+        if container.state.status == ContainerStatus::Running {
+            if !force {
+                return Err(VesselError::InvalidArgument(format!(
+                    "container {} is running; stop it or use --force",
+                    container.name
+                )));
+            }
+            let pid = container.state.pid.ok_or_else(|| {
+                VesselError::RuntimeSetup(format!(
+                    "container {} is marked running without a pid",
+                    container.name
+                ))
+            })?;
+            let start_time = container.state.pid_start_time.ok_or_else(|| {
+                VesselError::RuntimeSetup(format!(
+                    "container {} has no recorded process start time; refusing to kill by pid",
+                    container.name
+                ))
+            })?;
+            if process::is_same_process(pid, Some(start_time)) {
+                match kill(Pid::from_raw(pid), Signal::SIGKILL) {
+                    Ok(()) => {}
+                    Err(nix::errno::Errno::ESRCH) => {}
+                    Err(error) => {
+                        return Err(VesselError::RuntimeSetup(format!(
+                            "cannot kill container {} (pid {pid}): {error}",
+                            container.name
+                        )))
+                    }
+                }
+                wait_until_gone(pid, container.state.pid_start_time)?;
+            }
+        }
+
+        if let Err(error) = cgroup::remove_by_id(&container.id) {
+            tracing::warn!(id = %container.id, %error, "cannot remove container cgroup");
+        }
+        self.store.remove(&container.id)
+    }
+
+    /// Marks containers whose process disappeared as dead and cleans up their
+    /// cgroups. This is the phase 2 substitute for daemon startup recovery.
+    pub fn reconcile(&self) -> Result<(), VesselError> {
+        for mut container in self.store.list()? {
+            let lost = match container.state.status {
+                ContainerStatus::Running => !container
+                    .state
+                    .pid
+                    .map(|pid| process::is_same_process(pid, container.state.pid_start_time))
+                    .unwrap_or(false),
+                ContainerStatus::Created => {
+                    now_unix().saturating_sub(container.config.created_at) > CREATED_GRACE_SECONDS
+                }
+                ContainerStatus::Exited | ContainerStatus::Dead => false,
+            };
+            if !lost {
+                continue;
+            }
+
+            container.state.status = ContainerStatus::Dead;
+            container.state.reason = Some("runtime_error".into());
+            container.state.reason_detail = Some(if container.state.pid.is_some() {
+                "container process disappeared before Vessel recorded an exit".into()
+            } else {
+                "container was never started".into()
+            });
+            container.state.finished_at = Some(now_unix());
+            if let Err(error) = self.store.update_state(&container.id, &container.state) {
+                tracing::warn!(id = %container.id, %error, "cannot mark container dead");
+                continue;
+            }
+            if let Err(error) = cgroup::remove_by_id(&container.id) {
+                tracing::warn!(id = %container.id, %error, "cannot clean up stale cgroup");
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_failed(&self, config: &ContainerConfig, error: &VesselError) {
+        let state = ContainerState {
+            status: ContainerStatus::Dead,
+            exit_code: Some(error.exit_code()),
+            reason: Some("runtime_error".into()),
+            reason_detail: Some(error.to_string()),
+            finished_at: Some(now_unix()),
+            ..ContainerState::created()
+        };
+        if let Err(update) = self.store.update_state(&config.id, &state) {
+            tracing::warn!(id = %config.id, %update, "cannot record setup failure");
+        }
+        if let Err(remove) = cgroup::remove_by_id(&config.id) {
+            tracing::warn!(id = %config.id, %remove, "cannot remove failed container cgroup");
+        }
+        if config.remove_on_exit {
+            if let Err(remove) = self.store.remove(&config.id) {
+                tracing::warn!(id = %config.id, %remove, "cannot remove --rm container after failure");
+            }
+        }
+    }
+}
+
+fn wait_until_gone(pid: i32, recorded_start_time: Option<u64>) -> Result<(), VesselError> {
+    let deadline = std::time::Instant::now() + STOP_TIMEOUT;
+    while std::time::Instant::now() < deadline {
+        if !process::is_same_process(pid, recorded_start_time) {
+            return Ok(());
+        }
+        sleep(STOP_POLL);
+    }
+    Err(VesselError::RuntimeSetup(format!(
+        "container process {pid} did not exit after SIGKILL"
+    )))
+}
+
+/// Convenience used by the CLI: build limits and execute.
+pub fn run(options: RunOptions) -> Result<i32, VesselError> {
+    Engine::open_default().run(options)
+}
+
+/// The rootfs of a container is stored in its config; this helper exists for
+/// callers that only need the resolved host path.
+pub fn resolve_rootfs(image: &str) -> Result<PathBuf, VesselError> {
+    paths::resolve_rootfs(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use vessel_core::config::ContainerState;
+
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+    fn engine() -> (Engine, PathBuf) {
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "vessel-engine-test-{}-{}-{unique}",
+            std::process::id(),
+            now_unix()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = ContainerStore::new(root.join("containers"));
+        (Engine::new(store), root)
+    }
+
+    fn config(id: &str, name: &str) -> ContainerConfig {
+        ContainerConfig {
+            id: id.into(),
+            name: name.into(),
+            image: "alpine".into(),
+            rootfs: PathBuf::from("/tmp/rootfs"),
+            command: vec!["true".into()],
+            hostname: id[..12].into(),
+            no_init: false,
+            remove_on_exit: false,
+            created_at: now_unix(),
+            limits: CgroupLimits::default(),
+        }
+    }
+
+    #[test]
+    fn reconciliation_marks_vanished_process_dead() {
+        let (engine, root) = engine();
+        let id = "e".repeat(64);
+        engine
+            .store()
+            .create(&config(&id, "gone"), &ContainerState::created())
+            .unwrap();
+        let mut running = ContainerState::running(1, Some(0), now_unix());
+        running.pid = Some(999_999_999);
+        engine.store().update_state(&id, &running).unwrap();
+
+        engine.reconcile().unwrap();
+        let container = engine.store().find(&id).unwrap();
+        assert_eq!(container.state.status, ContainerStatus::Dead);
+        assert_eq!(container.state.reason.as_deref(), Some("runtime_error"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fresh_created_records_are_not_reaped() {
+        let (engine, root) = engine();
+        let id = "f".repeat(64);
+        engine
+            .store()
+            .create(&config(&id, "fresh"), &ContainerState::created())
+            .unwrap();
+        engine.reconcile().unwrap();
+        assert_eq!(
+            engine.store().find(&id).unwrap().state.status,
+            ContainerStatus::Created
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

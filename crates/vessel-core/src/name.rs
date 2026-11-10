@@ -1,75 +1,38 @@
-//! Path and identifier rules for the local image store.
-//!
-//! Phase 4 replaces the hand-extracted image layout with the content store, but
-//! the validation and data-root decisions stay valid.
-
-use std::env;
-use std::fs::File;
-use std::io::Read;
-use std::path::{Path, PathBuf};
+//! Validation for names that may be used as path components or identifiers.
 
 use crate::error::VesselError;
 
-/// Rootful data root, overridable with `VESSEL_ROOT` for development/tests.
-pub fn data_root() -> PathBuf {
-    env::var_os("VESSEL_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/var/lib/vessel"))
-}
-
-/// Resolves `<data-root>/images/<name>/rootfs`.
+/// Container names are user-facing and unique while the container exists.
 ///
-/// While the image store is still hand-extracted, a missing primary store falls
-/// back to `$HOME/.vessel` (documented dev fallback, removed in phase 4).
-pub fn resolve_rootfs(image: &str) -> Result<PathBuf, VesselError> {
-    validate_image_name(image)?;
+/// Grammar: one to 64 bytes, starting with an ASCII alphanumeric, followed by
+/// alphanumerics, `_`, `.` or `-`. Slashes, spaces, control bytes and leading
+/// punctuation are refused so a name can never be a path segment trick.
+pub fn validate_container_name(name: &str) -> Result<(), VesselError> {
+    let invalid = |reason: &str| {
+        Err(VesselError::InvalidArgument(format!(
+            "container name {name:?} {reason}"
+        )))
+    };
 
-    let root = data_root();
-    let primary = root.join("images").join(image).join("rootfs");
-    if primary.is_dir() {
-        return canonical_rootfs(&primary, &root, image);
+    if name.is_empty() {
+        return invalid("is empty");
     }
-
-    if root == Path::new("/var/lib/vessel") {
-        if let Some(home) = env::var_os("HOME") {
-            let legacy_root = PathBuf::from(home).join(".vessel");
-            let legacy = legacy_root.join("images").join(image).join("rootfs");
-            if legacy.is_dir() {
-                tracing::warn!(
-                    path = %legacy.display(),
-                    "using legacy ~/.vessel image store; set VESSEL_ROOT to silence this warning"
-                );
-                return canonical_rootfs(&legacy, &legacy_root, image);
-            }
-        }
+    if name.len() > 64 {
+        return invalid("is longer than 64 bytes");
     }
-
-    Err(VesselError::ImageNotFound(format!(
-        "{image} (looked under {})",
-        root.join("images").join(image).join("rootfs").display()
-    )))
-}
-
-fn canonical_rootfs(rootfs: &Path, base: &Path, image: &str) -> Result<PathBuf, VesselError> {
-    let canonical = rootfs.canonicalize().map_err(|e| {
-        VesselError::Filesystem(format!("cannot resolve rootfs {}: {e}", rootfs.display()))
-    })?;
-    if !canonical.is_dir() {
-        return Err(VesselError::ImageNotFound(format!(
-            "{image} (rootfs {} is not a directory)",
-            canonical.display()
-        )));
+    let Some(first) = name.chars().next() else {
+        return invalid("is empty");
+    };
+    if !first.is_ascii_alphanumeric() {
+        return invalid("must start with an ASCII letter or digit");
     }
-    if let Ok(base) = base.canonicalize() {
-        if !canonical.starts_with(&base) {
-            return Err(VesselError::Filesystem(format!(
-                "image rootfs {} escapes the data root {}",
-                canonical.display(),
-                base.display()
-            )));
-        }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    {
+        return invalid("contains a forbidden character");
     }
-    Ok(canonical)
+    Ok(())
 }
 
 /// Accepts the local `name[:tag]` grammar used before the registry client lands.
@@ -160,19 +123,44 @@ pub fn validate_hostname(hostname: &str) -> Result<(), VesselError> {
     Ok(())
 }
 
-/// 12 hex chars, used as the default hostname until container IDs exist.
-pub fn short_id() -> Result<String, VesselError> {
-    let mut bytes = [0_u8; 6];
-    File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut bytes))
-        .map_err(|e| VesselError::Internal(format!("cannot read /dev/urandom: {e}")))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::error::E_INVALID_ARGUMENT;
+
+    #[test]
+    fn accepts_valid_container_names() {
+        for name in ["a", "web", "web-1", "my_app.2", "A9"] {
+            assert!(
+                validate_container_name(name).is_ok(),
+                "{name} should be valid"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_hidden_or_path_like_container_names() {
+        for name in [
+            "",
+            "-a",
+            ".a",
+            "_a",
+            "a/b",
+            "a b",
+            "a:b",
+            "../x",
+            &"a".repeat(65),
+        ] {
+            assert!(
+                validate_container_name(name).is_err(),
+                "{name:?} should be invalid"
+            );
+        }
+        assert_eq!(
+            validate_container_name("../x").unwrap_err().code(),
+            E_INVALID_ARGUMENT
+        );
+    }
 
     #[test]
     fn accepts_local_image_names() {
@@ -205,26 +193,19 @@ mod tests {
     }
 
     #[test]
+    fn invalid_argument_has_stable_code() {
+        assert_eq!(
+            validate_image_name("../../etc").unwrap_err().code(),
+            E_INVALID_ARGUMENT
+        );
+    }
+
+    #[test]
     fn validates_hostnames() {
         assert!(validate_hostname("a1b2c3d4e5f6").is_ok());
         assert!(validate_hostname("").is_err());
         assert!(validate_hostname("has/slash").is_err());
         assert!(validate_hostname("has space").is_err());
         assert!(validate_hostname(&"a".repeat(65)).is_err());
-    }
-
-    #[test]
-    fn short_ids_are_twelve_hex_chars() {
-        let id = short_id().unwrap();
-        assert_eq!(id.len(), 12);
-        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
-    }
-
-    #[test]
-    fn invalid_argument_has_stable_code() {
-        assert_eq!(
-            validate_image_name("../../etc").unwrap_err().code(),
-            E_INVALID_ARGUMENT
-        );
     }
 }

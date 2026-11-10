@@ -1,27 +1,17 @@
-[package]
-name = "vessel"
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2021"
 description = "A developer-grade container runtime"
 license = "MIT"
 
-[dependencies]
-# CLI parsing
+[workspace.dependencies]
+anyhow = "1.0"
 clap = { version = "4.5", features = ["derive", "env"] }
-
-# Error handling
-anyhow = "1.0"       # For the binary (main.rs) — ergonomic, context-rich
-thiserror = "2.0"    # For library code — typed, matchable errors
-
-# Logging
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-# Serialization (JSON output, state files)
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-
-# Linux syscalls (phase 1+)
+libc = "0.2"
 nix = { version = "0.29", features = [
     "sched",
     "process",
@@ -31,11 +21,15 @@ nix = { version = "0.29", features = [
     "fs",
     "user",
 ] }
-libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-[lints.rust]
+[workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
 unused_must_use = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"

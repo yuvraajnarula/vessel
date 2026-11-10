@@ -9,8 +9,8 @@ only when its acceptance check passes. Record decisions in `docs/adr/`.
 
 ## Current phase
 
-**Phase 1: PID 1, correctness and hygiene** (tasks 1.1-1.13) is complete and
-verified as root. Phase 2 (workspace, state, cgroup limits) is next. DG1 was
+**Phase 2: workspace, state and cgroup limits** (tasks 2.1-2.8) is complete and
+verified as root. Phase 3 (isolation and security defaults) is next. DG1 was
 answered on 2026-11-10: rootful-first as planned, with rootless designed in for
 phase 10 (ADR 0005).
 
@@ -18,16 +18,16 @@ phase 10 (ADR 0005).
 
 | Path | Purpose |
 |---|---|
-| `src/main.rs` | CLI entry point; logging goes to stderr |
-| `src/cli.rs` | clap command tree |
-| `src/commands/run.rs` | `vessel run` parent side: validation, fork, wait |
-| `src/runtime/child.rs` | post-fork setup, PID 1 init stub, mounts, error pipe |
-| `src/runtime/paths.rs` | data root, image-name validation, hostnames, IDs |
-| `src/commands/pull.rs` | registry pull (stub until phase 4) |
-| `src/commands/doctor.rs` | host capability report (`--json` supported) |
-| `src/error.rs` | `VesselError` with stable `E_*` codes and exit codes |
+| `crates/vessel-core/` | shared config/state types, `VesselError`, IDs, names, paths, units |
+| `crates/vessel-runtime/` | `ContainerSpec`, post-fork child setup, PID 1 init stub, cgroup v2, launcher |
+| `crates/vessel-engine/` | container lifecycle and the JSON state store |
+| `crates/vessel/` | `vessel` CLI binary and commands (`run`, `ps`, `inspect`, `rm`, `doctor`, `pull`) |
+| `crates/vesseld/` | daemon stub (phase 5) |
+| `crates/vessel-shim/` | container shim stub (phase 5) |
+| `crates/vessel-compat/` | Docker API stub (phase 6) |
+| `crates/vessel-mcp/` | MCP server stub (phase 9) |
+| `crates/vessel/tests/root_smoke.rs` | root-only tests, marked `#[ignore]` |
 | `tests/e2e/run.sh` | unprivileged CLI end-to-end checks |
-| `tests/root_smoke.rs` | root-only tests, marked `#[ignore]` |
 | `docs/adr/` | architecture decision records |
 | `docs/benchmarks.md` | baseline and performance numbers |
 
@@ -44,8 +44,9 @@ cargo test          # unit tests only
 ```
 
 `make test-root` is the only target allowed to need root. It must never touch
-`/var/lib/vessel` or the user's running containers. The root suite expects a
-test image at `$VESSEL_TEST_ROOT/images/alpine/rootfs` (default
+`/var/lib/vessel` or the user's running containers. It runs single-threaded
+because the suite asserts that the shared cgroup parent is empty. The root suite
+expects a test image at `$VESSEL_TEST_ROOT/images/alpine/rootfs` (default
 `/var/lib/vessel-test`).
 
 ## Invariants
@@ -78,7 +79,7 @@ test image at `$VESSEL_TEST_ROOT/images/alpine/rootfs` (default
 
 ## Known shortcuts (fix later, do not copy)
 
-- `run.rs` writes directly into the image `rootfs` until overlayfs lands
+- The runtime writes directly into the image `rootfs` until overlayfs lands
   (phase 4); concurrent containers can corrupt each other.
 - Images still come from a hand-extracted `images/<name>/rootfs`; the
   `$HOME/.vessel` fallback is warning-only and is removed in phase 4.

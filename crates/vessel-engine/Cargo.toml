@@ -1,0 +1,17 @@
+[package]
+name = "vessel-engine"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+
+[dependencies]
+vessel-core = { path = "../vessel-core" }
+vessel-runtime = { path = "../vessel-runtime" }
+nix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

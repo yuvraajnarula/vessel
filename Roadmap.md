@@ -167,18 +167,18 @@ vessel run alpine ls -l /proc/self/fd                   # only fds 0, 1, 2 (plus
 
 **Goal:** more than one container can exist, be named, be limited, and be tracked.
 
-- [ ] 2.1 Convert to a Cargo workspace per section 2. Move the setup logic from `commands/run.rs` into `vessel-runtime` behind a `ContainerSpec` struct modelled on OCI `config.json` fields (process, root, mounts, namespaces, cgroup limits, capabilities). This keeps a later OCI-compatible CLI cheap.
-- [ ] 2.2 Container IDs, unique names (`--name`), `--rm`.
-- [ ] 2.3 State store: `/var/lib/vessel/containers/<id>/{config.json,state.json}`, atomic writes, `flock`, states `created | running | exited | dead`.
-- [ ] 2.4 `vessel ps [-a]` and `vessel inspect <id|name>` (both with `--json`); `vessel rm [-f]`.
-- [ ] 2.5 **Cgroup v2 manager** using the cgroupfs driver:
+- [x] 2.1 Convert to a Cargo workspace per section 2. Move the setup logic from `commands/run.rs` into `vessel-runtime` behind a `ContainerSpec` struct modelled on OCI `config.json` fields (process, root, mounts, namespaces, cgroup limits, capabilities). This keeps a later OCI-compatible CLI cheap.
+- [x] 2.2 Container IDs, unique names (`--name`), `--rm`.
+- [x] 2.3 State store: `/var/lib/vessel/containers/<id>/{config.json,state.json}`, atomic writes, `flock`, states `created | running | exited | dead`.
+- [x] 2.4 `vessel ps [-a]` and `vessel inspect <id|name>` (both with `--json`); `vessel rm [-f]`.
+- [x] 2.5 **Cgroup v2 manager** using the cgroupfs driver:
   - Parent `/sys/fs/cgroup/vessel/` must hold no processes. Enable controllers via `cgroup.subtree_control` there.
   - Per-container cgroup `/sys/fs/cgroup/vessel/<id>`.
   - Place the process in the cgroup **before** exec (write `cgroup.procs`; as an optimisation use `clone3` with `CLONE_INTO_CGROUP`, kernel 5.7+).
   - Cleanup with retry (a cgroup can't be removed while processes are still exiting).
-- [ ] 2.6 Flags: `--memory`, `--memory-swap`, `--cpus`, `--pids-limit`. Map to `memory.max`, `memory.swap.max`, `cpu.max`, `pids.max`. Set `memory.oom.group=1`.
-- [ ] 2.7 **OOM detection:** read `memory.events` (`oom_kill` counter) after exit and record `oom_killed: true` plus the exit reason in `state.json`.
-- [ ] 2.8 Startup reconciliation: containers marked `running` whose process no longer exists are marked `dead` with a reason.
+- [x] 2.6 Flags: `--memory`, `--memory-swap`, `--cpus`, `--pids-limit`. Map to `memory.max`, `memory.swap.max`, `cpu.max`, `pids.max`. Set `memory.oom.group=1`.
+- [x] 2.7 **OOM detection:** read `memory.events` (`oom_kill` counter) after exit and record `oom_killed: true` plus the exit reason in `state.json`.
+- [x] 2.8 Startup reconciliation: containers marked `running` whose process no longer exists are marked `dead` with a reason.
 
 **Acceptance:**
 ```bash

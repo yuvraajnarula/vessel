@@ -460,10 +460,60 @@ dependencies = [
  "nix",
  "serde",
  "serde_json",
- "thiserror",
  "tracing",
  "tracing-subscriber",
+ "vessel-core",
+ "vessel-engine",
+ "vessel-runtime",
 ]
+
+[[package]]
+name = "vessel-compat"
+version = "0.1.0"
+
+[[package]]
+name = "vessel-core"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "serde",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "vessel-engine"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "serde",
+ "serde_json",
+ "tracing",
+ "vessel-core",
+ "vessel-runtime",
+]
+
+[[package]]
+name = "vessel-mcp"
+version = "0.1.0"
+
+[[package]]
+name = "vessel-runtime"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "nix",
+ "tracing",
+ "vessel-core",
+]
+
+[[package]]
+name = "vessel-shim"
+version = "0.1.0"
+
+[[package]]
+name = "vesseld"
+version = "0.1.0"
 
 [[package]]
 name = "windows-link"

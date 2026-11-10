@@ -10,3 +10,5 @@ Keep entries short. Number monotonically.
 | [0003](0003-child-error-pipe.md) | Child-to-parent error pipe | Accepted |
 | [0004](0004-data-root-and-image-paths.md) | Data root and image name validation | Accepted |
 | [0005](0005-rootful-first.md) | Rootful first, rootless designed in (DG1) | Accepted |
+| [0006](0006-memory-limit-disables-swap.md) | A memory limit disables swap by default | Accepted |
+| [0007](0007-state-store-and-cgroup-driver.md) | JSON state store and the cgroupfs driver | Accepted |

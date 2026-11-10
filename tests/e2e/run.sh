@@ -99,6 +99,62 @@ else
     fail "missing image: rc=$missing_rc output=$missing_json"
 fi
 
+# State commands must work against an empty, isolated store. This keeps the
+# unprivileged suite from reading or writing the developer's real containers.
+e2e_root=$(mktemp -d)
+trap 'rm -rf "$e2e_root"' EXIT
+export VESSEL_ROOT="$e2e_root"
+
+set +e
+empty_ps=$("$bin" --json ps -a 2>/dev/null)
+empty_ps_rc=$?
+set -e
+if [[ $empty_ps_rc -eq 0 ]] && jq -e 'length == 0' >/dev/null 2>&1 <<<"$empty_ps"; then
+    pass "ps -a --json is empty for a fresh store"
+else
+    fail "fresh ps -a: rc=$empty_ps_rc output=$empty_ps"
+fi
+
+set +e
+missing_inspect=$("$bin" --json inspect no-such-container 2>/dev/null)
+inspect_rc=$?
+set -e
+if [[ $inspect_rc -eq 125 ]] && jq -e '.error.code == "E_CONTAINER_NOT_FOUND"' >/dev/null 2>&1 <<<"$missing_inspect"; then
+    pass "inspect of a missing container exits 125 with E_CONTAINER_NOT_FOUND"
+else
+    fail "missing inspect: rc=$inspect_rc output=$missing_inspect"
+fi
+
+set +e
+missing_rm=$("$bin" --json rm no-such-container 2>/dev/null)
+rm_rc=$?
+set -e
+if [[ $rm_rc -eq 125 ]] && jq -e '.error.code == "E_CONTAINER_NOT_FOUND"' >/dev/null 2>&1 <<<"$missing_rm"; then
+    pass "rm of a missing container exits 125 with E_CONTAINER_NOT_FOUND"
+else
+    fail "missing rm: rc=$rm_rc output=$missing_rm"
+fi
+
+check_limit_error() {
+    local label=$1
+    shift
+    set +e
+    local output
+    output=$("$bin" --json "$@" 2>/dev/null)
+    local rc=$?
+    set -e
+    if [[ $rc -eq 125 ]] && jq -e '.error.code == "E_INVALID_ARGUMENT"' >/dev/null 2>&1 <<<"$output"; then
+        pass "$label exits 125 with E_INVALID_ARGUMENT"
+    else
+        fail "$label: rc=$rc output=$output"
+    fi
+}
+
+check_limit_error "zero memory limit" run --memory 0 alpine true
+check_limit_error "swap without memory" run --memory-swap 64m alpine true
+check_limit_error "swap smaller than memory" run --memory 32m --memory-swap 16m alpine true
+check_limit_error "path-like container name" run --name ../escape alpine true
+
 if [[ $failures -ne 0 ]]; then
     echo "e2e: $failures check(s) failed" >&2
     exit 1

@@ -355,7 +355,7 @@ fn check_systemd() -> Check {
 
 fn check_data_root() -> Check {
     const NAME: &str = "data_root";
-    let root = crate::runtime::paths::data_root();
+    let root = vessel_core::paths::data_root();
     let Some(existing) = root.ancestors().find(|path| path.exists()) else {
         return Check {
             name: NAME,
