@@ -185,10 +185,11 @@ mod tests {
     fn default_mask_matches_docker() {
         let mask = mask_from_names(&strings(DEFAULT_CAPABILITIES)).unwrap();
         assert_eq!(mask, 0x0000_0000_a804_25fb);
-        assert_eq!(
-            names_from_mask(0x0000_0000_a804_25fb),
-            strings(DEFAULT_CAPABILITIES)
-        );
+        let mut round_trip = names_from_mask(0x0000_0000_a804_25fb);
+        round_trip.sort();
+        let mut expected = strings(DEFAULT_CAPABILITIES);
+        expected.sort();
+        assert_eq!(round_trip, expected);
     }
 
     #[test]

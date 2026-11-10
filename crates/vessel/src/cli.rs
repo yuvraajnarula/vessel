@@ -19,6 +19,9 @@ pub struct Cli {
     pub command: Commands,
 }
 
+// `run` intentionally carries every per-container flag; boxing the variant only
+// to satisfy a size lint would make the CLI definition harder to read.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 pub enum Commands {
     Run {

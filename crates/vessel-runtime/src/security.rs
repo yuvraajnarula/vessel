@@ -1,8 +1,9 @@
 //! Capability, no-new-privs, Landlock, rlimit and sysctl application.
 //!
-//! `apply` runs after `fork()` in the container's PID 1. It therefore avoids
-//! `?`, `panic!`, `unwrap` and `expect`; every failure is returned to the caller,
-//! which reports it through the child error pipe.
+//! `apply` runs after `fork()` in the container payload (the child of the init
+//! stub). It therefore avoids `?`, `panic!`, `unwrap` and `expect`; every
+//! failure is returned to the caller, which reports it through the child error
+//! pipe. The init stub itself stays unconfined so it can reap the payload.
 
 use std::fs;
 use std::io::Write;

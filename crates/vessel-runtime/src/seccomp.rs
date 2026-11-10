@@ -607,7 +607,7 @@ mod tests {
         capabilities.push("SYS_ADMIN".into());
         let compiled = compile_json(DEFAULT_PROFILE_JSON, &capabilities).unwrap();
         assert!(!compiled.is_empty());
-        assert!(compiled.filters.len() >= 1);
+        assert!(!compiled.filters.is_empty());
     }
 
     #[test]
