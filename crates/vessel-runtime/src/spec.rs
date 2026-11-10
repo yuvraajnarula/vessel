@@ -13,9 +13,9 @@ use crate::seccomp::CompiledSeccomp;
 #[derive(Debug, Clone)]
 pub enum MountPlan {
     /// Vessel's opinionated defaults: proc, a minimal /dev, /dev/pts,
-    /// /dev/shm, /tmp, sysfs.
+    /// /dev/shm and /tmp.
     Vessel,
-    /// Mounts from an OCI `config.json`, applied in order before pivot_root.
+    /// Mounts from an OCI `config.json`, applied in order after pivot_root.
     Oci(Vec<MountSpec>),
 }
 
@@ -95,6 +95,9 @@ pub struct ContainerSpec {
     pub command: Vec<String>,
     /// Explicit environment entries (`KEY=VALUE`), already sanitised.
     pub env: Vec<String>,
+    /// Add Vessel's default PATH/HOME/HOSTNAME when `env` is empty. OCI
+    /// containers honour their config exactly and set this to false.
+    pub default_env: bool,
     pub cwd: PathBuf,
     pub user: Option<UserSpec>,
     pub no_init: bool,
@@ -118,11 +121,22 @@ pub struct ContainerSpec {
     pub sysctls: Vec<(String, String)>,
     /// OCI `create` waits here for `start` before executing the payload.
     pub pause_fifo: Option<PathBuf>,
+    /// OCI `createRuntime` hooks run while the init stub waits on this gate,
+    /// so they see the init PID before `createContainer` and the root switch.
+    pub create_gate: Option<PathBuf>,
+    /// The container must outlive the runtime CLI (OCI `create`). Suppresses
+    /// the parent-death signal that `vessel run` uses to clean up on ^C.
+    pub detach: bool,
     /// OCI `createContainer` hooks, run in the container namespaces before the
     /// root switch.
     pub create_container_hooks: Vec<HookSpec>,
+    /// State document written to createContainer hooks on stdin. Built before
+    /// the fork, so the PID is omitted.
+    pub create_container_hook_state: Option<String>,
     /// OCI `startContainer` hooks, run inside the container root before exec.
     pub start_hooks: Vec<HookSpec>,
+    /// State document written to startContainer hooks on stdin.
+    pub start_hook_state: Option<String>,
 }
 
 /// Namespaces a normal `vessel run` container owns. Networking is an empty
