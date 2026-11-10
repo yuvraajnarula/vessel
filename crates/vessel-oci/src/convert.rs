@@ -1,0 +1,583 @@
+//! Converts an OCI `config.json` into the runtime's `ContainerSpec`.
+//!
+//! The conversion is deliberately strict about anything Vessel cannot enforce:
+//! silently ignoring a security setting would be worse than refusing the
+//! container.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use oci_spec::runtime::{
+    Capability, Hook, Hooks, Linux, LinuxCapabilities, LinuxDevice, LinuxDeviceType,
+    LinuxNamespaceType, LinuxResources, Mount, PosixRlimit, PosixRlimitType, Process, Spec,
+};
+use vessel_core::caps;
+use vessel_core::config::CgroupLimits;
+use vessel_runtime::mounts;
+use vessel_runtime::seccomp;
+use vessel_runtime::security;
+use vessel_runtime::spec::{
+    CapabilitySpec, ContainerSpec, DeviceKind, DeviceSpec, HookSpec, MountPlan, MountSpec,
+    RlimitSpec, UserSpec,
+};
+
+use crate::state::{OciState, OCI_VERSION_MAX, OCI_VERSION_MIN};
+
+pub struct Prepared {
+    pub spec: ContainerSpec,
+    #[allow(dead_code)]
+    pub limits: CgroupLimits,
+    pub cgroup_id: String,
+    pub annotations: Option<HashMap<String, String>>,
+    pub oci_version: String,
+    pub hooks: Hooks,
+    pub bundle: PathBuf,
+    #[allow(dead_code)]
+    pub terminal: bool,
+}
+
+pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
+    let bundle = bundle
+        .canonicalize()
+        .with_context(|| format!("cannot open bundle {}", bundle.display()))?;
+    let config = bundle.join("config.json");
+    let spec = Spec::load(&config).with_context(|| format!("cannot load {}", config.display()))?;
+
+    let process = spec
+        .process()
+        .as_ref()
+        .context("config.json has no process section")?;
+    let root = spec
+        .root()
+        .as_ref()
+        .context("config.json has no root section")?;
+    let linux = spec.linux().as_ref();
+
+    if spec.version().is_empty() {
+        bail!("config.json has no ociVersion");
+    }
+    if !oci_version_supported(spec.version()) {
+        bail!(
+            "ociVersion {} is outside the supported range {OCI_VERSION_MIN}..={OCI_VERSION_MAX}",
+            spec.version()
+        );
+    }
+
+    let root_path = root.path();
+    if root_path.is_absolute() {
+        bail!(
+            "root.path {} must be relative to the bundle",
+            root_path.display()
+        );
+    }
+    if root_path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        bail!("root.path {} escapes the bundle", root_path.display());
+    }
+    let rootfs = bundle
+        .join(root_path)
+        .canonicalize()
+        .with_context(|| format!("cannot open rootfs {}", bundle.join(root_path).display()))?;
+    if !rootfs.is_dir() {
+        bail!("rootfs {} is not a directory", rootfs.display());
+    }
+
+    let command = process.args().clone().unwrap_or_default();
+    if command.is_empty() {
+        bail!("process.args is empty");
+    }
+    validate_command(&command)?;
+
+    let cwd = process.cwd().clone();
+    if !cwd.is_absolute()
+        || cwd
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        bail!(
+            "process.cwd {} must be an absolute container path",
+            cwd.display()
+        );
+    }
+
+    let env = process.env().clone().unwrap_or_default();
+    validate_env(&env)?;
+
+    if process.terminal().unwrap_or(false) {
+        bail!("terminal containers are not supported by vessel-oci");
+    }
+    if process.apparmor_profile().is_some() {
+        bail!("apparmorProfile is not supported by vessel-oci");
+    }
+    if process.selinux_label().is_some() {
+        bail!("selinuxLabel is not supported by vessel-oci");
+    }
+
+    let namespace_flags = namespace_flags(linux)?;
+    let hostname = spec.hostname().clone().unwrap_or_default();
+    let set_hostname = namespace_flags & libc::CLONE_NEWUTS != 0 && !hostname.is_empty();
+
+    let user = process.user();
+    let user = UserSpec {
+        uid: user.uid(),
+        gid: user.gid(),
+        additional_gids: user.additional_gids().clone().unwrap_or_default(),
+    };
+
+    let capabilities = capabilities_from(process.capabilities().as_ref())?;
+    let no_new_privs = process.no_new_privileges().unwrap_or(false);
+    let rlimits = rlimits_from(process.rlimits().as_ref())?;
+    let oom_score_adj = process.oom_score_adj();
+
+    let mount_specs = mounts_from(spec.mounts().as_ref())?;
+    let devices = devices_from(linux)?;
+    let sysctls = linux
+        .and_then(|linux| linux.sysctl().as_ref())
+        .map(|map| {
+            map.iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    security::validate_sysctls(&sysctls)?;
+    let masked_paths = path_list(
+        linux.and_then(|linux| linux.masked_paths().as_ref()),
+        "maskedPaths",
+    )?;
+    let readonly_paths = path_list(
+        linux.and_then(|linux| linux.readonly_paths().as_ref()),
+        "readonlyPaths",
+    )?;
+
+    let seccomp = match linux.and_then(|linux| linux.seccomp().as_ref()) {
+        Some(profile) => {
+            let text = serde_json::to_string(profile)
+                .context("cannot serialize the OCI seccomp profile")?;
+            let capability_names = caps::names_from_mask(capabilities.permitted);
+            let compiled = seccomp::compile_json(&text, &capability_names)
+                .map_err(|error| anyhow::anyhow!("invalid OCI seccomp profile: {error}"))?;
+            Some(compiled)
+        }
+        None => None,
+    };
+
+    let limits = limits_from(linux.and_then(|linux| linux.resources().as_ref()))?;
+    reject_unsupported(linux, process)?;
+
+    let hooks = spec.hooks().clone().unwrap_or_default();
+    let annotations = spec.annotations().clone();
+    let oci_version = spec.version().clone();
+    let create_container_hooks = hook_specs(hooks.create_container().as_ref());
+    let start_hooks = hook_specs(hooks.start_container().as_ref());
+
+    // Container hooks run after the fork and cannot see state written later.
+    // Build their documents now; the PID is intentionally omitted.
+    let creating_state = OciState {
+        oci_version: oci_version.clone(),
+        id: id.to_string(),
+        status: crate::state::STATUS_CREATED.to_string(),
+        pid: None,
+        bundle: bundle.clone(),
+        annotations: annotations.clone(),
+    };
+    let running_state = OciState {
+        status: crate::state::STATUS_RUNNING.to_string(),
+        ..creating_state.clone()
+    };
+
+    let spec = ContainerSpec {
+        rootfs,
+        hostname,
+        set_hostname,
+        command,
+        env,
+        default_env: false,
+        cwd,
+        user: Some(user),
+        // OCI wants the configured process to be PID 1. Vessel's separate init
+        // stub is only used for `vessel run`.
+        no_init: true,
+        cgroup_path: None,
+        namespace_flags,
+        mounts: MountPlan::Oci(mount_specs),
+        masked_paths,
+        readonly_paths,
+        devices,
+        capabilities,
+        no_new_privs,
+        seccomp,
+        read_only_rootfs: root.readonly().unwrap_or(false),
+        landlock_writable: Vec::new(),
+        rlimits,
+        oom_score_adj,
+        sysctls,
+        pause_fifo: Some(state_dir.join("start.fifo")),
+        create_gate: Some(state_dir.join("create.fifo")),
+        detach: true,
+        create_container_hooks,
+        create_container_hook_state: Some(creating_state.to_json()?),
+        start_hooks,
+        start_hook_state: Some(running_state.to_json()?),
+    };
+
+    Ok(Prepared {
+        spec,
+        limits,
+        cgroup_id: crate::state::cgroup_name(id),
+        annotations,
+        oci_version,
+        hooks,
+        bundle,
+        terminal: process.terminal().unwrap_or(false),
+    })
+}
+
+fn oci_version_supported(version: &str) -> bool {
+    let parse = |value: &str| -> Option<(u64, u64)> {
+        let mut parts = value.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next()?.parse().ok()?;
+        Some((major, minor))
+    };
+    let Some((major, minor)) = parse(version) else {
+        return false;
+    };
+    let Some((min_major, min_minor)) = parse(OCI_VERSION_MIN) else {
+        return false;
+    };
+    let Some((max_major, max_minor)) = parse(OCI_VERSION_MAX) else {
+        return false;
+    };
+    (major, minor) >= (min_major, min_minor) && (major, minor) <= (max_major, max_minor)
+}
+
+fn namespace_flags(linux: Option<&Linux>) -> Result<i32> {
+    let Some(linux) = linux else {
+        return Ok(default_namespace_flags());
+    };
+    let Some(namespaces) = linux.namespaces() else {
+        return Ok(default_namespace_flags());
+    };
+
+    let mut flags = 0;
+    let mut has_pid = false;
+    let mut has_mount = false;
+    for namespace in namespaces {
+        if namespace.path().is_some() {
+            bail!("joining an existing namespace is not supported");
+        }
+        match namespace.typ() {
+            LinuxNamespaceType::Mount => {
+                flags |= libc::CLONE_NEWNS;
+                has_mount = true;
+            }
+            LinuxNamespaceType::Cgroup => flags |= libc::CLONE_NEWCGROUP,
+            LinuxNamespaceType::Uts => flags |= libc::CLONE_NEWUTS,
+            LinuxNamespaceType::Ipc => flags |= libc::CLONE_NEWIPC,
+            LinuxNamespaceType::Pid => {
+                flags |= libc::CLONE_NEWPID;
+                has_pid = true;
+            }
+            LinuxNamespaceType::Network => flags |= libc::CLONE_NEWNET,
+            LinuxNamespaceType::Time => flags |= libc::CLONE_NEWTIME,
+            LinuxNamespaceType::User => {
+                bail!("user namespaces are not supported until phase 10")
+            }
+        }
+    }
+    if !has_pid || !has_mount {
+        bail!("config.json must create both PID and mount namespaces");
+    }
+    Ok(flags)
+}
+
+fn default_namespace_flags() -> i32 {
+    libc::CLONE_NEWUTS
+        | libc::CLONE_NEWPID
+        | libc::CLONE_NEWNS
+        | libc::CLONE_NEWIPC
+        | libc::CLONE_NEWNET
+        | libc::CLONE_NEWCGROUP
+}
+
+fn mounts_from(mounts: Option<&Vec<Mount>>) -> Result<Vec<MountSpec>> {
+    let Some(mounts) = mounts else {
+        return Ok(Vec::new());
+    };
+    mounts
+        .iter()
+        .map(|mount| {
+            let options = mount.options().clone().unwrap_or_default();
+            mounts::parse_mount(
+                mount.destination(),
+                mount.source().as_deref(),
+                mount.typ().as_deref(),
+                &options,
+            )
+            .with_context(|| format!("invalid mount {}", mount.destination().display()))
+        })
+        .collect()
+}
+
+fn devices_from(linux: Option<&Linux>) -> Result<Vec<DeviceSpec>> {
+    let Some(devices) = linux.and_then(|linux| linux.devices().as_ref()) else {
+        return Ok(Vec::new());
+    };
+    devices.iter().map(device_from).collect()
+}
+
+fn device_from(device: &LinuxDevice) -> Result<DeviceSpec> {
+    let kind = match device.typ() {
+        LinuxDeviceType::B => DeviceKind::Block,
+        LinuxDeviceType::C | LinuxDeviceType::U => DeviceKind::Char,
+        LinuxDeviceType::P => DeviceKind::Fifo,
+        LinuxDeviceType::A => {
+            bail!(
+                "device {} uses type 'a', which is only valid in cgroup device rules",
+                device.path().display()
+            )
+        }
+    };
+    if device.major() < 0 || device.minor() < 0 {
+        bail!(
+            "device {} has a negative major/minor",
+            device.path().display()
+        );
+    }
+    Ok(DeviceSpec {
+        path: device.path().clone(),
+        kind,
+        major: device.major() as u64,
+        minor: device.minor() as u64,
+        mode: device.file_mode().unwrap_or(0o660),
+        uid: device.uid().unwrap_or(0),
+        gid: device.gid().unwrap_or(0),
+    })
+}
+
+fn capabilities_from(capabilities: Option<&LinuxCapabilities>) -> Result<CapabilitySpec> {
+    let Some(capabilities) = capabilities else {
+        return Ok(CapabilitySpec::default());
+    };
+    Ok(CapabilitySpec {
+        bounding: capability_mask(capabilities.bounding())?,
+        effective: capability_mask(capabilities.effective())?,
+        permitted: capability_mask(capabilities.permitted())?,
+        inheritable: capability_mask(capabilities.inheritable())?,
+        ambient: capability_mask(capabilities.ambient())?,
+    })
+}
+
+fn capability_mask(set: &Option<HashSet<Capability>>) -> Result<u64> {
+    let names = set
+        .as_ref()
+        .map(|capabilities| {
+            capabilities
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(caps::mask_from_names(&names)?)
+}
+
+fn rlimits_from(rlimits: Option<&Vec<PosixRlimit>>) -> Result<Vec<RlimitSpec>> {
+    let Some(rlimits) = rlimits else {
+        return Ok(Vec::new());
+    };
+    rlimits
+        .iter()
+        .map(|limit| {
+            let resource = match limit.typ() {
+                PosixRlimitType::RlimitCpu => libc::RLIMIT_CPU,
+                PosixRlimitType::RlimitFsize => libc::RLIMIT_FSIZE,
+                PosixRlimitType::RlimitData => libc::RLIMIT_DATA,
+                PosixRlimitType::RlimitStack => libc::RLIMIT_STACK,
+                PosixRlimitType::RlimitCore => libc::RLIMIT_CORE,
+                PosixRlimitType::RlimitRss => libc::RLIMIT_RSS,
+                PosixRlimitType::RlimitNproc => libc::RLIMIT_NPROC,
+                PosixRlimitType::RlimitNofile => libc::RLIMIT_NOFILE,
+                PosixRlimitType::RlimitMemlock => libc::RLIMIT_MEMLOCK,
+                PosixRlimitType::RlimitAs => libc::RLIMIT_AS,
+                PosixRlimitType::RlimitLocks => libc::RLIMIT_LOCKS,
+                PosixRlimitType::RlimitSigpending => libc::RLIMIT_SIGPENDING,
+                PosixRlimitType::RlimitMsgqueue => libc::RLIMIT_MSGQUEUE,
+                PosixRlimitType::RlimitNice => libc::RLIMIT_NICE,
+                PosixRlimitType::RlimitRtprio => libc::RLIMIT_RTPRIO,
+                PosixRlimitType::RlimitRttime => libc::RLIMIT_RTTIME,
+            };
+            Ok(RlimitSpec {
+                resource: resource as libc::c_int,
+                soft: limit.soft(),
+                hard: limit.hard(),
+            })
+        })
+        .collect()
+}
+
+fn limits_from(resources: Option<&LinuxResources>) -> Result<CgroupLimits> {
+    let mut limits = CgroupLimits::default();
+    let Some(resources) = resources else {
+        return Ok(limits);
+    };
+
+    if let Some(memory) = resources.memory() {
+        let memory_max = memory
+            .limit()
+            .filter(|limit| *limit > 0)
+            .map(|limit| limit as u64);
+        limits.memory_max = memory_max;
+        limits.memory_swap_max = match (memory_max, memory.swap()) {
+            // OCI `swap` is memory + swap; -1 means unlimited. No swap value
+            // means the runtime does not impose a swap limit.
+            (_, None) | (_, Some(-1)) => None,
+            (Some(memory), Some(swap)) => {
+                let swap = swap as u64;
+                if swap < memory {
+                    bail!("memory.swap ({swap}) is smaller than memory.limit ({memory})");
+                }
+                Some(swap - memory)
+            }
+            (None, Some(swap)) if swap >= 0 => Some(swap as u64),
+            (None, Some(_)) => None,
+        };
+    }
+
+    if let Some(cpu) = resources.cpu() {
+        if let Some(quota) = cpu.quota().filter(|quota| *quota > 0) {
+            limits.cpu_quota = Some(quota as u64);
+        }
+        if let Some(period) = cpu.period().filter(|period| *period > 0) {
+            limits.cpu_period = period;
+        }
+    }
+
+    if let Some(pids) = resources.pids() {
+        if pids.limit() > 0 {
+            limits.pids_max = Some(pids.limit() as u64);
+        }
+    }
+
+    Ok(limits)
+}
+
+fn reject_unsupported(linux: Option<&Linux>, process: &Process) -> Result<()> {
+    if let Some(linux) = linux {
+        if linux
+            .time_offsets()
+            .as_ref()
+            .is_some_and(|offsets| !offsets.is_empty())
+        {
+            bail!("time namespace offsets are not supported by vessel-oci");
+        }
+        if linux
+            .net_devices()
+            .as_ref()
+            .is_some_and(|devices| !devices.is_empty())
+        {
+            bail!("moving network devices is not supported by vessel-oci");
+        }
+        if linux.intel_rdt().is_some() {
+            bail!("Intel RDT is not supported by vessel-oci");
+        }
+        if linux.memory_policy().is_some() {
+            bail!("NUMA memory policy is not supported by vessel-oci");
+        }
+        if linux.personality().is_some() {
+            bail!("personality is not supported by vessel-oci");
+        }
+        if linux.cgroups_path().is_some() {
+            tracing::warn!("cgroupsPath is ignored; Vessel manages its own cgroup path");
+        }
+        if let Some(resources) = linux.resources() {
+            if resources
+                .devices()
+                .as_ref()
+                .is_some_and(|devices| !devices.is_empty())
+            {
+                tracing::warn!("cgroup device rules are not supported by vessel-oci");
+            }
+            if resources
+                .unified()
+                .as_ref()
+                .is_some_and(|values| !values.is_empty())
+            {
+                tracing::warn!("unified cgroup values are not supported by vessel-oci");
+            }
+        }
+    }
+    if process.io_priority().is_some() {
+        tracing::warn!("ioPriority is not supported by vessel-oci");
+    }
+    if process.scheduler().is_some() {
+        tracing::warn!("scheduler is not supported by vessel-oci");
+    }
+    Ok(())
+}
+
+fn path_list(paths: Option<&Vec<String>>, field: &str) -> Result<Vec<PathBuf>> {
+    let Some(paths) = paths else {
+        return Ok(Vec::new());
+    };
+    let mut parsed = Vec::with_capacity(paths.len());
+    for value in paths {
+        let path = PathBuf::from(value);
+        if !path.is_absolute() {
+            bail!("{field} entry {value:?} is not absolute");
+        }
+        if path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        {
+            bail!("{field} entry {value:?} contains '..'");
+        }
+        parsed.push(path);
+    }
+    Ok(parsed)
+}
+
+fn validate_env(env: &[String]) -> Result<()> {
+    for entry in env {
+        if entry.contains('\0') {
+            bail!("environment entry contains NUL");
+        }
+        let Some((key, _)) = entry.split_once('=') else {
+            bail!("environment entry {entry:?} is not KEY=VALUE");
+        };
+        if key.is_empty() {
+            bail!("environment entry {entry:?} has an empty key");
+        }
+    }
+    Ok(())
+}
+
+fn validate_command(command: &[String]) -> Result<()> {
+    for argument in command {
+        if argument.contains('\0') {
+            bail!("process.args contains NUL");
+        }
+    }
+    Ok(())
+}
+
+pub fn hook_specs(hooks: Option<&Vec<Hook>>) -> Vec<HookSpec> {
+    hooks
+        .map(|hooks| {
+            hooks
+                .iter()
+                .map(|hook| HookSpec {
+                    path: hook.path().clone(),
+                    args: hook.args().clone().unwrap_or_default(),
+                    env: hook.env().clone().unwrap_or_default(),
+                    timeout_seconds: hook
+                        .timeout()
+                        .filter(|timeout| *timeout > 0)
+                        .map(|timeout| timeout as u64),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
