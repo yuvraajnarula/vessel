@@ -12,8 +12,10 @@ use std::time::Duration;
 use nix::sys::signal::{kill, Signal};
 use nix::unistd::Pid;
 
+use vessel_core::caps;
 use vessel_core::config::{
-    CgroupLimits, Container, ContainerConfig, ContainerState, ContainerStatus,
+    CgroupLimits, Container, ContainerConfig, ContainerSecurity, ContainerState, ContainerStatus,
+    SeccompPolicy,
 };
 use vessel_core::error::VesselError;
 use vessel_core::name::{validate_container_name, validate_hostname};
@@ -21,7 +23,12 @@ use vessel_core::paths;
 use vessel_core::time::now_unix;
 use vessel_core::{id, name};
 use vessel_runtime::cgroup::{self, Cgroup};
-use vessel_runtime::{process, rootfs, spawn, ContainerSpec};
+use vessel_runtime::seccomp::{self, CompiledSeccomp};
+use vessel_runtime::spec::{
+    CapabilitySpec, ContainerSpec, MountPlan, DEFAULT_LANDLOCK_WRITABLE, DEFAULT_MASKED_PATHS,
+    DEFAULT_READONLY_PATHS, VESSEL_NAMESPACE_FLAGS,
+};
+use vessel_runtime::{process, rootfs, security, spawn};
 
 use crate::store::ContainerStore;
 
@@ -38,6 +45,7 @@ pub struct RunOptions {
     pub remove_on_exit: bool,
     pub command: Vec<String>,
     pub limits: CgroupLimits,
+    pub security: ContainerSecurity,
 }
 
 pub struct Engine {
@@ -78,6 +86,8 @@ impl Engine {
             options.command.clone()
         };
 
+        let (security, compiled_seccomp) = resolve_security(options.security.clone())?;
+
         rootfs::prepare(&rootfs)?;
 
         let config = ContainerConfig {
@@ -91,6 +101,7 @@ impl Engine {
             remove_on_exit: options.remove_on_exit,
             created_at: now_unix(),
             limits: options.limits.clone(),
+            security: security.clone(),
         };
         self.store.create(&config, &ContainerState::created())?;
 
@@ -102,12 +113,64 @@ impl Engine {
             }
         };
 
+        let mask = caps::mask_from_names(&security.capabilities)?;
+        let capabilities = CapabilitySpec {
+            bounding: mask,
+            effective: mask,
+            permitted: mask,
+            inheritable: 0,
+            ambient: 0,
+        };
+        // Masked and read-only paths are part of Docker's default isolation.
+        // --privileged keeps the old, fully open behaviour for this phase; the
+        // policy layer in phase 9 refuses it instead.
+        let (masked_paths, readonly_paths) = if security.privileged {
+            (Vec::new(), Vec::new())
+        } else {
+            (
+                DEFAULT_MASKED_PATHS.iter().map(PathBuf::from).collect(),
+                DEFAULT_READONLY_PATHS.iter().map(PathBuf::from).collect(),
+            )
+        };
+        let landlock_writable = if security.landlock {
+            DEFAULT_LANDLOCK_WRITABLE
+                .iter()
+                .map(PathBuf::from)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut namespace_flags = VESSEL_NAMESPACE_FLAGS;
+        if security.time_namespace {
+            namespace_flags |= libc::CLONE_NEWTIME;
+        }
+
         let spec = ContainerSpec {
             rootfs,
             hostname,
+            set_hostname: true,
             command,
+            env: Vec::new(),
+            cwd: PathBuf::from("/"),
+            user: None,
             no_init: options.no_init,
             cgroup_path: Some(cgroup.path().to_path_buf()),
+            namespace_flags,
+            mounts: MountPlan::Vessel,
+            masked_paths,
+            readonly_paths,
+            devices: Vec::new(),
+            capabilities,
+            no_new_privs: security.no_new_privs,
+            seccomp: compiled_seccomp,
+            read_only_rootfs: security.read_only_rootfs,
+            landlock_writable,
+            rlimits: Vec::new(),
+            oom_score_adj: None,
+            sysctls: Vec::new(),
+            pause_fifo: None,
+            create_container_hooks: Vec::new(),
+            start_hooks: Vec::new(),
         };
         let handle = match spawn(&spec) {
             Ok(handle) => handle,
@@ -313,6 +376,38 @@ impl Engine {
     }
 }
 
+/// Resolves the security profile and compiles its seccomp filter in the parent,
+/// before the fork. `--privileged` is deliberately still allowed in phase 3 but
+/// announces itself loudly; phase 9 turns this into a policy denial.
+fn resolve_security(
+    mut security: ContainerSecurity,
+) -> Result<(ContainerSecurity, Option<CompiledSeccomp>), VesselError> {
+    if security.privileged {
+        tracing::warn!(
+            "--privileged disables container isolation and is not permitted by default policy; \
+             phase 9 will refuse it"
+        );
+        security.capabilities = caps::ALL_CAPABILITIES
+            .iter()
+            .map(|(name, _)| (*name).to_string())
+            .collect();
+        security.no_new_privs = false;
+        security.seccomp = SeccompPolicy::Unconfined;
+        security.landlock = false;
+    } else {
+        security.capabilities = caps::resolve_names(&security.capabilities)?;
+    }
+
+    if security.landlock && !security::landlock_supported() {
+        return Err(VesselError::InvalidArgument(
+            "Landlock is not available on this kernel".into(),
+        ));
+    }
+
+    let compiled = seccomp::compile_policy(&security.seccomp, &security.capabilities)?;
+    Ok((security, compiled))
+}
+
 fn wait_until_gone(pid: i32, recorded_start_time: Option<u64>) -> Result<(), VesselError> {
     let deadline = std::time::Instant::now() + STOP_TIMEOUT;
     while std::time::Instant::now() < deadline {
@@ -369,6 +464,7 @@ mod tests {
             remove_on_exit: false,
             created_at: now_unix(),
             limits: CgroupLimits::default(),
+            security: vessel_core::config::ContainerSecurity::default(),
         }
     }
 

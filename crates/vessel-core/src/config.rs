@@ -143,6 +143,66 @@ mod tests {
     }
 }
 
+/// Where the seccomp filter comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(tag = "mode", rename_all = "kebab-case")]
+pub enum SeccompPolicy {
+    /// Vessel's vendored copy of Docker's default profile.
+    #[default]
+    Default,
+    /// No seccomp filter at all.
+    Unconfined,
+    /// A Docker/OCI seccomp JSON profile on the host.
+    Profile { path: PathBuf },
+}
+
+/// Security settings resolved from CLI flags and stored with the container so
+/// `inspect` reflects what actually ran. Defaults are deliberately restrictive:
+/// no new privileges, Docker's 14 capabilities and the default seccomp profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerSecurity {
+    /// Effective capability names (without the `CAP_` prefix).
+    #[serde(default = "default_capabilities")]
+    pub capabilities: Vec<String>,
+    #[serde(default = "default_true")]
+    pub no_new_privs: bool,
+    #[serde(default)]
+    pub seccomp: SeccompPolicy,
+    #[serde(default)]
+    pub read_only_rootfs: bool,
+    #[serde(default)]
+    pub landlock: bool,
+    #[serde(default)]
+    pub privileged: bool,
+    #[serde(default)]
+    pub time_namespace: bool,
+}
+
+fn default_capabilities() -> Vec<String> {
+    crate::caps::DEFAULT_CAPABILITIES
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for ContainerSecurity {
+    fn default() -> Self {
+        ContainerSecurity {
+            capabilities: default_capabilities(),
+            no_new_privs: true,
+            seccomp: SeccompPolicy::Default,
+            read_only_rootfs: false,
+            landlock: false,
+            privileged: false,
+            time_namespace: false,
+        }
+    }
+}
+
 /// Immutable configuration written once when the container is created.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContainerConfig {
@@ -158,6 +218,8 @@ pub struct ContainerConfig {
     pub created_at: u64,
     #[serde(default)]
     pub limits: CgroupLimits,
+    #[serde(default)]
+    pub security: ContainerSecurity,
 }
 
 /// Mutable lifecycle data. Every update replaces the file atomically.

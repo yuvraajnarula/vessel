@@ -2,10 +2,12 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::fcntl::OFlag;
+use nix::sys::signal::{kill, Signal};
 use nix::sys::wait::{waitpid, WaitStatus};
 use nix::unistd::{fork, pipe2, ForkResult, Pid};
 
@@ -14,6 +16,9 @@ use vessel_core::error::VesselError;
 use crate::child;
 use crate::process;
 use crate::spec::ContainerSpec;
+
+/// How long `create` waits for the setup child to report readiness.
+const READY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Observed exit of the setup child (which mirrors PID 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,8 +36,10 @@ impl Exit {
 
 pub struct ChildHandle {
     pid: Pid,
+    init_pid: Option<i32>,
     start_time: Option<u64>,
     error_pipe: File,
+    ready_pipe: File,
 }
 
 impl ChildHandle {
@@ -41,9 +48,44 @@ impl ChildHandle {
         self.pid.as_raw()
     }
 
+    /// Host PID of the container's PID 1, available after `wait_ready`.
+    pub fn init_pid(&self) -> Option<i32> {
+        self.init_pid
+    }
+
     /// `/proc/<pid>/stat` start time, for PID-reuse detection.
     pub fn start_time(&self) -> Option<u64> {
         self.start_time
+    }
+
+    /// Waits until the container has finished setup and is about to exec, or is
+    /// paused waiting for `vessel-oci start`. OCI `create` uses this so setup
+    /// failures are reported synchronously instead of at `start`.
+    pub fn wait_ready(&mut self) -> Result<(), VesselError> {
+        match read_line(&mut self.ready_pipe, READY_TIMEOUT) {
+            ReadOutcome::Line(line) => {
+                self.init_pid = line.trim().parse::<i32>().ok();
+                if self.init_pid.is_none() {
+                    return self.fail_ready("container setup reported an invalid init pid");
+                }
+            }
+            ReadOutcome::Eof => {
+                return self.fail_ready("container setup exited before reporting a pid")
+            }
+            ReadOutcome::Timeout => {
+                let _ = kill(self.pid, Signal::SIGKILL);
+                return self.fail_ready("timed out waiting for container setup");
+            }
+        }
+
+        match read_line(&mut self.ready_pipe, READY_TIMEOUT) {
+            ReadOutcome::Line(_) => Ok(()),
+            ReadOutcome::Eof => self.fail_ready("container payload exited before becoming ready"),
+            ReadOutcome::Timeout => {
+                let _ = kill(self.pid, Signal::SIGKILL);
+                self.fail_ready("timed out waiting for the container payload")
+            }
+        }
     }
 
     /// Waits for the container and returns its status. A setup failure written
@@ -61,10 +103,25 @@ impl ChildHandle {
         }
         Ok(exit)
     }
+
+    fn fail_ready(&mut self, context: &str) -> Result<(), VesselError> {
+        let mut error_bytes = Vec::new();
+        let read_error = self.error_pipe.read_to_end(&mut error_bytes);
+        let _ = waitpid(self.pid, None);
+        if let Some(error) = child::parse_child_error(&error_bytes) {
+            return Err(error);
+        }
+        if let Err(error) = read_error {
+            return Err(VesselError::Internal(format!(
+                "cannot read setup error pipe: {error}"
+            )));
+        }
+        Err(VesselError::RuntimeSetup(context.to_string()))
+    }
 }
 
-/// Forks the setup child. The parent keeps the read end of the error pipe; the
-/// child owns the write end and never returns.
+/// Forks the setup child. The parent keeps the read ends of the error and
+/// readiness pipes; the child owns the write ends and never returns.
 pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
     // Install handlers before the fork so SIGTERM cannot kill the CLI and
     // leave an unreaped container. The target starts at 0 (ignored).
@@ -72,6 +129,10 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
 
     let (read_fd, write_fd): (OwnedFd, OwnedFd) = pipe2(OFlag::O_CLOEXEC)
         .map_err(|error| VesselError::RuntimeSetup(format!("cannot create error pipe: {error}")))?;
+    let (ready_read, ready_write): (OwnedFd, OwnedFd) =
+        pipe2(OFlag::O_CLOEXEC).map_err(|error| {
+            VesselError::RuntimeSetup(format!("cannot create readiness pipe: {error}"))
+        })?;
 
     // SAFETY: fork is called on a single-threaded process; the child only runs
     // async-signal-safe setup code and never unwinds.
@@ -81,15 +142,19 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
         ForkResult::Parent { child } => {
             child::set_forward_target(child);
             drop(write_fd);
+            drop(ready_write);
             Ok(ChildHandle {
                 pid: child,
+                init_pid: None,
                 start_time: process::start_time(child.as_raw()),
                 error_pipe: File::from(read_fd),
+                ready_pipe: File::from(ready_read),
             })
         }
         ForkResult::Child => {
             drop(read_fd);
-            child::run(spec, write_fd)
+            drop(ready_read);
+            child::run(spec, write_fd, ready_write)
         }
     }
 }
@@ -113,6 +178,61 @@ fn wait_for(child: Pid) -> Result<Exit, VesselError> {
                     "waitpid for {child} failed: {error}"
                 )))
             }
+        }
+    }
+}
+
+enum ReadOutcome {
+    Line(String),
+    Eof,
+    Timeout,
+}
+
+/// Reads one newline-terminated message from a pipe with a deadline. Runs in the
+/// launcher (parent) process, so ordinary error handling is available.
+fn read_line(file: &mut File, timeout: Duration) -> ReadOutcome {
+    let fd = file.as_raw_fd();
+    let deadline = Instant::now() + timeout;
+    let mut bytes = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return ReadOutcome::Timeout;
+        }
+        let millis = remaining.as_millis().min(i32::MAX as u128) as i32;
+        let mut descriptor = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: the pollfd is valid for the duration of the call and poll
+        // does not retain the pointer.
+        let result = unsafe { libc::poll(&mut descriptor, 1, millis) };
+        if result < 0 {
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return ReadOutcome::Timeout;
+        }
+        if result == 0 {
+            continue;
+        }
+        let mut buffer = [0_u8; 128];
+        // SAFETY: `buffer` is valid for its length and the fd is owned by
+        // `file`; read(2) does not retain the pointer.
+        let read = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+        if read < 0 {
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return ReadOutcome::Timeout;
+        }
+        if read == 0 {
+            return ReadOutcome::Eof;
+        }
+        bytes.extend_from_slice(&buffer[..read as usize]);
+        if bytes.contains(&b'\n') {
+            return ReadOutcome::Line(String::from_utf8_lossy(&bytes).into_owned());
         }
     }
 }

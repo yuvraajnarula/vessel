@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Result;
@@ -6,7 +7,8 @@ use serde_json::json;
 use tracing::Level;
 use tracing_subscriber::EnvFilter;
 
-use vessel_core::config::CgroupLimits;
+use vessel_core::caps;
+use vessel_core::config::{CgroupLimits, ContainerSecurity, SeccompPolicy};
 use vessel_core::error::{VesselError, E_INTERNAL};
 use vessel_core::units::{parse_cpus, parse_memory_swap, parse_size};
 
@@ -58,6 +60,14 @@ fn dispatch(cli: Cli) -> Result<i32> {
             memory_swap,
             cpus,
             pids_limit,
+            cap_drop,
+            cap_add,
+            allow_new_privs,
+            seccomp,
+            read_only,
+            landlock,
+            privileged,
+            time_namespace,
             command,
         } => {
             let limits = parse_limits(
@@ -66,8 +76,18 @@ fn dispatch(cli: Cli) -> Result<i32> {
                 cpus.as_deref(),
                 pids_limit,
             )?;
+            let security = parse_security(
+                &cap_drop,
+                &cap_add,
+                allow_new_privs,
+                seccomp.as_deref(),
+                read_only,
+                landlock,
+                privileged,
+                time_namespace,
+            )?;
             Ok(commands::run::execute(
-                &image, name, hostname, no_init, remove, &command, limits,
+                &image, name, hostname, no_init, remove, &command, limits, security,
             )?)
         }
         Commands::Pull { image } => {
@@ -108,6 +128,39 @@ fn parse_limits(
     let memory_swap = memory_swap.map(parse_memory_swap).transpose()?;
     let cpus = cpus.map(parse_cpus).transpose()?;
     Ok(CgroupLimits::from_values(memory, memory_swap, cpus, pids)?)
+}
+
+/// Builds the security profile from flags. The engine applies `--privileged`
+/// last, because it widens the profile regardless of the individual flags.
+#[allow(clippy::too_many_arguments)]
+fn parse_security(
+    cap_drop: &[String],
+    cap_add: &[String],
+    allow_new_privs: bool,
+    seccomp: Option<&str>,
+    read_only: bool,
+    landlock: bool,
+    privileged: bool,
+    time_namespace: bool,
+) -> Result<ContainerSecurity> {
+    let capabilities = caps::resolve(cap_drop, cap_add)?;
+    let seccomp = match seccomp {
+        None | Some("default") => SeccompPolicy::Default,
+        Some("unconfined") => SeccompPolicy::Unconfined,
+        Some(path) if !path.is_empty() => SeccompPolicy::Profile {
+            path: PathBuf::from(path),
+        },
+        Some(_) => anyhow::bail!("seccomp policy name is empty"),
+    };
+    Ok(ContainerSecurity {
+        capabilities,
+        no_new_privs: !allow_new_privs,
+        seccomp,
+        read_only_rootfs: read_only,
+        landlock,
+        privileged,
+        time_namespace,
+    })
 }
 
 fn error_info(error: &anyhow::Error) -> (&'static str, i32) {
@@ -157,6 +210,66 @@ mod tests {
         assert_eq!(limits.memory_swap_max, Some(32 * 1024 * 1024));
         assert_eq!(limits.cpu_quota, Some(50_000));
         assert_eq!(limits.pids_max, Some(8));
+    }
+
+    #[test]
+    fn default_security_is_restrictive() {
+        let security = parse_security(&[], &[], false, None, false, false, false, false).unwrap();
+        assert_eq!(security.capabilities.len(), 14);
+        assert!(security.no_new_privs);
+        assert_eq!(security.seccomp, SeccompPolicy::Default);
+        assert!(!security.read_only_rootfs);
+        assert!(!security.privileged);
+    }
+
+    #[test]
+    fn capability_flags_are_resolved_before_the_engine_sees_them() {
+        let security = parse_security(
+            &["ALL".into()],
+            &["CHOWN".into()],
+            false,
+            None,
+            false,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(security.capabilities, vec!["CHOWN"]);
+    }
+
+    #[test]
+    fn seccomp_names_and_paths_are_understood() {
+        let unconfined = parse_security(
+            &[],
+            &[],
+            false,
+            Some("unconfined"),
+            false,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(unconfined.seccomp, SeccompPolicy::Unconfined);
+
+        let profile = parse_security(
+            &[],
+            &[],
+            false,
+            Some("/tmp/profile.json"),
+            false,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            profile.seccomp,
+            SeccompPolicy::Profile {
+                path: PathBuf::from("/tmp/profile.json")
+            }
+        );
     }
 
     #[test]

@@ -1,17 +1,161 @@
 //! The container specification shared by the launcher and the post-fork code.
 //!
-//! Modelled on the OCI `config.json` fields Vessel needs now, so moving the
-//! runtime behind the OCI interface in phase 3 does not reshape the core.
+//! Modelled on the OCI `config.json` fields Vessel needs, so the CLI and the
+//! OCI runtime both drive the same post-fork implementation.
 
 use std::path::PathBuf;
+
+use nix::mount::MsFlags;
+
+use crate::seccomp::CompiledSeccomp;
+
+/// What kind of mount setup to perform after the root switch.
+#[derive(Debug, Clone)]
+pub enum MountPlan {
+    /// Vessel's opinionated defaults: proc, a minimal /dev, /dev/pts,
+    /// /dev/shm, /tmp, sysfs.
+    Vessel,
+    /// Mounts from an OCI `config.json`, applied in order before pivot_root.
+    Oci(Vec<MountSpec>),
+}
+
+/// A parsed OCI mount. Bind mounts are applied before `pivot_root` while the
+/// host source path is still reachable.
+#[derive(Debug, Clone)]
+pub struct MountSpec {
+    pub destination: PathBuf,
+    pub source: Option<PathBuf>,
+    pub fstype: Option<String>,
+    pub flags: MsFlags,
+    pub data: Option<String>,
+    pub bind: bool,
+    pub recursive: bool,
+    pub propagation: Option<MsFlags>,
+}
+
+/// A device node from OCI `linux.devices`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKind {
+    Char,
+    Block,
+    Fifo,
+}
+
+#[derive(Debug, Clone)]
+pub struct DeviceSpec {
+    pub path: PathBuf,
+    pub kind: DeviceKind,
+    pub major: u64,
+    pub minor: u64,
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSpec {
+    pub uid: u32,
+    pub gid: u32,
+    pub additional_gids: Vec<u32>,
+}
+
+/// Capability sets as 64-bit masks. CLI containers use the same mask for
+/// bounding/effective/permitted and leave inheritable/ambient empty, matching
+/// Docker. The OCI runtime can preserve every set from `config.json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CapabilitySpec {
+    pub bounding: u64,
+    pub effective: u64,
+    pub permitted: u64,
+    pub inheritable: u64,
+    pub ambient: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct HookSpec {
+    pub path: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<String>,
+    pub timeout_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RlimitSpec {
+    pub resource: libc::c_int,
+    pub soft: u64,
+    pub hard: u64,
+}
 
 #[derive(Debug, Clone)]
 pub struct ContainerSpec {
     pub rootfs: PathBuf,
     pub hostname: String,
+    /// Only set the hostname when the container owns a UTS namespace.
+    pub set_hostname: bool,
     pub command: Vec<String>,
+    /// Explicit environment entries (`KEY=VALUE`), already sanitised.
+    pub env: Vec<String>,
+    pub cwd: PathBuf,
+    pub user: Option<UserSpec>,
     pub no_init: bool,
     /// Already-created per-container cgroup that the setup child joins before
     /// unsharing. Its descendants inherit membership.
     pub cgroup_path: Option<PathBuf>,
+    /// `libc::CLONE_*` namespace bits to unshare before forking PID 1.
+    pub namespace_flags: i32,
+    pub mounts: MountPlan,
+    pub masked_paths: Vec<PathBuf>,
+    pub readonly_paths: Vec<PathBuf>,
+    pub devices: Vec<DeviceSpec>,
+    pub capabilities: CapabilitySpec,
+    pub no_new_privs: bool,
+    pub seccomp: Option<CompiledSeccomp>,
+    pub read_only_rootfs: bool,
+    /// Writable path allow-list. Empty means Landlock is disabled.
+    pub landlock_writable: Vec<PathBuf>,
+    pub rlimits: Vec<RlimitSpec>,
+    pub oom_score_adj: Option<i32>,
+    pub sysctls: Vec<(String, String)>,
+    /// OCI `create` waits here for `start` before executing the payload.
+    pub pause_fifo: Option<PathBuf>,
+    /// OCI `createContainer` hooks, run in the container namespaces before the
+    /// root switch.
+    pub create_container_hooks: Vec<HookSpec>,
+    /// OCI `startContainer` hooks, run inside the container root before exec.
+    pub start_hooks: Vec<HookSpec>,
 }
+
+/// Namespaces a normal `vessel run` container owns. Networking is an empty
+/// namespace with only loopback until phase 7.
+pub const VESSEL_NAMESPACE_FLAGS: i32 = libc::CLONE_NEWUTS
+    | libc::CLONE_NEWPID
+    | libc::CLONE_NEWNS
+    | libc::CLONE_NEWIPC
+    | libc::CLONE_NEWNET
+    | libc::CLONE_NEWCGROUP;
+
+/// Paths hidden from every non-privileged container. They leak host kernel
+/// state or let a container disturb the host.
+pub const DEFAULT_MASKED_PATHS: &[&str] = &[
+    "/proc/kcore",
+    "/proc/keys",
+    "/proc/timer_list",
+    "/proc/sched_debug",
+    "/proc/scsi",
+    "/sys/firmware",
+];
+
+/// Paths made read-only inside every non-privileged container. Sysctls are
+/// written before these mounts are made read-only.
+pub const DEFAULT_READONLY_PATHS: &[&str] = &[
+    "/proc/asound",
+    "/proc/bus",
+    "/proc/fs",
+    "/proc/irq",
+    "/proc/sys",
+    "/proc/sysrq-trigger",
+];
+
+/// Writable locations allowed by the opt-in Landlock layer. With Landlock on,
+/// everything else is read-only, including the container rootfs.
+pub const DEFAULT_LANDLOCK_WRITABLE: &[&str] = &["/tmp", "/run", "/dev/shm"];

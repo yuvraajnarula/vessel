@@ -11,6 +11,7 @@ license = "MIT"
 [workspace.dependencies]
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive", "env"] }
+landlock = "0.4"
 libc = "0.2"
 nix = { version = "0.29", features = [
     "sched",
@@ -21,8 +22,11 @@ nix = { version = "0.29", features = [
     "fs",
     "user",
 ] }
+oci-spec = { version = "0.10", default-features = false, features = ["runtime"] }
+seccompiler = "0.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+syscalls = "0.8"
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -7,12 +7,12 @@
 #![allow(clippy::question_mark)] // Roadmap rule 5 forbids `?` after fork.
 
 use std::ffi::CString;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -26,11 +26,14 @@ use std::os::unix::process::CommandExt;
 
 use vessel_core::error::{code_from_wire, VesselError, E_RUNTIME_SETUP};
 
+use crate::hooks;
+use crate::security;
+
 const PROC_SUPER_MAGIC: i64 = 0x9fa0;
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-use crate::spec::ContainerSpec;
+use crate::spec::{ContainerSpec, MountPlan, MountSpec};
 
 static FORWARD_PID: AtomicI32 = AtomicI32::new(0);
 
@@ -74,8 +77,10 @@ pub fn set_forward_target(pid: Pid) {
 }
 
 /// Runs in the first child: join the cgroup, unshare, fork PID 1, wait for it,
-/// propagate status.
-pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd) -> ! {
+/// propagate status. The ready pipe reports PID 1's host PID to the launcher
+/// and later receives one line once the payload has finished setup and is about
+/// to exec (or pause for an OCI `start`).
+pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd) -> ! {
     // If the foreground CLI is killed, the container must not keep running
     // unsupervised (there is no shim until phase 5). This cascades to PID 1.
     let cli = getppid();
@@ -99,19 +104,37 @@ pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd) -> ! {
             );
         }
     }
-    if let Err(error) =
-        unshare(CloneFlags::CLONE_NEWUTS | CloneFlags::CLONE_NEWPID | CloneFlags::CLONE_NEWNS)
-    {
+
+    let flags = CloneFlags::from_bits_truncate(spec.namespace_flags);
+    if !flags.contains(CloneFlags::CLONE_NEWPID) || !flags.contains(CloneFlags::CLONE_NEWNS) {
+        fail(
+            &error_pipe,
+            &VesselError::Internal(
+                "container namespace flags must include PID and mount namespaces".into(),
+            ),
+        );
+    }
+    if let Err(error) = unshare(flags) {
         fail(
             &error_pipe,
             &VesselError::Namespace(format!("unshare failed: {error}")),
         );
     }
-    if let Err(error) = sethostname(&spec.hostname) {
-        fail(
-            &error_pipe,
-            &VesselError::Namespace(format!("sethostname failed: {error}")),
-        );
+    if spec.set_hostname {
+        if let Err(error) = sethostname(&spec.hostname) {
+            fail(
+                &error_pipe,
+                &VesselError::Namespace(format!("sethostname failed: {error}")),
+            );
+        }
+    }
+    if flags.contains(CloneFlags::CLONE_NEWNET) {
+        if let Err(error) = bring_up_loopback() {
+            fail(
+                &error_pipe,
+                &VesselError::Network(format!("cannot bring up loopback: {error}")),
+            );
+        }
     }
     if let Err(error) = install_forwarding_handlers() {
         fail(&error_pipe, &error);
@@ -122,13 +145,18 @@ pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd) -> ! {
     // PID namespace; the parent only waits and forwards signals.
     match unsafe { fork() } {
         Ok(ForkResult::Parent { child }) => {
+            // PID 1 is the process a supervisor signals. Report its host PID
+            // before waiting; the payload writes readiness later.
+            let pid_line = format!("{}\n", child.as_raw());
+            write_message(ready_pipe.as_raw_fd(), pid_line.as_bytes());
+            drop(ready_pipe);
             drop(error_pipe);
             set_forward_target(child);
             let code = wait_for_pid(child);
             // SAFETY: _exit is async-signal-safe and never returns.
             unsafe { libc::_exit(code) }
         }
-        Ok(ForkResult::Child) => run_pid1(spec, error_pipe, setup_pid),
+        Ok(ForkResult::Child) => run_pid1(spec, error_pipe, ready_pipe, setup_pid),
         Err(error) => fail(
             &error_pipe,
             &VesselError::RuntimeSetup(format!("cannot fork PID 1: {error}")),
@@ -136,7 +164,7 @@ pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd) -> ! {
     }
 }
 
-fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, setup_pid: Pid) -> ! {
+fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd, setup_pid: Pid) -> ! {
     // Arm this first: the parent died between fork and here is the only window
     // the signal cannot cover.
     if let Err(error) = die_with_parent(setup_pid) {
@@ -146,12 +174,29 @@ fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, setup_pid: Pid) -> ! {
         );
     }
     set_process_name(b"vessel-init\0");
+
+    // OCI createContainer hooks run in the container namespaces but before the
+    // root switch, so hook paths are still host paths.
+    if !spec.create_container_hooks.is_empty() {
+        if let Err(error) = hooks::run_child_hooks(&spec.create_container_hooks, &spec.rootfs) {
+            fail(&error_pipe, &error);
+        }
+    }
+
     if let Err(error) = setup_mounts(spec) {
+        fail(&error_pipe, &error);
+    }
+    // /proc/sys is still writable here. Namespaced sysctls must be applied
+    // before read-only paths lock the sysctl tree down.
+    if let Err(error) = security::apply_sysctls(spec) {
+        fail(&error_pipe, &error);
+    }
+    if let Err(error) = apply_path_restrictions(spec) {
         fail(&error_pipe, &error);
     }
 
     if spec.no_init {
-        exec_payload(spec, &error_pipe);
+        exec_payload(spec, &error_pipe, Some(&ready_pipe));
     }
 
     if let Err(error) = install_forwarding_handlers() {
@@ -163,14 +208,15 @@ fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, setup_pid: Pid) -> ! {
     match unsafe { fork() } {
         Ok(ForkResult::Parent { child }) => {
             set_forward_target(child);
-            // Close our copy so the CLI's error pipe reaches EOF when the
-            // payload execs successfully (the write end is close-on-exec).
+            // Close our copies so the CLI's pipes reach EOF when the payload
+            // execs successfully (the write ends are close-on-exec).
+            drop(ready_pipe);
             drop(error_pipe);
             let code = reap_until(child);
             // SAFETY: _exit is async-signal-safe and never returns.
             unsafe { libc::_exit(code) }
         }
-        Ok(ForkResult::Child) => exec_payload(spec, &error_pipe),
+        Ok(ForkResult::Child) => exec_payload(spec, &error_pipe, Some(&ready_pipe)),
         Err(error) => fail(
             &error_pipe,
             &VesselError::RuntimeSetup(format!("cannot fork payload: {error}")),
@@ -270,6 +316,32 @@ fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
 
     let old_root = format!("/{pivot_name}");
 
+    match &spec.mounts {
+        MountPlan::Vessel => {
+            if let Err(error) = setup_vessel_mounts(&old_root, spec.read_only_rootfs) {
+                return Err(error);
+            }
+        }
+        MountPlan::Oci(mounts) => {
+            if let Err(error) = setup_oci_mounts(mounts, &old_root) {
+                return Err(error);
+            }
+        }
+    }
+
+    fs_try!(
+        "unmount old root",
+        umount2(old_root.as_str(), MntFlags::MNT_DETACH)
+    );
+    fs_try!(
+        "remove old root directory",
+        fs::remove_dir(old_root.as_str())
+    );
+
+    Ok(())
+}
+
+fn setup_vessel_mounts(old_root: &str, read_only_rootfs: bool) -> Result<(), VesselError> {
     fs_try!(
         "mount /proc",
         mount(
@@ -371,15 +443,249 @@ fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
         )
     );
 
-    fs_try!(
-        "unmount old root",
-        umount2(old_root.as_str(), MntFlags::MNT_DETACH)
-    );
-    fs_try!(
-        "remove old root directory",
-        fs::remove_dir(old_root.as_str())
-    );
+    if read_only_rootfs {
+        // A read-only rootfs is only usable when the conventional writable
+        // locations are still writable. /tmp was mounted above; /run is added
+        // here before the root is remounted.
+        fs_try!("create /run", fs::create_dir_all("/run"));
+        fs_try!(
+            "mount /run",
+            mount(
+                Some("tmpfs"),
+                "/run",
+                Some("tmpfs"),
+                MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
+                Some("mode=0755"),
+            )
+        );
+    }
 
+    Ok(())
+}
+
+/// Applies an OCI `config.json` mount list after `pivot_root`. Bind sources are
+/// host paths, so they are reached through the still-mounted old root.
+fn setup_oci_mounts(mounts: &[MountSpec], old_root: &str) -> Result<(), VesselError> {
+    for entry in mounts {
+        let destination = entry.destination.as_path();
+        if !destination.is_absolute() {
+            return Err(VesselError::InvalidArgument(format!(
+                "mount destination {} is not absolute",
+                destination.display()
+            )));
+        }
+
+        let host_source = match (&entry.source, entry.bind) {
+            (Some(source), true) => {
+                if !source.is_absolute() {
+                    return Err(VesselError::InvalidArgument(format!(
+                        "bind mount source {} is not absolute",
+                        source.display()
+                    )));
+                }
+                Some(host_path(old_root, source))
+            }
+            _ => entry.source.clone(),
+        };
+
+        if let Err(error) = ensure_mount_destination(destination, host_source.as_deref()) {
+            return Err(error);
+        }
+
+        if entry.bind {
+            let source = match host_source.as_deref() {
+                Some(source) => source,
+                None => {
+                    return Err(VesselError::InvalidArgument(format!(
+                        "bind mount {} has no source",
+                        destination.display()
+                    )))
+                }
+            };
+            let mut flags = MsFlags::MS_BIND;
+            if entry.recursive {
+                flags |= MsFlags::MS_REC;
+            }
+            fs_try!(
+                format!("bind {} to {}", source.display(), destination.display()),
+                mount(Some(source), destination, None::<&str>, flags, None::<&str>,)
+            );
+            if let Some(propagation) = entry.propagation {
+                fs_try!(
+                    format!("set propagation on {}", destination.display()),
+                    mount(
+                        None::<&str>,
+                        destination,
+                        None::<&str>,
+                        propagation,
+                        None::<&str>,
+                    )
+                );
+            }
+            if entry.flags.contains(MsFlags::MS_RDONLY) {
+                fs_try!(
+                    format!("make {} read-only", destination.display()),
+                    mount(
+                        Some(source),
+                        destination,
+                        None::<&str>,
+                        MsFlags::MS_BIND | MsFlags::MS_REMOUNT | entry.flags,
+                        None::<&str>,
+                    )
+                );
+            }
+        } else {
+            let fstype = entry.fstype.as_deref();
+            let source = host_source
+                .as_deref()
+                .and_then(Path::to_str)
+                .or(fstype)
+                .unwrap_or("none");
+            fs_try!(
+                format!(
+                    "mount {} on {}",
+                    fstype.unwrap_or("none"),
+                    destination.display()
+                ),
+                mount(
+                    Some(source),
+                    destination,
+                    fstype,
+                    entry.flags,
+                    entry.data.as_deref(),
+                )
+            );
+        }
+    }
+    Ok(())
+}
+
+fn host_path(old_root: &str, source: &Path) -> PathBuf {
+    PathBuf::from(old_root).join(source.strip_prefix("/").unwrap_or(source))
+}
+
+fn ensure_mount_destination(destination: &Path, source: Option<&Path>) -> Result<(), VesselError> {
+    if destination.exists() {
+        return Ok(());
+    }
+    let source_is_file = source
+        .and_then(|path| fs::metadata(path).ok())
+        .map(|meta| meta.is_file())
+        .unwrap_or(false);
+    if let Some(parent) = destination.parent() {
+        fs_try!(
+            format!("create mount parent {}", parent.display()),
+            fs::create_dir_all(parent)
+        );
+    }
+    if source_is_file {
+        fs_try!(
+            format!("create mount point {}", destination.display()),
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .mode(0o644)
+                .open(destination)
+        );
+    } else {
+        fs_try!(
+            format!("create mount point {}", destination.display()),
+            fs::create_dir_all(destination)
+        );
+    }
+    Ok(())
+}
+
+/// Masks host kernel interfaces, makes sensitive `/proc` trees read-only and
+/// remounts the rootfs read-only when requested. Runs after mount setup and
+/// after sysctls, because `/proc/sys` must still be writable for those writes.
+fn apply_path_restrictions(spec: &ContainerSpec) -> Result<(), VesselError> {
+    for path in &spec.masked_paths {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(VesselError::Filesystem(format!(
+                    "cannot inspect masked path {}: {error}",
+                    path.display()
+                )))
+            }
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        if metadata.is_dir() {
+            fs_try!(
+                format!("mask directory {}", path.display()),
+                mount(
+                    Some("tmpfs"),
+                    path,
+                    Some("tmpfs"),
+                    MsFlags::MS_RDONLY | MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
+                    Some("size=0"),
+                )
+            );
+        } else {
+            fs_try!(
+                format!("mask {}", path.display()),
+                mount(
+                    Some("/dev/null"),
+                    path,
+                    None::<&str>,
+                    MsFlags::MS_BIND,
+                    None::<&str>,
+                )
+            );
+        }
+    }
+
+    for path in &spec.readonly_paths {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(VesselError::Filesystem(format!(
+                    "cannot inspect read-only path {}: {error}",
+                    path.display()
+                )))
+            }
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let mut bind_flags = MsFlags::MS_BIND;
+        if metadata.is_dir() {
+            bind_flags |= MsFlags::MS_REC;
+        }
+        fs_try!(
+            format!("bind {} onto itself", path.display()),
+            mount(Some(path), path, None::<&str>, bind_flags, None::<&str>)
+        );
+        fs_try!(
+            format!("make {} read-only", path.display()),
+            mount(
+                None::<&str>,
+                path,
+                None::<&str>,
+                MsFlags::MS_REMOUNT | MsFlags::MS_BIND | MsFlags::MS_RDONLY,
+                None::<&str>,
+            )
+        );
+    }
+
+    if spec.read_only_rootfs {
+        fs_try!(
+            "remount root read-only",
+            mount(
+                None::<&str>,
+                "/",
+                None::<&str>,
+                MsFlags::MS_REMOUNT | MsFlags::MS_BIND | MsFlags::MS_RDONLY,
+                None::<&str>,
+            )
+        );
+    }
     Ok(())
 }
 
@@ -425,8 +731,38 @@ fn replace_symlink(link: &str, target: &str) -> Result<(), VesselError> {
     Ok(())
 }
 
-fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd) -> ! {
+fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd, ready_pipe: Option<&OwnedFd>) -> ! {
     mark_fds_cloexec();
+
+    // Open the OCI start FIFO before dropping privileges, non-blocking so the
+    // container can report readiness while it is still paused.
+    let start = match open_pause_fifo(spec.pause_fifo.as_deref()) {
+        Ok(file) => file,
+        Err(message) => fail(error_pipe, &VesselError::RuntimeSetup(message)),
+    };
+
+    if !spec.start_hooks.is_empty() {
+        if let Err(error) = hooks::run_child_hooks(&spec.start_hooks, Path::new("/")) {
+            fail(error_pipe, &error);
+        }
+    }
+
+    // Capabilities, no-new-privs, Landlock and seccomp belong to the payload,
+    // not to the unconfined init stub that reaps it.
+    if let Err(error) = security::apply(spec) {
+        fail(error_pipe, &error);
+    }
+
+    // The payload has finished setup: an OCI `create` may now report success.
+    if let Some(pipe) = ready_pipe {
+        write_message(pipe.as_raw_fd(), b"ready\n");
+    }
+
+    if let Some(file) = start {
+        if let Err(message) = wait_for_start(&file) {
+            fail(error_pipe, &VesselError::RuntimeSetup(message));
+        }
+    }
 
     let Some((program, arguments)) = spec.command.split_first() else {
         fail(
@@ -438,12 +774,21 @@ fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd) -> ! {
     let mut command = Command::new(program);
     command.args(arguments);
     command.env_clear();
-    command.env("PATH", DEFAULT_PATH);
-    command.env("HOME", "/root");
-    command.env("HOSTNAME", &spec.hostname);
-    if let Ok(term) = std::env::var("TERM") {
-        command.env("TERM", term);
+    if spec.env.is_empty() {
+        command.env("PATH", DEFAULT_PATH);
+        command.env("HOME", "/root");
+        command.env("HOSTNAME", &spec.hostname);
+        if let Ok(term) = std::env::var("TERM") {
+            command.env("TERM", term);
+        }
+    } else {
+        for entry in &spec.env {
+            if let Some((key, value)) = entry.split_once('=') {
+                command.env(key, value);
+            }
+        }
     }
+    command.current_dir(&spec.cwd);
 
     let error = command.exec();
     let (exit_code, message) = match error.raw_os_error() {
@@ -454,6 +799,89 @@ fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd) -> ! {
     write_child_error(error_pipe, E_RUNTIME_SETUP, exit_code, &message);
     // SAFETY: _exit is async-signal-safe and never returns.
     unsafe { libc::_exit(exit_code) }
+}
+
+/// Opens the OCI start FIFO without blocking. It is opened before credentials
+/// are dropped, so a non-root container user can still read from it.
+fn open_pause_fifo(path: Option<&Path>) -> Result<Option<File>, String> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => Ok(Some(file)),
+        Err(error) => Err(format!(
+            "cannot open start fifo {}: {error}",
+            path.display()
+        )),
+    }
+}
+
+/// Blocks until `vessel-oci start` opens the other end of the FIFO. A writer
+/// that closes without writing still counts as a start, matching OCI runtimes.
+fn wait_for_start(file: &File) -> Result<(), String> {
+    let fd = file.as_raw_fd();
+    loop {
+        let mut descriptor = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: the pollfd is valid for the duration of the call and poll
+        // does not retain the pointer.
+        let result = unsafe { libc::poll(&mut descriptor, 1, -1) };
+        if result < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Err(format!("cannot wait for start fifo: {error}"));
+        }
+        if result == 0 {
+            continue;
+        }
+        let mut byte = [0_u8; 1];
+        // SAFETY: `byte` is valid for one byte and the fd is owned by `file`.
+        let read = unsafe { libc::read(fd, byte.as_mut_ptr().cast(), 1) };
+        if read < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Err(format!("cannot read start fifo: {error}"));
+        }
+        return Ok(());
+    }
+}
+
+/// Brings the loopback interface up in the new network namespace. Runs before
+/// `pivot_root` while the host's `ip` binary is still reachable; it operates on
+/// the container's netns because this process has already unshared
+/// `CLONE_NEWNET`. Phase 12 replaces this subprocess with netlink.
+fn bring_up_loopback() -> std::io::Result<()> {
+    let status = match Command::new("ip")
+        .args(["link", "set", "lo", "up"])
+        .status()
+    {
+        Ok(status) => status,
+        Err(error) => {
+            return Err(std::io::Error::new(
+                error.kind(),
+                format!("cannot run `ip link set lo up`: {error}"),
+            ))
+        }
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!("`ip link set lo up` exited with {status}"),
+        ))
+    }
 }
 
 /// Asks the kernel to SIGKILL this process when `expected` (its parent) dies.
@@ -481,9 +909,13 @@ fn die_with_parent(expected: Pid) -> std::io::Result<()> {
 /// Writes this process's PID into the pre-created cgroup. Descendants inherit
 /// the membership, so the whole container is covered before the first exec.
 fn join_cgroup(path: &Path) -> std::io::Result<()> {
-    let mut file = OpenOptions::new()
+    let mut file = match OpenOptions::new()
         .write(true)
-        .open(path.join("cgroup.procs"))?;
+        .open(path.join("cgroup.procs"))
+    {
+        Ok(file) => file,
+        Err(error) => return Err(error),
+    };
     file.write_all(b"0\n")
 }
 
@@ -569,12 +1001,15 @@ fn write_child_error(error_pipe: &OwnedFd, code: &str, exit_code: i32, message: 
     let message = message.replace(['\n', '\t', '\r'], " ");
     let message: String = message.chars().take(2000).collect();
     let line = format!("{code}\t{exit_code}\t{message}\n");
-    let bytes = line.as_bytes();
-    let fd = error_pipe.as_raw_fd();
+    write_message(error_pipe.as_raw_fd(), line.as_bytes());
+}
+
+/// Async-signal-safe write helper used after `fork()`.
+fn write_message(fd: RawFd, bytes: &[u8]) {
     let mut written = 0;
     while written < bytes.len() {
         // SAFETY: the slice is valid for the given length and fd is owned by
-        // `error_pipe`; write(2) does not retain the pointer.
+        // the caller; write(2) does not retain the pointer.
         let result =
             unsafe { libc::write(fd, bytes[written..].as_ptr().cast(), bytes.len() - written) };
         if result > 0 {
@@ -649,5 +1084,14 @@ mod tests {
                 .code(),
             E_FILESYSTEM
         );
+    }
+
+    #[test]
+    fn bind_sources_are_resolved_through_the_old_root() {
+        assert_eq!(
+            host_path("/old", Path::new("/var/lib/data")),
+            PathBuf::from("/old/var/lib/data")
+        );
+        assert_eq!(host_path("/old", Path::new("/")), PathBuf::from("/old"));
     }
 }

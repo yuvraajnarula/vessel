@@ -57,6 +57,40 @@ pub enum Commands {
         #[arg(long = "pids-limit")]
         pids_limit: Option<u64>,
 
+        /// Drop a capability from Docker's default set (repeatable); `ALL`
+        /// drops every capability.
+        #[arg(long = "cap-drop", value_name = "CAP", action = clap::ArgAction::Append)]
+        cap_drop: Vec<String>,
+
+        /// Add a capability back to the set (repeatable).
+        #[arg(long = "cap-add", value_name = "CAP", action = clap::ArgAction::Append)]
+        cap_add: Vec<String>,
+
+        /// Keep setuid binaries and other privilege transitions enabled.
+        #[arg(long = "allow-new-privs")]
+        allow_new_privs: bool,
+
+        /// Seccomp policy: `default`, `unconfined`, or a profile file path.
+        #[arg(long, value_name = "POLICY")]
+        seccomp: Option<String>,
+
+        /// Make the container rootfs read-only (with tmpfs on /tmp and /run).
+        #[arg(long = "read-only")]
+        read_only: bool,
+
+        /// Restrict filesystem writes to /tmp, /run and /dev/shm with Landlock.
+        #[arg(long)]
+        landlock: bool,
+
+        /// Disable isolation. Allowed in phase 3 with a warning; phase 9 policy
+        /// will refuse it.
+        #[arg(long)]
+        privileged: bool,
+
+        /// Give the container a private time namespace.
+        #[arg(long = "time-namespace")]
+        time_namespace: bool,
+
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },

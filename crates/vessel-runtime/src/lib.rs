@@ -5,9 +5,13 @@
 
 pub mod cgroup;
 pub mod child;
+pub mod hooks;
 pub mod launcher;
+pub mod mounts;
 pub mod process;
 pub mod rootfs;
+pub mod seccomp;
+pub mod security;
 pub mod spec;
 
 pub use launcher::{spawn, ChildHandle, Exit};

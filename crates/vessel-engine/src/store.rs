@@ -376,6 +376,7 @@ mod tests {
             remove_on_exit: false,
             created_at: now_unix(),
             limits: CgroupLimits::default(),
+            security: vessel_core::config::ContainerSecurity::default(),
         }
     }
 
