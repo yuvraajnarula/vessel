@@ -58,32 +58,58 @@ impl ChildHandle {
         self.start_time
     }
 
+    /// Reads the init PID reported by the setup child. OCI `create` calls this
+    /// before running createRuntime hooks, so they receive a real PID.
+    pub fn wait_pid(&mut self) -> Result<i32, VesselError> {
+        match read_line(&mut self.ready_pipe, READY_TIMEOUT) {
+            ReadOutcome::Line(line) => match line.trim().parse::<i32>() {
+                Ok(pid) => {
+                    self.init_pid = Some(pid);
+                    Ok(pid)
+                }
+                Err(_) => self.fail_ready_err("container setup reported an invalid init pid"),
+            },
+            ReadOutcome::Eof => {
+                self.fail_ready_err("container setup exited before reporting a pid")
+            }
+            ReadOutcome::Timeout => {
+                let _ = kill(self.pid, Signal::SIGKILL);
+                self.fail_ready_err("timed out waiting for container setup")
+            }
+        }
+    }
+
+    fn fail_ready_err(&mut self, context: &str) -> Result<i32, VesselError> {
+        Err(VesselError::RuntimeSetup(context.to_string()))
+    }
+
     /// Waits until the container has finished setup and is about to exec, or is
     /// paused waiting for `vessel-oci start`. OCI `create` uses this so setup
     /// failures are reported synchronously instead of at `start`.
     pub fn wait_ready(&mut self) -> Result<(), VesselError> {
-        match read_line(&mut self.ready_pipe, READY_TIMEOUT) {
-            ReadOutcome::Line(line) => {
-                self.init_pid = line.trim().parse::<i32>().ok();
-                if self.init_pid.is_none() {
-                    return self.fail_ready("container setup reported an invalid init pid");
-                }
-            }
-            ReadOutcome::Eof => {
-                return self.fail_ready("container setup exited before reporting a pid")
-            }
-            ReadOutcome::Timeout => {
-                let _ = kill(self.pid, Signal::SIGKILL);
-                return self.fail_ready("timed out waiting for container setup");
-            }
-        }
+        self.wait_pid()?;
+        self.wait_payload_ready()
+    }
 
+    /// Waits until the init stub reaches the OCI create gate (before
+    /// `createContainer` hooks and the root switch).
+    pub fn wait_created(&mut self) -> Result<(), VesselError> {
+        self.expect_line("container setup did not reach the create gate")
+    }
+
+    /// Waits until the payload has applied its security policy and is about to
+    /// pause for `start` (or exec).
+    pub fn wait_payload_ready(&mut self) -> Result<(), VesselError> {
+        self.expect_line("container payload exited before becoming ready")
+    }
+
+    fn expect_line(&mut self, context: &str) -> Result<(), VesselError> {
         match read_line(&mut self.ready_pipe, READY_TIMEOUT) {
             ReadOutcome::Line(_) => Ok(()),
-            ReadOutcome::Eof => self.fail_ready("container payload exited before becoming ready"),
+            ReadOutcome::Eof => self.fail_ready(context),
             ReadOutcome::Timeout => {
                 let _ = kill(self.pid, Signal::SIGKILL);
-                self.fail_ready("timed out waiting for the container payload")
+                self.fail_ready(context)
             }
         }
     }
