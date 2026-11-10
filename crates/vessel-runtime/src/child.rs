@@ -8,7 +8,8 @@
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
+
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, OpenOptionsExt};
@@ -18,7 +19,6 @@ use std::sync::atomic::{AtomicI32, Ordering};
 
 use nix::errno::Errno;
 use nix::mount::{mount, umount2, MntFlags, MsFlags};
-use nix::sched::{unshare, CloneFlags};
 use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
 use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
 use nix::unistd::{chdir, fork, getpid, getppid, sethostname, ForkResult, Pid};
@@ -33,7 +33,7 @@ const PROC_SUPER_MAGIC: i64 = 0x9fa0;
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-use crate::spec::{ContainerSpec, MountPlan, MountSpec};
+use crate::spec::{ContainerSpec, DeviceKind, DeviceSpec, MountPlan, MountSpec};
 
 static FORWARD_PID: AtomicI32 = AtomicI32::new(0);
 
@@ -83,12 +83,16 @@ pub fn set_forward_target(pid: Pid) {
 pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd) -> ! {
     // If the foreground CLI is killed, the container must not keep running
     // unsupervised (there is no shim until phase 5). This cascades to PID 1.
-    let cli = getppid();
-    if let Err(error) = die_with_parent(cli) {
-        fail(
-            &error_pipe,
-            &VesselError::RuntimeSetup(format!("cannot arm parent-death signal: {error}")),
-        );
+    // OCI `create` is different: the container must outlive the runtime, so
+    // the setup child is intentionally detached from it.
+    if !spec.detach {
+        let cli = getppid();
+        if let Err(error) = die_with_parent(cli) {
+            fail(
+                &error_pipe,
+                &VesselError::RuntimeSetup(format!("cannot arm parent-death signal: {error}")),
+            );
+        }
     }
     if let Err(error) = set_dumpable_false() {
         fail(
@@ -105,8 +109,8 @@ pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd) -> ! 
         }
     }
 
-    let flags = CloneFlags::from_bits_truncate(spec.namespace_flags);
-    if !flags.contains(CloneFlags::CLONE_NEWPID) || !flags.contains(CloneFlags::CLONE_NEWNS) {
+    let required = libc::CLONE_NEWPID | libc::CLONE_NEWNS;
+    if spec.namespace_flags & required != required {
         fail(
             &error_pipe,
             &VesselError::Internal(
@@ -114,11 +118,25 @@ pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd) -> ! 
             ),
         );
     }
-    if let Err(error) = unshare(flags) {
-        fail(
-            &error_pipe,
-            &VesselError::Namespace(format!("unshare failed: {error}")),
-        );
+
+    // Create every namespace except PID first, so the loopback helper runs in
+    // the container's network namespace without becoming the first PID of the
+    // new PID namespace (which would make later forks fail with ENOMEM).
+    // Use the raw syscall: nix's CloneFlags has no CLONE_NEWTIME bit, so
+    // from_bits_truncate would silently drop the optional time namespace.
+    let without_pid = spec.namespace_flags & !libc::CLONE_NEWPID;
+    if without_pid != 0 {
+        // SAFETY: unshare(2) takes only an integer flag word.
+        let result = unsafe { libc::unshare(without_pid) };
+        if result != 0 {
+            fail(
+                &error_pipe,
+                &VesselError::Namespace(format!(
+                    "unshare failed: {}",
+                    std::io::Error::last_os_error()
+                )),
+            );
+        }
     }
     if spec.set_hostname {
         if let Err(error) = sethostname(&spec.hostname) {
@@ -128,7 +146,7 @@ pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd) -> ! 
             );
         }
     }
-    if flags.contains(CloneFlags::CLONE_NEWNET) {
+    if spec.namespace_flags & libc::CLONE_NEWNET != 0 {
         if let Err(error) = bring_up_loopback() {
             fail(
                 &error_pipe,
@@ -136,6 +154,19 @@ pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd) -> ! 
             );
         }
     }
+
+    // SAFETY: unshare(2) takes only an integer flag word.
+    let result = unsafe { libc::unshare(libc::CLONE_NEWPID) };
+    if result != 0 {
+        fail(
+            &error_pipe,
+            &VesselError::Namespace(format!(
+                "cannot create PID namespace: {}",
+                std::io::Error::last_os_error()
+            )),
+        );
+    }
+
     if let Err(error) = install_forwarding_handlers() {
         fail(&error_pipe, &error);
     }
@@ -175,12 +206,30 @@ fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd, setu
     }
     set_process_name(b"vessel-init\0");
 
+    // OCI createRuntime hooks must observe the init PID before createContainer
+    // and pivot_root. Report that the gate was reached, then wait for the
+    // runtime to finish those hooks.
+    if spec.create_gate.is_some() {
+        write_message(ready_pipe.as_raw_fd(), b"created\n");
+        if let Err(message) = wait_for_create_gate(spec.create_gate.as_deref()) {
+            fail(&error_pipe, &VesselError::RuntimeSetup(message));
+        }
+    }
+
     // OCI createContainer hooks run in the container namespaces but before the
     // root switch, so hook paths are still host paths.
     if !spec.create_container_hooks.is_empty() {
-        if let Err(error) = hooks::run_child_hooks(&spec.create_container_hooks, &spec.rootfs) {
+        if let Err(error) = hooks::run_child_hooks_with_state(
+            &spec.create_container_hooks,
+            &spec.rootfs,
+            spec.create_container_hook_state.as_deref(),
+        ) {
             fail(&error_pipe, &error);
         }
+
+        // Report the init PID so the launcher can find the host process.
+        let pid_line = format!("{}\n", 0);
+        write_message(ready_pipe.as_raw_fd(), pid_line.as_bytes());
     }
 
     if let Err(error) = setup_mounts(spec) {
@@ -216,7 +265,7 @@ fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd, setu
             // SAFETY: _exit is async-signal-safe and never returns.
             unsafe { libc::_exit(code) }
         }
-        Ok(ForkResult::Child) => exec_payload(spec, &error_pipe, Some(&ready_pipe)),
+        Ok(ForkResult::Child) => exec_payload(spec, &error_pipe, None),
         Err(error) => fail(
             &error_pipe,
             &VesselError::RuntimeSetup(format!("cannot fork payload: {error}")),
@@ -327,6 +376,10 @@ fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
                 return Err(error);
             }
         }
+    }
+
+    if let Err(error) = create_devices(&spec.devices) {
+        return Err(error);
     }
 
     fs_try!(
@@ -535,6 +588,12 @@ fn setup_oci_mounts(mounts: &[MountSpec], old_root: &str) -> Result<(), VesselEr
                 );
             }
         } else {
+            // Mount read-only filesystems writable for now: a later entry may
+            // need to create a mount point beneath one (for example
+            // /sys/fs/cgroup under a read-only /sys). The second pass restores
+            // the requested read-only state.
+            let mut mount_flags = entry.flags;
+            mount_flags.remove(MsFlags::MS_RDONLY);
             let fstype = entry.fstype.as_deref();
             let source = host_source
                 .as_deref()
@@ -551,11 +610,29 @@ fn setup_oci_mounts(mounts: &[MountSpec], old_root: &str) -> Result<(), VesselEr
                     Some(source),
                     destination,
                     fstype,
-                    entry.flags,
+                    mount_flags,
                     entry.data.as_deref(),
                 )
             );
         }
+    }
+
+    for entry in mounts {
+        if entry.bind || !entry.flags.contains(MsFlags::MS_RDONLY) {
+            continue;
+        }
+        let mut flags = entry.flags;
+        flags.insert(MsFlags::MS_REMOUNT);
+        fs_try!(
+            format!("remount {} read-only", entry.destination.display()),
+            mount(
+                None::<&str>,
+                entry.destination.as_path(),
+                None::<&str>,
+                flags,
+                None::<&str>,
+            )
+        );
     }
     Ok(())
 }
@@ -689,6 +766,79 @@ fn apply_path_restrictions(spec: &ContainerSpec) -> Result<(), VesselError> {
     Ok(())
 }
 
+/// Creates OCI `linux.devices` nodes after the mount list has made their
+/// parent directories available. Existing nodes are left alone (a bind-mounted
+/// host /dev is authoritative).
+fn create_devices(devices: &[DeviceSpec]) -> Result<(), VesselError> {
+    for device in devices {
+        if !device.path.is_absolute() {
+            return Err(VesselError::InvalidArgument(format!(
+                "device path {} is not absolute",
+                device.path.display()
+            )));
+        }
+        if fs::symlink_metadata(&device.path).is_ok() {
+            continue;
+        }
+        if let Some(parent) = device.path.parent() {
+            fs_try!(
+                format!("create device parent {}", parent.display()),
+                fs::create_dir_all(parent)
+            );
+        }
+        let type_bits = match device.kind {
+            DeviceKind::Char => libc::S_IFCHR,
+            DeviceKind::Block => libc::S_IFBLK,
+            DeviceKind::Fifo => libc::S_IFIFO,
+        };
+        let mode = type_bits | (device.mode & 0o7777);
+        let dev = match device.kind {
+            DeviceKind::Fifo => 0,
+            _ => libc::makedev(device.major as libc::c_uint, device.minor as libc::c_uint),
+        };
+        let c_path = match CString::new(device.path.as_os_str().as_bytes()) {
+            Ok(path) => path,
+            Err(_) => {
+                return Err(VesselError::InvalidArgument(format!(
+                    "device path {} contains NUL",
+                    device.path.display()
+                )))
+            }
+        };
+        // SAFETY: c_path is a valid NUL-terminated string and the remaining
+        // arguments are integers; mknod(2) does not retain the pointer.
+        let result = unsafe { libc::mknod(c_path.as_ptr(), mode as libc::mode_t, dev) };
+        if result != 0 {
+            return Err(VesselError::Filesystem(format!(
+                "mknod {}: {}",
+                device.path.display(),
+                std::io::Error::last_os_error()
+            )));
+        }
+        // SAFETY: the path is a valid NUL-terminated string; chmod/chown only
+        // read their integer arguments.
+        let result =
+            unsafe { libc::chmod(c_path.as_ptr(), (device.mode & 0o7777) as libc::mode_t) };
+        if result != 0 {
+            return Err(VesselError::Filesystem(format!(
+                "chmod {}: {}",
+                device.path.display(),
+                std::io::Error::last_os_error()
+            )));
+        }
+        // SAFETY: as above; the uid/gid are plain integers.
+        let result = unsafe { libc::chown(c_path.as_ptr(), device.uid, device.gid) };
+        if result != 0 {
+            return Err(VesselError::Filesystem(format!(
+                "chown {}: {}",
+                device.path.display(),
+                std::io::Error::last_os_error()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn prepare_pivot_dir(name: &str) -> Result<(), VesselError> {
     let path = Path::new(name);
     match fs::symlink_metadata(path) {
@@ -741,12 +891,6 @@ fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd, ready_pipe: Option<&
         Err(message) => fail(error_pipe, &VesselError::RuntimeSetup(message)),
     };
 
-    if !spec.start_hooks.is_empty() {
-        if let Err(error) = hooks::run_child_hooks(&spec.start_hooks, Path::new("/")) {
-            fail(error_pipe, &error);
-        }
-    }
-
     // Capabilities, no-new-privs, Landlock and seccomp belong to the payload,
     // not to the unconfined init stub that reaps it.
     if let Err(error) = security::apply(spec) {
@@ -764,6 +908,17 @@ fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd, ready_pipe: Option<&
         }
     }
 
+    // startContainer hooks run at `start`, not at `create`.
+    if !spec.start_hooks.is_empty() {
+        if let Err(error) = hooks::run_child_hooks_with_state(
+            &spec.start_hooks,
+            Path::new("/"),
+            spec.start_hook_state.as_deref(),
+        ) {
+            fail(error_pipe, &error);
+        }
+    }
+
     let Some((program, arguments)) = spec.command.split_first() else {
         fail(
             error_pipe,
@@ -774,7 +929,7 @@ fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd, ready_pipe: Option<&
     let mut command = Command::new(program);
     command.args(arguments);
     command.env_clear();
-    if spec.env.is_empty() {
+    if spec.default_env && spec.env.is_empty() {
         command.env("PATH", DEFAULT_PATH);
         command.env("HOME", "/root");
         command.env("HOSTNAME", &spec.hostname);
@@ -799,6 +954,32 @@ fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd, ready_pipe: Option<&
     write_child_error(error_pipe, E_RUNTIME_SETUP, exit_code, &message);
     // SAFETY: _exit is async-signal-safe and never returns.
     unsafe { libc::_exit(exit_code) }
+}
+
+/// Waits for the runtime to finish createRuntime hooks. Opening a FIFO for
+/// reading blocks until the writer appears, which is exactly the gate: the
+/// child does not advance to createContainer or pivot_root before then.
+fn wait_for_create_gate(path: Option<&Path>) -> Result<(), String> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    loop {
+        match OpenOptions::new().read(true).open(path) {
+            Ok(mut file) => {
+                let mut byte = [0_u8; 1];
+                // A writer that closes without writing still releases the gate.
+                let _ = file.read(&mut byte);
+                return Ok(());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(format!(
+                    "cannot open create gate {}: {error}",
+                    path.display()
+                ))
+            }
+        }
+    }
 }
 
 /// Opens the OCI start FIFO without blocking. It is opened before credentials
@@ -861,7 +1042,7 @@ fn wait_for_start(file: &File) -> Result<(), String> {
 /// `pivot_root` while the host's `ip` binary is still reachable; it operates on
 /// the container's netns because this process has already unshared
 /// `CLONE_NEWNET`. Phase 12 replaces this subprocess with netlink.
-fn bring_up_loopback() -> std::io::Result<()> {
+pub fn bring_up_loopback() -> std::io::Result<()> {
     let status = match Command::new("ip")
         .args(["link", "set", "lo", "up"])
         .status()
@@ -877,10 +1058,9 @@ fn bring_up_loopback() -> std::io::Result<()> {
     if status.success() {
         Ok(())
     } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            format!("`ip link set lo up` exited with {status}"),
-        ))
+        Err(std::io::Error::other(format!(
+            "`ip link set lo up` exited with {status}"
+        )))
     }
 }
 
