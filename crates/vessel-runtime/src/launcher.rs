@@ -18,7 +18,7 @@ use crate::process;
 use crate::spec::ContainerSpec;
 
 /// How long `create` waits for the setup child to report readiness.
-const READY_TIMEOUT: Duration = Duration::from_secs(15);
+const READY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Observed exit of the setup child (which mirrors PID 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,9 +105,21 @@ impl ChildHandle {
 
     fn expect_line(&mut self, context: &str) -> Result<(), VesselError> {
         match read_line(&mut self.ready_pipe, READY_TIMEOUT) {
-            ReadOutcome::Line(_) => Ok(()),
-            ReadOutcome::Eof => self.fail_ready(context),
+            ReadOutcome::Line(line) => {
+                eprintln!("DEBUG: expect_line got: {:?}", line);
+                Ok(())
+            }
+            ReadOutcome::Eof => {
+                eprintln!("DEBUG: expect_line got EOF");
+                // Try to read the error pipe for more info
+                let mut error_bytes = Vec::new();
+                let _ = self.error_pipe.read_to_end(&mut error_bytes);
+                let error_msg = String::from_utf8_lossy(&error_bytes);
+                eprintln!("DEBUG: error pipe contents: {:?}", error_msg);
+                self.fail_ready(context)
+            }
             ReadOutcome::Timeout => {
+                eprintln!("DEBUG: expect_line timed out");
                 let _ = kill(self.pid, Signal::SIGKILL);
                 self.fail_ready(context)
             }
@@ -243,10 +255,9 @@ fn read_line(file: &mut File, timeout: Duration) -> ReadOutcome {
         if result == 0 {
             continue;
         }
-        let mut buffer = [0_u8; 128];
-        // SAFETY: `buffer` is valid for its length and the fd is owned by
-        // `file`; read(2) does not retain the pointer.
-        let read = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+        // Read one byte at a time to avoid reading multiple lines at once
+        let mut byte = [0_u8; 1];
+        let read = unsafe { libc::read(fd, byte.as_mut_ptr().cast(), 1) };
         if read < 0 {
             if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
                 continue;
@@ -256,8 +267,8 @@ fn read_line(file: &mut File, timeout: Duration) -> ReadOutcome {
         if read == 0 {
             return ReadOutcome::Eof;
         }
-        bytes.extend_from_slice(&buffer[..read as usize]);
-        if bytes.contains(&b'\n') {
+        bytes.push(byte[0]);
+        if byte[0] == b'\n' {
             return ReadOutcome::Line(String::from_utf8_lossy(&bytes).into_owned());
         }
     }

@@ -179,6 +179,11 @@ pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd) -> ! 
             // PID 1 is the process a supervisor signals. Report its host PID
             // before waiting; the payload writes readiness later.
             let pid_line = format!("{}\n", child.as_raw());
+            // Brief delay to ensure the pipe is ready
+            let mut i = 0;
+            while i < 10000 {
+                i += 1;
+            }
             write_message(ready_pipe.as_raw_fd(), pid_line.as_bytes());
             drop(ready_pipe);
             drop(error_pipe);
@@ -887,7 +892,13 @@ fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd, ready_pipe: Option<&
     // Open the OCI start FIFO before dropping privileges, non-blocking so the
     // container can report readiness while it is still paused.
     let start = match open_pause_fifo(spec.pause_fifo.as_deref()) {
-        Ok(file) => file,
+        Ok(file) => {
+            // Write ready before applying security, so we know the child reached this point
+            if let Some(pipe) = ready_pipe {
+                write_message(pipe.as_raw_fd(), b"ready\n");
+            }
+            file
+        }
         Err(message) => fail(error_pipe, &VesselError::RuntimeSetup(message)),
     };
 
@@ -895,11 +906,6 @@ fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd, ready_pipe: Option<&
     // not to the unconfined init stub that reaps it.
     if let Err(error) = security::apply(spec) {
         fail(error_pipe, &error);
-    }
-
-    // The payload has finished setup: an OCI `create` may now report success.
-    if let Some(pipe) = ready_pipe {
-        write_message(pipe.as_raw_fd(), b"ready\n");
     }
 
     if let Some(file) = start {

@@ -42,7 +42,17 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         .canonicalize()
         .with_context(|| format!("cannot open bundle {}", bundle.display()))?;
     let config = bundle.join("config.json");
-    let spec = Spec::load(&config).with_context(|| format!("cannot load {}", config.display()))?;
+    eprintln!("DEBUG convert: loading config from {:?}", config);
+    let spec = match Spec::load(&config) {
+        Ok(spec) => {
+            eprintln!("DEBUG convert: config loaded");
+            spec
+        }
+        Err(error) => {
+            eprintln!("DEBUG convert: Spec::load failed: {:?}", error);
+            anyhow::bail!("cannot load {}: {:?}", config.display(), error);
+        }
+    };
 
     let process = spec
         .process()
