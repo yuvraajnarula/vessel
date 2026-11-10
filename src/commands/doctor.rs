@@ -355,7 +355,7 @@ fn check_systemd() -> Check {
 
 fn check_data_root() -> Check {
     const NAME: &str = "data_root";
-    let root = data_root();
+    let root = crate::runtime::paths::data_root();
     let Some(existing) = root.ancestors().find(|path| path.exists()) else {
         return Check {
             name: NAME,
@@ -395,12 +395,6 @@ fn check_data_root() -> Check {
         status,
         detail,
     }
-}
-
-fn data_root() -> PathBuf {
-    std::env::var_os("VESSEL_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/var/lib/vessel"))
 }
 
 fn parse_major_minor(release: &str) -> Option<(u32, u32)> {

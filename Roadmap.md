@@ -133,19 +133,19 @@ future UI ──────┘      │               └─► logs, exit stat
 
 **Goal:** `vessel run` is correct and honest. This fixes the P0 bug.
 
-- [ ] 1.1 **Fork after unshare.** After `unshare(NEWUTS|NEWPID|NEWNS)`, `fork()` again. The new child is PID 1. The intermediate process waits and returns the exit code. (Later optimisation: a single `clone()` with the flags.)
-- [ ] 1.2 **Init stub as PID 1.** PID 1 does the mounts and root switch, then forks the payload and stays as a reaper. It `waitpid(-1)` in a loop, forwards SIGTERM/SIGINT/SIGHUP/SIGQUIT to the payload, and exits with the payload's status (`128+signal` if killed by a signal). Add `--no-init` for the exec-directly mode.
-- [ ] 1.3 **Exit-code propagation.** `vessel run` returns the container's exit code; `125` on setup failure, `126`/`127` for exec failures (distinguish `ENOENT` from `EACCES`).
-- [ ] 1.4 **Error pipe.** A close-on-exec pipe from the setup child to the parent carries a typed error. The child never uses `?`/`panic!`/`unwrap`; it ends with `_exit`.
-- [ ] 1.5 **Mount PID-namespace-correctly.** `/proc` is mounted by PID 1 of the new namespace (after 1.1), so `ps` shows only container processes.
-- [ ] 1.6 **Replace `chroot` with `pivot_root`.** Standard sequence: bind-mount the rootfs onto itself, `pivot_root`, `chdir("/")`, unmount and remove the old root.
-- [ ] 1.7 **Minimal `/dev`.** Mount tmpfs on `/dev` (not devtmpfs). Bind-mount host `null`, `zero`, `full`, `random`, `urandom`, `tty`. Mount `devpts` (new instance, `ptmxmode=0666`) at `/dev/pts`, tmpfs at `/dev/shm`, and symlink `/dev/ptmx`, `/dev/stdin|stdout|stderr`, `/dev/fd`. (Bind mounts rather than `mknod` keep this working in rootless mode.)
-- [ ] 1.8 **Clean environment.** Build the container env explicitly (`PATH`, `HOME`, `TERM`, `HOSTNAME`, plus user `-e` flags once they exist). Do not inherit the host's.
-- [ ] 1.9 **Validate the image name.** Reject empty names, `..`, absolute paths and path separators beyond the allowed `name[:tag]` grammar.
-- [ ] 1.10 **Data root.** Replace `SUDO_HOME`/`HOME` lookup with `VESSEL_ROOT` falling back to `/var/lib/vessel`; keep `~/.vessel` as a documented dev fallback until phase 4. Copy the host's `/etc/resolv.conf` into the container.
-- [ ] 1.11 **Wire `VesselError`.** Give every variant a stable code (section 2), fix the "cgroup namespace failed" message to "cgroup setup failed", add `exit_code()` and `code()` methods, and make `main` map errors to exit codes. Add a `--json` flag that prints the JSON error shape on failure.
-- [ ] 1.12 Default hostname is the container's short ID; add `--hostname`.
-- [ ] 1.13 **Descriptor and process hygiene.** Escape bugs in other runtimes have come from leaked file descriptors, so do this early: open every file with close-on-exec; call `close_range(3, ~0, 0)` (fallback: walk `/proc/self/fd`) immediately before exec; check that `/proc` really is procfs (`fstatfs` magic) before trusting paths under it; set `PR_SET_DUMPABLE` to 0 during setup; never re-exec the runtime's own binary from inside the container's namespaces (if unavoidable, use a sealed memfd copy).
+- [x] 1.1 **Fork after unshare.** After `unshare(NEWUTS|NEWPID|NEWNS)`, `fork()` again. The new child is PID 1. The intermediate process waits and returns the exit code. (Later optimisation: a single `clone()` with the flags.)
+- [x] 1.2 **Init stub as PID 1.** PID 1 does the mounts and root switch, then forks the payload and stays as a reaper. It `waitpid(-1)` in a loop, forwards SIGTERM/SIGINT/SIGHUP/SIGQUIT to the payload, and exits with the payload's status (`128+signal` if killed by a signal). Add `--no-init` for the exec-directly mode.
+- [x] 1.3 **Exit-code propagation.** `vessel run` returns the container's exit code; `125` on setup failure, `126`/`127` for exec failures (distinguish `ENOENT` from `EACCES`).
+- [x] 1.4 **Error pipe.** A close-on-exec pipe from the setup child to the parent carries a typed error. The child never uses `?`/`panic!`/`unwrap`; it ends with `_exit`.
+- [x] 1.5 **Mount PID-namespace-correctly.** `/proc` is mounted by PID 1 of the new namespace (after 1.1), so `ps` shows only container processes.
+- [x] 1.6 **Replace `chroot` with `pivot_root`.** Standard sequence: bind-mount the rootfs onto itself, `pivot_root`, `chdir("/")`, unmount and remove the old root.
+- [x] 1.7 **Minimal `/dev`.** Mount tmpfs on `/dev` (not devtmpfs). Bind-mount host `null`, `zero`, `full`, `random`, `urandom`, `tty`. Mount `devpts` (new instance, `ptmxmode=0666`) at `/dev/pts`, tmpfs at `/dev/shm`, and symlink `/dev/ptmx`, `/dev/stdin|stdout|stderr`, `/dev/fd`. (Bind mounts rather than `mknod` keep this working in rootless mode.)
+- [x] 1.8 **Clean environment.** Build the container env explicitly (`PATH`, `HOME`, `TERM`, `HOSTNAME`, plus user `-e` flags once they exist). Do not inherit the host's.
+- [x] 1.9 **Validate the image name.** Reject empty names, `..`, absolute paths and path separators beyond the allowed `name[:tag]` grammar.
+- [x] 1.10 **Data root.** Replace `SUDO_HOME`/`HOME` lookup with `VESSEL_ROOT` falling back to `/var/lib/vessel`; keep `~/.vessel` as a documented dev fallback until phase 4. Copy the host's `/etc/resolv.conf` into the container.
+- [x] 1.11 **Wire `VesselError`.** Give every variant a stable code (section 2), fix the "cgroup namespace failed" message to "cgroup setup failed", add `exit_code()` and `code()` methods, and make `main` map errors to exit codes. Add a `--json` flag that prints the JSON error shape on failure.
+- [x] 1.12 Default hostname is the container's short ID; add `--hostname`.
+- [x] 1.13 **Descriptor and process hygiene.** Escape bugs in other runtimes have come from leaked file descriptors, so do this early: open every file with close-on-exec; call `close_range(3, ~0, 0)` (fallback: walk `/proc/self/fd`) immediately before exec; check that `/proc` really is procfs (`fstatfs` magic) before trusting paths under it; set `PR_SET_DUMPABLE` to 0 during setup; never re-exec the runtime's own binary from inside the container's namespaces (if unavoidable, use a sealed memfd copy).
 
 **Acceptance (run as root with an Alpine rootfs in place):**
 ```bash

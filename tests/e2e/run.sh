@@ -79,6 +79,26 @@ else
     fail "doctor human output is malformed"
 fi
 
+set +e
+error_json=$("$bin" --json run ../../etc 2>/dev/null)
+traversal_rc=$?
+set -e
+if [[ $traversal_rc -eq 125 ]] && jq -e '.error.code == "E_INVALID_ARGUMENT"' >/dev/null 2>&1 <<<"$error_json"; then
+    pass "traversal image name exits 125 with E_INVALID_ARGUMENT"
+else
+    fail "traversal image name: rc=$traversal_rc output=$error_json"
+fi
+
+set +e
+missing_json=$("$bin" --json run doesnotexist-xyz 2>/dev/null)
+missing_rc=$?
+set -e
+if [[ $missing_rc -eq 125 ]] && jq -e '.error.code == "E_IMAGE_NOT_FOUND"' >/dev/null 2>&1 <<<"$missing_json"; then
+    pass "missing image exits 125 with E_IMAGE_NOT_FOUND"
+else
+    fail "missing image: rc=$missing_rc output=$missing_json"
+fi
+
 if [[ $failures -ne 0 ]]; then
     echo "e2e: $failures check(s) failed" >&2
     exit 1

@@ -1,129 +1,158 @@
-use anyhow::{Context, Result};
-use nix::mount::{mount, MsFlags};
-use nix::sched::{unshare, CloneFlags};
-use nix::sys::wait::waitpid;
-use nix::unistd::{chdir, chroot, fork, sethostname, ForkResult};
-use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
-use std::process::Command;
+//! `vessel run`: parent/side of the container start path.
+//!
+//! The parent validates arguments, prepares the rootfs, forks a setup child and
+//! waits. The child (and PID 1) lives in `crate::runtime::child`.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use nix::fcntl::OFlag;
+use nix::sys::wait::{waitpid, WaitStatus};
+use nix::unistd::{fork, pipe2, ForkResult, Pid};
 use tracing::{debug, info};
 
-pub fn execute(image: &str, command: &[String]) -> Result<()> {
-    info!(image = %image, "starting container");
+use crate::error::VesselError;
+use crate::runtime::child::{self, ContainerSpec};
+use crate::runtime::paths;
 
-    let home = std::env::var("SUDO_HOME")
-        .or_else(|_| std::env::var("HOME"))
-        .context("Could not determine home directory")?;
+pub fn execute(
+    image: &str,
+    hostname: Option<String>,
+    no_init: bool,
+    command: &[String],
+) -> Result<i32, VesselError> {
+    paths::validate_image_name(image)?;
+    let rootfs = paths::resolve_rootfs(image)?;
+    prepare_rootfs(&rootfs)?;
 
-    let rootfs = PathBuf::from(home)
-        .join(".vessel")
-        .join("images")
-        .join(image)
-        .join("rootfs");
-
-    if !rootfs.exists() {
-        anyhow::bail!("rootfs not found at {}", rootfs.display());
-    }
-
-    info!(rootfs = %rootfs.display(), "resolved rootfs path");
-
-    // --- DETERMINE PAYLOAD COMMAND ---
-    let (cmd, args) = if command.is_empty() {
-        ("/bin/sh", vec![])
-    } else {
-        (command[0].as_str(), command[1..].to_vec())
+    let hostname = match hostname {
+        Some(hostname) => {
+            paths::validate_hostname(&hostname)?;
+            hostname
+        }
+        None => paths::short_id()?,
     };
 
-    debug!(cmd = %cmd, args = ?args, "payload command");
+    let payload = if command.is_empty() {
+        vec!["/bin/sh".to_string()]
+    } else {
+        command.to_vec()
+    };
 
-    // --- FORK (no cgroup) ---
-    // SAFETY: this is still the single-threaded CLI process; no other thread can
-    // hold a lock across fork(), and the child immediately execs or _exits.
-    match unsafe { fork() }.context("failed to fork")? {
+    info!(
+        image = %image,
+        rootfs = %rootfs.display(),
+        hostname = %hostname,
+        no_init,
+        "starting container"
+    );
+    debug!(?payload, "payload command");
+
+    let spec = ContainerSpec {
+        rootfs,
+        hostname,
+        command: payload,
+        no_init,
+    };
+
+    // Install handlers before the fork so there is no window where SIGTERM
+    // kills the CLI and leaves an unreaped container. The target starts at 0
+    // (ignored) and is set immediately after the fork.
+    child::install_forwarding_handlers()?;
+
+    // SAFETY: the CLI is single-threaded at this point. The child only calls
+    // async-signal-safe setup code and ends with exec or _exit.
+    let (read_fd, write_fd): (OwnedFd, OwnedFd) = pipe2(OFlag::O_CLOEXEC)
+        .map_err(|error| VesselError::RuntimeSetup(format!("cannot create error pipe: {error}")))?;
+
+    // SAFETY: fork is called on a single-threaded process; the child does not
+    // use allocator-unsafe code before exec and never unwinds.
+    match unsafe { fork() }
+        .map_err(|error| VesselError::RuntimeSetup(format!("fork failed: {error}")))?
+    {
         ForkResult::Parent { child } => {
-            info!(pid = %child, "container started, parent waiting");
-            let status = waitpid(child, None).context("waitpid failed")?;
-            info!(status = ?status, "container exited");
-            Ok(())
+            child::set_forward_target(child);
+            drop(write_fd);
+            let mut error_bytes = Vec::new();
+            let mut error_pipe = File::from(read_fd);
+            let read_result = error_pipe.read_to_end(&mut error_bytes);
+            let status = wait_for(child);
+            read_result.map_err(|error| {
+                VesselError::Internal(format!("cannot read setup error pipe: {error}"))
+            })?;
+            if let Some(error) = child::parse_child_error(&error_bytes) {
+                return Err(error);
+            }
+            status
         }
         ForkResult::Child => {
-            // ============================================
-            // NAMESPACE ISOLATION
-            // ============================================
-            info!("creating UTS, PID, and Mount namespaces");
-            unshare(CloneFlags::CLONE_NEWUTS | CloneFlags::CLONE_NEWPID | CloneFlags::CLONE_NEWNS)
-                .context("failed to unshare namespaces")?;
-
-            // ============================================
-            // HOSTNAME ISOLATION
-            // ============================================
-            sethostname("vessel-container").context("sethostname failed")?;
-
-            // ============================================
-            // FILESYSTEM ISOLATION
-            // ============================================
-
-            // 1. Make all existing mounts PRIVATE
-            mount(
-                None::<&str>,
-                "/",
-                None::<&str>,
-                MsFlags::MS_REC | MsFlags::MS_PRIVATE,
-                None::<&str>,
-            )
-            .context("failed to make mounts private")?;
-
-            // 2. Bind mount the rootfs onto itself
-            mount(
-                Some(rootfs.as_path()),
-                rootfs.as_path(),
-                None::<&str>,
-                MsFlags::MS_BIND | MsFlags::MS_REC,
-                None::<&str>,
-            )
-            .context("failed to bind mount rootfs")?;
-
-            // 3. Change root into the container filesystem
-            chroot(&rootfs).context("chroot failed")?;
-            chdir("/").context("chdir to / failed")?;
-
-            // 4. Mount a fresh, isolated /proc filesystem
-            mount(
-                Some("proc"),
-                "/proc",
-                Some("proc"),
-                MsFlags::empty(),
-                None::<&str>,
-            )
-            .context("failed to mount /proc")?;
-
-            // 5. Mount a fresh /dev filesystem (devtmpfs)
-            mount(
-                Some("dev"),
-                "/dev",
-                Some("devtmpfs"),
-                MsFlags::empty(),
-                None::<&str>,
-            )
-            .context("failed to mount /dev")?;
-
-            // 6. Mount a tmpfs at /tmp
-            mount(
-                Some("tmpfs"),
-                "/tmp",
-                Some("tmpfs"),
-                MsFlags::empty(),
-                None::<&str>,
-            )
-            .context("failed to mount /tmp as tmpfs")?;
-
-            info!("filesystem isolation complete, executing payload");
-
-            // ============================================
-            // EXEC PAYLOAD
-            // ============================================
-            let err = Command::new(cmd).args(&args).exec();
-            panic!("exec failed: {}", err);
+            drop(read_fd);
+            child::run(&spec, write_fd)
         }
     }
+}
+
+fn wait_for(child: Pid) -> Result<i32, VesselError> {
+    loop {
+        match waitpid(child, None) {
+            Ok(WaitStatus::Exited(_, code)) => return Ok(code),
+            Ok(WaitStatus::Signaled(_, signal, _)) => return Ok(128 + signal as i32),
+            Ok(_) => continue,
+            Err(nix::errno::Errno::EINTR) => continue,
+            Err(error) => {
+                return Err(VesselError::Internal(format!(
+                    "waitpid for {child} failed: {error}"
+                )))
+            }
+        }
+    }
+}
+
+/// Creates the directories the mount setup needs and refreshes resolv.conf.
+///
+/// Until phase 4 (overlayfs) this writes into the shared image rootfs, so
+/// concurrent containers can still see each other's changes. That is a known
+/// phase 0/1 shortcut, not an invariant.
+fn prepare_rootfs(rootfs: &Path) -> Result<(), VesselError> {
+    for directory in ["proc", "dev", "tmp", "etc"] {
+        fs::create_dir_all(rootfs.join(directory)).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot create {}/{}: {error}",
+                rootfs.display(),
+                directory
+            ))
+        })?;
+    }
+
+    let resolv = fs::read("/etc/resolv.conf").map_err(|error| {
+        VesselError::Filesystem(format!("cannot read host /etc/resolv.conf: {error}"))
+    })?;
+    let destination = rootfs.join("etc").join("resolv.conf");
+    if fs::symlink_metadata(&destination)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        fs::remove_file(&destination).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot replace symlink {}: {error}",
+                destination.display()
+            ))
+        })?;
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o644)
+        .open(&destination)
+        .map_err(|error| {
+            VesselError::Filesystem(format!("cannot write {}: {error}", destination.display()))
+        })?;
+    file.write_all(&resolv).map_err(|error| {
+        VesselError::Filesystem(format!("cannot write {}: {error}", destination.display()))
+    })?;
+    Ok(())
 }

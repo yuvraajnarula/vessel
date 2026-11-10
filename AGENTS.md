@@ -9,9 +9,10 @@ only when its acceptance check passes. Record decisions in `docs/adr/`.
 
 ## Current phase
 
-**Phase 0: baseline and ground truth** (tasks 0.1-0.7). Phase 1 starts only
-after `make lint test` passes, `vessel doctor` matches the roadmap's section 1,
-the baseline is committed, and this file exists.
+**Phase 1: PID 1, correctness and hygiene** (tasks 1.1-1.13) is complete and
+verified as root. Phase 2 (workspace, state, cgroup limits) is next. DG1 was
+answered on 2026-11-10: rootful-first as planned, with rootless designed in for
+phase 10 (ADR 0005).
 
 ## Repository layout
 
@@ -19,11 +20,12 @@ the baseline is committed, and this file exists.
 |---|---|
 | `src/main.rs` | CLI entry point; logging goes to stderr |
 | `src/cli.rs` | clap command tree |
-| `src/commands/run.rs` | container setup (namespaces, mounts, rootfs) |
+| `src/commands/run.rs` | `vessel run` parent side: validation, fork, wait |
+| `src/runtime/child.rs` | post-fork setup, PID 1 init stub, mounts, error pipe |
+| `src/runtime/paths.rs` | data root, image-name validation, hostnames, IDs |
 | `src/commands/pull.rs` | registry pull (stub until phase 4) |
 | `src/commands/doctor.rs` | host capability report (`--json` supported) |
-| `src/error.rs` | `VesselError` with stable codes (wired up in task 1.11) |
-| `src/runtime/` | reserved for `vessel-runtime` (empty until phase 2) |
+| `src/error.rs` | `VesselError` with stable `E_*` codes and exit codes |
 | `tests/e2e/run.sh` | unprivileged CLI end-to-end checks |
 | `tests/root_smoke.rs` | root-only tests, marked `#[ignore]` |
 | `docs/adr/` | architecture decision records |
@@ -42,7 +44,9 @@ cargo test          # unit tests only
 ```
 
 `make test-root` is the only target allowed to need root. It must never touch
-`/var/lib/vessel` or the user's running containers.
+`/var/lib/vessel` or the user's running containers. The root suite expects a
+test image at `$VESSEL_TEST_ROOT/images/alpine/rootfs` (default
+`/var/lib/vessel-test`).
 
 ## Invariants
 
@@ -76,6 +80,6 @@ cargo test          # unit tests only
 
 - `run.rs` writes directly into the image `rootfs` until overlayfs lands
   (phase 4); concurrent containers can corrupt each other.
-- `vessel run` currently returns 0 even when the container fails (fixed in 1.3).
-- `image` is joined into a path without validation (fixed in 1.9).
+- Images still come from a hand-extracted `images/<name>/rootfs`; the
+  `$HOME/.vessel` fallback is warning-only and is removed in phase 4.
 - Networking shells out to `ip`/`nft` once phase 7 starts (netlink in phase 12).
