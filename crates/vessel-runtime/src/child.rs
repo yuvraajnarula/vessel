@@ -80,7 +80,12 @@ pub fn set_forward_target(pid: Pid) {
 /// propagate status. The ready pipe reports PID 1's host PID to the launcher
 /// and later receives one line once the payload has finished setup and is about
 /// to exec (or pause for an OCI `start`).
-pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd) -> ! {
+pub fn run(
+    spec: &ContainerSpec,
+    error_pipe: OwnedFd,
+    ready_pipe: OwnedFd,
+    status_pipe: OwnedFd,
+) -> ! {
     // If the foreground CLI is killed, the container must not keep running
     // unsupervised (there is no shim until phase 5). This cascades to PID 1.
     // OCI `create` is different: the container must outlive the runtime, so
@@ -179,20 +184,16 @@ pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd) -> ! 
             // PID 1 is the process a supervisor signals. Report its host PID
             // before waiting; the payload writes readiness later.
             let pid_line = format!("{}\n", child.as_raw());
-            // Brief delay to ensure the pipe is ready
-            let mut i = 0;
-            while i < 10000 {
-                i += 1;
-            }
             write_message(ready_pipe.as_raw_fd(), pid_line.as_bytes());
             drop(ready_pipe);
+            drop(status_pipe);
             drop(error_pipe);
             set_forward_target(child);
             let code = wait_for_pid(child);
             // SAFETY: _exit is async-signal-safe and never returns.
             unsafe { libc::_exit(code) }
         }
-        Ok(ForkResult::Child) => run_pid1(spec, error_pipe, ready_pipe, setup_pid),
+        Ok(ForkResult::Child) => run_pid1(spec, error_pipe, status_pipe, setup_pid),
         Err(error) => fail(
             &error_pipe,
             &VesselError::RuntimeSetup(format!("cannot fork PID 1: {error}")),
@@ -200,7 +201,7 @@ pub fn run(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd) -> ! 
     }
 }
 
-fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd, setup_pid: Pid) -> ! {
+fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, status_pipe: OwnedFd, setup_pid: Pid) -> ! {
     // Arm this first: the parent died between fork and here is the only window
     // the signal cannot cover.
     if let Err(error) = die_with_parent(setup_pid) {
@@ -215,7 +216,7 @@ fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd, setu
     // and pivot_root. Report that the gate was reached, then wait for the
     // runtime to finish those hooks.
     if spec.create_gate.is_some() {
-        write_message(ready_pipe.as_raw_fd(), b"created\n");
+        write_message(status_pipe.as_raw_fd(), b"created\n");
         if let Err(message) = wait_for_create_gate(spec.create_gate.as_deref()) {
             fail(&error_pipe, &VesselError::RuntimeSetup(message));
         }
@@ -231,11 +232,16 @@ fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd, setu
         ) {
             fail(&error_pipe, &error);
         }
-
-        // Report the init PID so the launcher can find the host process.
-        let pid_line = format!("{}\n", 0);
-        write_message(ready_pipe.as_raw_fd(), pid_line.as_bytes());
     }
+
+    // The OCI start FIFO lives on the host filesystem, which is no longer
+    // reachable after pivot_root. Open it now and carry the descriptor into the
+    // payload. O_NONBLOCK makes the open succeed before `start` writers exist;
+    // wait_for_start() then polls it.
+    let start_fifo = match open_pause_fifo(spec.pause_fifo.as_deref()) {
+        Ok(file) => file,
+        Err(message) => fail(&error_pipe, &VesselError::RuntimeSetup(message)),
+    };
 
     if let Err(error) = setup_mounts(spec) {
         fail(&error_pipe, &error);
@@ -250,8 +256,13 @@ fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd, setu
     }
 
     if spec.no_init {
-        exec_payload(spec, &error_pipe, Some(&ready_pipe));
+        exec_payload(spec, &error_pipe, Some(&status_pipe), start_fifo);
     }
+
+    // The init stub is ready before it forks the payload. The payload applies
+    // its own security policy afterwards, so readiness here only means the
+    // namespaces, mounts and path restrictions are in place.
+    write_message(status_pipe.as_raw_fd(), b"ready\n");
 
     if let Err(error) = install_forwarding_handlers() {
         fail(&error_pipe, &error);
@@ -264,13 +275,14 @@ fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, ready_pipe: OwnedFd, setu
             set_forward_target(child);
             // Close our copies so the CLI's pipes reach EOF when the payload
             // execs successfully (the write ends are close-on-exec).
-            drop(ready_pipe);
+            drop(start_fifo);
+            drop(status_pipe);
             drop(error_pipe);
             let code = reap_until(child);
             // SAFETY: _exit is async-signal-safe and never returns.
             unsafe { libc::_exit(code) }
         }
-        Ok(ForkResult::Child) => exec_payload(spec, &error_pipe, None),
+        Ok(ForkResult::Child) => exec_payload(spec, &error_pipe, None, start_fifo),
         Err(error) => fail(
             &error_pipe,
             &VesselError::RuntimeSetup(format!("cannot fork payload: {error}")),
@@ -334,6 +346,8 @@ macro_rules! fs_try {
 }
 
 fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
+    // First detach this mount namespace from the host. The rootfs bind below
+    // can then be given the OCI rootfsPropagation without touching host mounts.
     fs_try!(
         "make / mount propagation private",
         mount(
@@ -355,9 +369,12 @@ fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
             None::<&str>,
         )
     );
+
     fs_try!("chdir to rootfs", chdir(spec.rootfs.as_path()));
 
-    let pivot_name = format!(".vessel-pivot-{}-{}", spec.hostname, std::process::id());
+    // The hostname is caller-controlled (OCI config.json); keep it out of the
+    // pivot directory name so it cannot introduce a path separator.
+    let pivot_name = format!(".vessel-pivot-{}", std::process::id());
     if let Err(error) = prepare_pivot_dir(&pivot_name) {
         return Err(error);
     }
@@ -369,6 +386,22 @@ fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
     fs_try!("chdir to new root", chdir("/"));
 
     let old_root = format!("/{pivot_name}");
+
+    // pivot_root rejects a shared new root, so apply OCI rootfsPropagation to
+    // the new root only after the switch. The bind clone is private (set
+    // above), so making it shared cannot leak mounts to the host.
+    if let Some(flags) = spec.rootfs_propagation {
+        fs_try!(
+            "set rootfs propagation",
+            mount(
+                None::<&str>,
+                "/",
+                None::<&str>,
+                flags,
+                None::<&str>,
+            )
+        );
+    }
 
     match &spec.mounts {
         MountPlan::Vessel => {
@@ -385,6 +418,11 @@ fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
 
     if let Err(error) = create_devices(&spec.devices) {
         return Err(error);
+    }
+    if matches!(&spec.mounts, MountPlan::Oci(_)) {
+        if let Err(error) = create_oci_default_devices() {
+            return Err(error);
+        }
     }
 
     fs_try!(
@@ -626,13 +664,27 @@ fn setup_oci_mounts(mounts: &[MountSpec], old_root: &str) -> Result<(), VesselEr
         if entry.bind || !entry.flags.contains(MsFlags::MS_RDONLY) {
             continue;
         }
-        let mut flags = entry.flags;
-        flags.insert(MsFlags::MS_REMOUNT);
+        // Remounting a filesystem directly would change the superblock and can
+        // flip the host's sysfs/cgroup2 mount read-only too, because those
+        // filesystems share one superblock. Bind the mountpoint onto itself
+        // first so MS_REMOUNT|MS_BIND changes only this mount.
+        let destination = entry.destination.as_path();
         fs_try!(
-            format!("remount {} read-only", entry.destination.display()),
+            format!("bind {} onto itself", destination.display()),
+            mount(
+                Some(destination),
+                destination,
+                None::<&str>,
+                MsFlags::MS_BIND | MsFlags::MS_REC,
+                None::<&str>,
+            )
+        );
+        let flags = entry.flags | MsFlags::MS_REMOUNT | MsFlags::MS_BIND;
+        fs_try!(
+            format!("remount {} read-only", destination.display()),
             mount(
                 None::<&str>,
-                entry.destination.as_path(),
+                destination,
                 None::<&str>,
                 flags,
                 None::<&str>,
@@ -844,6 +896,43 @@ fn create_devices(devices: &[DeviceSpec]) -> Result<(), VesselError> {
     Ok(())
 }
 
+/// OCI specifies a set of default devices and symlinks every runtime must
+/// provide in addition to `linux.devices`.
+fn create_oci_default_devices() -> Result<(), VesselError> {
+    let defaults = [
+        ("/dev/null", 1, 3),
+        ("/dev/zero", 1, 5),
+        ("/dev/full", 1, 7),
+        ("/dev/random", 1, 8),
+        ("/dev/urandom", 1, 9),
+        ("/dev/tty", 5, 0),
+        ("/dev/ptmx", 5, 2),
+    ]
+    .map(|(path, major, minor)| DeviceSpec {
+        path: PathBuf::from(path),
+        kind: DeviceKind::Char,
+        major,
+        minor,
+        mode: 0o666,
+        uid: 0,
+        gid: 0,
+    });
+    create_devices(&defaults)?;
+
+    // /dev/ptmx is required to be the devpts multiplexer symlink. The device
+    // check follows the link to the /dev/pts/ptmx node created by devpts.
+    for (link, target) in [
+        ("/dev/fd", "/proc/self/fd"),
+        ("/dev/stdin", "/proc/self/fd/0"),
+        ("/dev/stdout", "/proc/self/fd/1"),
+        ("/dev/stderr", "/proc/self/fd/2"),
+        ("/dev/ptmx", "pts/ptmx"),
+    ] {
+        replace_symlink(link, target)?;
+    }
+    Ok(())
+}
+
 fn prepare_pivot_dir(name: &str) -> Result<(), VesselError> {
     let path = Path::new(name);
     match fs::symlink_metadata(path) {
@@ -886,26 +975,18 @@ fn replace_symlink(link: &str, target: &str) -> Result<(), VesselError> {
     Ok(())
 }
 
-fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd, ready_pipe: Option<&OwnedFd>) -> ! {
+fn exec_payload(
+    spec: &ContainerSpec,
+    error_pipe: &OwnedFd,
+    status_pipe: Option<&OwnedFd>,
+    start: Option<File>,
+) -> ! {
     mark_fds_cloexec();
 
-    // Open the OCI start FIFO before dropping privileges, non-blocking so the
-    // container can report readiness while it is still paused.
-    let start = match open_pause_fifo(spec.pause_fifo.as_deref()) {
-        Ok(file) => {
-            // Write ready before applying security, so we know the child reached this point
-            if let Some(pipe) = ready_pipe {
-                write_message(pipe.as_raw_fd(), b"ready\n");
-            }
-            file
-        }
-        Err(message) => fail(error_pipe, &VesselError::RuntimeSetup(message)),
-    };
-
-    // Capabilities, no-new-privs, Landlock and seccomp belong to the payload,
-    // not to the unconfined init stub that reaps it.
-    if let Err(error) = security::apply(spec) {
-        fail(error_pipe, &error);
+    // The payload is as ready as it can be before security is applied and the
+    // OCI create/start pause is released.
+    if let Some(pipe) = status_pipe {
+        write_message(pipe.as_raw_fd(), b"ready\n");
     }
 
     if let Some(file) = start {
@@ -914,7 +995,8 @@ fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd, ready_pipe: Option<&
         }
     }
 
-    // startContainer hooks run at `start`, not at `create`.
+    // startContainer hooks run at `start`, not at `create`, and before the
+    // container's capabilities, no-new-privs and seccomp policy take effect.
     if !spec.start_hooks.is_empty() {
         if let Err(error) = hooks::run_child_hooks_with_state(
             &spec.start_hooks,
@@ -923,6 +1005,13 @@ fn exec_payload(spec: &ContainerSpec, error_pipe: &OwnedFd, ready_pipe: Option<&
         ) {
             fail(error_pipe, &error);
         }
+    }
+
+    // Capabilities, no-new-privs, Landlock and seccomp belong to the payload,
+    // not to the unconfined init stub that reaps it. Seccomp is installed last,
+    // immediately before exec.
+    if let Err(error) = security::apply(spec) {
+        fail(error_pipe, &error);
     }
 
     let Some((program, arguments)) = spec.command.split_first() else {
