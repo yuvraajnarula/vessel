@@ -35,6 +35,9 @@ pub struct Prepared {
     pub bundle: PathBuf,
     #[allow(dead_code)]
     pub terminal: bool,
+    /// OCI allows `process` to be omitted so `create` succeeds but `start`
+    /// must fail. No payload is ever released for such a container.
+    pub has_process: bool,
 }
 
 pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
@@ -42,22 +45,19 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         .canonicalize()
         .with_context(|| format!("cannot open bundle {}", bundle.display()))?;
     let config = bundle.join("config.json");
-    eprintln!("DEBUG convert: loading config from {:?}", config);
-    let spec = match Spec::load(&config) {
-        Ok(spec) => {
-            eprintln!("DEBUG convert: config loaded");
-            spec
-        }
-        Err(error) => {
-            eprintln!("DEBUG convert: Spec::load failed: {:?}", error);
-            anyhow::bail!("cannot load {}: {:?}", config.display(), error);
-        }
-    };
+    let config_bytes = std::fs::read(&config)
+        .with_context(|| format!("cannot read {}", config.display()))?;
+    let raw_config: serde_json::Value = serde_json::from_slice(&config_bytes)
+        .with_context(|| format!("invalid JSON in {}", config.display()))?;
+    let spec = Spec::load(&config)
+        .with_context(|| format!("cannot load {}", config.display()))?;
 
-    let process = spec
-        .process()
-        .as_ref()
-        .context("config.json has no process section")?;
+    let process_config = spec.process().as_ref();
+    let has_process = process_config.is_some();
+    // `process` is optional in OCI. Use an inert placeholder for conversion so
+    // `create` can pause the container; `start` refuses containers without a
+    // process and tears them down before the placeholder can run.
+    let process = process_config.cloned().unwrap_or_default();
     let root = spec
         .root()
         .as_ref()
@@ -95,28 +95,43 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         bail!("rootfs {} is not a directory", rootfs.display());
     }
 
-    let command = process.args().clone().unwrap_or_default();
-    if command.is_empty() {
-        bail!("process.args is empty");
-    }
-    validate_command(&command)?;
+    let command = if has_process {
+        let command = process.args().clone().unwrap_or_default();
+        if command.is_empty() {
+            bail!("process.args is empty");
+        }
+        validate_command(&command)?;
+        command
+    } else {
+        // Inert; `start` never releases the container. This also keeps the
+        // init stub from ever exec'ing an empty command.
+        vec!["/bin/false".to_string()]
+    };
 
-    let cwd = process.cwd().clone();
-    if !cwd.is_absolute()
-        || cwd
-            .components()
-            .any(|component| matches!(component, Component::ParentDir))
-    {
-        bail!(
-            "process.cwd {} must be an absolute container path",
-            cwd.display()
-        );
-    }
+    let cwd = if has_process {
+        let cwd = process.cwd().clone();
+        if !cwd.is_absolute()
+            || cwd
+                .components()
+                .any(|component| matches!(component, Component::ParentDir))
+        {
+            bail!(
+                "process.cwd {} must be an absolute container path",
+                cwd.display()
+            );
+        }
+        cwd
+    } else {
+        PathBuf::from("/")
+    };
 
     let env = process.env().clone().unwrap_or_default();
-    validate_env(&env)?;
+    if has_process {
+        validate_env(&env)?;
+    }
 
-    if process.terminal().unwrap_or(false) {
+    let terminal = process.terminal().unwrap_or(false);
+    if terminal {
         bail!("terminal containers are not supported by vessel-oci");
     }
     if process.apparmor_profile().is_some() {
@@ -127,6 +142,7 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
     }
 
     let namespace_flags = namespace_flags(linux)?;
+    let rootfs_propagation = rootfs_propagation(linux)?;
     let hostname = spec.hostname().clone().unwrap_or_default();
     let set_hostname = namespace_flags & libc::CLONE_NEWUTS != 0 && !hostname.is_empty();
 
@@ -162,8 +178,11 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         "readonlyPaths",
     )?;
 
-    let seccomp = match linux.and_then(|linux| linux.seccomp().as_ref()) {
-        Some(profile) => {
+    // Compile the seccomp block straight from the raw document. Serializing
+    // through oci-spec would drop Docker's `includes`/`excludes` extensions,
+    // turning conditionally allowed syscalls into unconditional allows.
+    let seccomp = match raw_config.pointer("/linux/seccomp") {
+        Some(profile) if !profile.is_null() => {
             let text = serde_json::to_string(profile)
                 .context("cannot serialize the OCI seccomp profile")?;
             let capability_names = caps::names_from_mask(capabilities.permitted);
@@ -171,11 +190,11 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
                 .map_err(|error| anyhow::anyhow!("invalid OCI seccomp profile: {error}"))?;
             Some(compiled)
         }
-        None => None,
+        _ => None,
     };
 
     let limits = limits_from(linux.and_then(|linux| linux.resources().as_ref()))?;
-    reject_unsupported(linux, process)?;
+    reject_unsupported(linux, process_config)?;
 
     let hooks = spec.hooks().clone().unwrap_or_default();
     let annotations = spec.annotations().clone();
@@ -193,11 +212,6 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         bundle: bundle.clone(),
         annotations: annotations.clone(),
     };
-    let running_state = OciState {
-        status: crate::state::STATUS_RUNNING.to_string(),
-        ..creating_state.clone()
-    };
-
     let spec = ContainerSpec {
         rootfs,
         hostname,
@@ -212,6 +226,7 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         no_init: true,
         cgroup_path: None,
         namespace_flags,
+        rootfs_propagation,
         mounts: MountPlan::Oci(mount_specs),
         masked_paths,
         readonly_paths,
@@ -230,7 +245,7 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         create_container_hooks,
         create_container_hook_state: Some(creating_state.to_json()?),
         start_hooks,
-        start_hook_state: Some(running_state.to_json()?),
+        start_hook_state: Some(creating_state.to_json()?),
     };
 
     Ok(Prepared {
@@ -241,7 +256,8 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         oci_version,
         hooks,
         bundle,
-        terminal: process.terminal().unwrap_or(false),
+        terminal,
+        has_process,
     })
 }
 
@@ -265,11 +281,14 @@ fn oci_version_supported(version: &str) -> bool {
 }
 
 fn namespace_flags(linux: Option<&Linux>) -> Result<i32> {
+    // OCI: an omitted namespace entry means "inherit the runtime namespace".
+    // Host namespaces would defeat Vessel's isolation, so absent namespaces are
+    // treated as empty and rejected by the PID/mount check below.
     let Some(linux) = linux else {
-        return Ok(default_namespace_flags());
+        bail!("config.json inherits host namespaces, which vessel-oci refuses");
     };
     let Some(namespaces) = linux.namespaces() else {
-        return Ok(default_namespace_flags());
+        bail!("config.json inherits host namespaces, which vessel-oci refuses");
     };
 
     let mut flags = 0;
@@ -304,13 +323,24 @@ fn namespace_flags(linux: Option<&Linux>) -> Result<i32> {
     Ok(flags)
 }
 
-fn default_namespace_flags() -> i32 {
-    libc::CLONE_NEWUTS
-        | libc::CLONE_NEWPID
-        | libc::CLONE_NEWNS
-        | libc::CLONE_NEWIPC
-        | libc::CLONE_NEWNET
-        | libc::CLONE_NEWCGROUP
+fn rootfs_propagation(linux: Option<&Linux>) -> Result<Option<nix::mount::MsFlags>> {
+    use nix::mount::MsFlags;
+
+    let Some(value) = linux.and_then(|linux| linux.rootfs_propagation().as_deref()) else {
+        return Ok(None);
+    };
+    let flags = match value {
+        "shared" => MsFlags::MS_SHARED,
+        "rshared" => MsFlags::MS_SHARED | MsFlags::MS_REC,
+        "slave" => MsFlags::MS_SLAVE,
+        "rslave" => MsFlags::MS_SLAVE | MsFlags::MS_REC,
+        "private" => MsFlags::MS_PRIVATE,
+        "rprivate" => MsFlags::MS_PRIVATE | MsFlags::MS_REC,
+        "unbindable" => MsFlags::MS_UNBINDABLE,
+        "runbindable" => MsFlags::MS_UNBINDABLE | MsFlags::MS_REC,
+        other => bail!("unsupported linux.rootfsPropagation {other:?}"),
+    };
+    Ok(Some(flags))
 }
 
 fn mounts_from(mounts: Option<&Vec<Mount>>) -> Result<Vec<MountSpec>> {
@@ -474,7 +504,7 @@ fn limits_from(resources: Option<&LinuxResources>) -> Result<CgroupLimits> {
     Ok(limits)
 }
 
-fn reject_unsupported(linux: Option<&Linux>, process: &Process) -> Result<()> {
+fn reject_unsupported(linux: Option<&Linux>, process: Option<&Process>) -> Result<()> {
     if let Some(linux) = linux {
         if linux
             .time_offsets()
@@ -519,11 +549,13 @@ fn reject_unsupported(linux: Option<&Linux>, process: &Process) -> Result<()> {
             }
         }
     }
-    if process.io_priority().is_some() {
-        tracing::warn!("ioPriority is not supported by vessel-oci");
-    }
-    if process.scheduler().is_some() {
-        tracing::warn!("scheduler is not supported by vessel-oci");
+    if let Some(process) = process {
+        if process.io_priority().is_some() {
+            tracing::warn!("ioPriority is not supported by vessel-oci");
+        }
+        if process.scheduler().is_some() {
+            tracing::warn!("scheduler is not supported by vessel-oci");
+        }
     }
     Ok(())
 }
