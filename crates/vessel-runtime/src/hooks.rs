@@ -63,7 +63,11 @@ pub fn run_child_hooks_with_state(
         if hook.args.is_empty() {
             command.arg(&hook.path);
         } else {
-            command.args(&hook.args);
+            // OCI hook args include argv[0]; Command::new already uses the
+            // path as argv[0], so replace it instead of appending a duplicate.
+            use std::os::unix::process::CommandExt;
+            command.arg0(&hook.args[0]);
+            command.args(&hook.args[1..]);
         }
         command.current_dir(cwd);
         command.env_clear();

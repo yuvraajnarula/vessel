@@ -40,6 +40,7 @@ pub struct ChildHandle {
     start_time: Option<u64>,
     error_pipe: File,
     ready_pipe: File,
+    status_pipe: File,
 }
 
 impl ChildHandle {
@@ -94,32 +95,20 @@ impl ChildHandle {
     /// Waits until the init stub reaches the OCI create gate (before
     /// `createContainer` hooks and the root switch).
     pub fn wait_created(&mut self) -> Result<(), VesselError> {
-        self.expect_line("container setup did not reach the create gate")
+        self.expect_status_line("container setup did not reach the create gate")
     }
 
     /// Waits until the payload has applied its security policy and is about to
     /// pause for `start` (or exec).
     pub fn wait_payload_ready(&mut self) -> Result<(), VesselError> {
-        self.expect_line("container payload exited before becoming ready")
+        self.expect_status_line("container payload exited before becoming ready")
     }
 
-    fn expect_line(&mut self, context: &str) -> Result<(), VesselError> {
-        match read_line(&mut self.ready_pipe, READY_TIMEOUT) {
-            ReadOutcome::Line(line) => {
-                eprintln!("DEBUG: expect_line got: {:?}", line);
-                Ok(())
-            }
-            ReadOutcome::Eof => {
-                eprintln!("DEBUG: expect_line got EOF");
-                // Try to read the error pipe for more info
-                let mut error_bytes = Vec::new();
-                let _ = self.error_pipe.read_to_end(&mut error_bytes);
-                let error_msg = String::from_utf8_lossy(&error_bytes);
-                eprintln!("DEBUG: error pipe contents: {:?}", error_msg);
-                self.fail_ready(context)
-            }
+    fn expect_status_line(&mut self, context: &str) -> Result<(), VesselError> {
+        match read_line(&mut self.status_pipe, READY_TIMEOUT) {
+            ReadOutcome::Line(_) => Ok(()),
+            ReadOutcome::Eof => self.fail_ready(context),
             ReadOutcome::Timeout => {
-                eprintln!("DEBUG: expect_line timed out");
                 let _ = kill(self.pid, Signal::SIGKILL);
                 self.fail_ready(context)
             }
@@ -171,6 +160,10 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
         pipe2(OFlag::O_CLOEXEC).map_err(|error| {
             VesselError::RuntimeSetup(format!("cannot create readiness pipe: {error}"))
         })?;
+    let (status_read, status_write): (OwnedFd, OwnedFd) =
+        pipe2(OFlag::O_CLOEXEC).map_err(|error| {
+            VesselError::RuntimeSetup(format!("cannot create status pipe: {error}"))
+        })?;
 
     // SAFETY: fork is called on a single-threaded process; the child only runs
     // async-signal-safe setup code and never unwinds.
@@ -181,18 +174,21 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
             child::set_forward_target(child);
             drop(write_fd);
             drop(ready_write);
+            drop(status_write);
             Ok(ChildHandle {
                 pid: child,
                 init_pid: None,
                 start_time: process::start_time(child.as_raw()),
                 error_pipe: File::from(read_fd),
                 ready_pipe: File::from(ready_read),
+                status_pipe: File::from(status_read),
             })
         }
         ForkResult::Child => {
             drop(read_fd);
             drop(ready_read);
-            child::run(spec, write_fd, ready_write)
+            drop(status_read);
+            child::run(spec, write_fd, ready_write, status_write)
         }
     }
 }
