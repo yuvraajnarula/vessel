@@ -157,6 +157,7 @@ impl Engine {
             no_init: options.no_init,
             cgroup_path: Some(cgroup.path().to_path_buf()),
             namespace_flags,
+            rootfs_propagation: None,
             mounts: MountPlan::Vessel,
             masked_paths,
             readonly_paths,

@@ -106,6 +106,8 @@ pub struct ContainerSpec {
     pub cgroup_path: Option<PathBuf>,
     /// `libc::CLONE_*` namespace bits to unshare before forking PID 1.
     pub namespace_flags: i32,
+    /// OCI `linux.rootfsPropagation`. `None` uses Vessel's private default.
+    pub rootfs_propagation: Option<MsFlags>,
     pub mounts: MountPlan,
     pub masked_paths: Vec<PathBuf>,
     pub readonly_paths: Vec<PathBuf>,
