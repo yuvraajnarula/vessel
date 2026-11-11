@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 pub const OCI_VERSION_MIN: &str = "1.0.0";
-pub const OCI_VERSION_MAX: &str = "1.1.0";
+pub const OCI_VERSION_MAX: &str = "1.3.0";
 
 pub const STATUS_CREATED: &str = "created";
 pub const STATUS_RUNNING: &str = "running";
@@ -45,19 +45,32 @@ impl OciState {
 pub struct InternalState {
     pub pid_start_time: Option<u64>,
     pub cgroup_id: String,
+    #[serde(default = "default_true")]
+    pub has_process: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 pub struct StatePaths {
+    id: String,
     dir: PathBuf,
 }
 
 impl StatePaths {
     pub fn new(root: &Path, id: &str) -> Result<Self> {
         validate_id(id)?;
-        Ok(StatePaths { dir: root.join(id) })
+        Ok(StatePaths {
+            id: id.to_string(),
+            dir: root.join(id),
+        })
     }
 
-    #[allow(dead_code)]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }

@@ -12,7 +12,8 @@ use crate::convert::hook_specs;
 use oci_spec::runtime::Hook;
 use vessel_runtime::spec::HookSpec;
 
-/// Run host hooks (createRuntime, poststart, poststop) with optional state on stdin.
+/// Run host hooks (createRuntime, prestart) with state on stdin. A failing
+/// hook aborts the operation.
 pub fn run_host_hooks_with_state(
     hooks: Option<&Vec<Hook>>,
     bundle: &std::path::Path,
@@ -25,6 +26,21 @@ pub fn run_host_hooks_with_state(
     Ok(())
 }
 
+/// Run poststart/poststop hooks. The OCI spec makes failures non-fatal: the
+/// runtime warns and continues with the remaining hooks and lifecycle.
+pub fn run_host_hooks_best_effort(
+    hooks: Option<&Vec<Hook>>,
+    bundle: &std::path::Path,
+    state: &str,
+) {
+    let specs = hook_specs(hooks);
+    for spec in &specs {
+        if let Err(error) = run_hook(spec, bundle, state) {
+            eprintln!("vessel-oci: warning: {error:#}");
+        }
+    }
+}
+
 fn run_hook(spec: &HookSpec, bundle: &std::path::Path, state: &str) -> Result<()> {
     if !spec.path.is_absolute() {
         anyhow::bail!("hook path {} is not absolute", spec.path.display());
@@ -34,7 +50,12 @@ fn run_hook(spec: &HookSpec, bundle: &std::path::Path, state: &str) -> Result<()
     if spec.args.is_empty() {
         command.arg(&spec.path);
     } else {
-        command.args(&spec.args);
+        // OCI hook args include argv[0]. Rust sets argv[0] from Command::new,
+        // so supply the configured argv[0] explicitly and append the rest;
+        // otherwise the hook sees its own name as an extra argument.
+        use std::os::unix::process::CommandExt;
+        command.arg0(&spec.args[0]);
+        command.args(&spec.args[1..]);
     }
     command.current_dir(bundle);
     command.env_clear();
