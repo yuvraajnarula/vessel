@@ -357,8 +357,7 @@ fn state_cmd(root: &Path, id: &str) -> Result<()> {
         .map(|pid| runtime_process::is_same_process(pid, internal.pid_start_time))
         .unwrap_or(false);
     if !alive
-        && (oci_state.status == state::STATUS_CREATED
-            || oci_state.status == state::STATUS_RUNNING)
+        && (oci_state.status == state::STATUS_CREATED || oci_state.status == state::STATUS_RUNNING)
     {
         oci_state.status = state::STATUS_STOPPED.to_string();
         let _ = paths.save_state(&oci_state);
@@ -540,10 +539,6 @@ fn features() -> Result<()> {
         "rslave".to_string(),
         "unbindable".to_string(),
         "runbindable".to_string(),
-        "slave".to_string(),
-        "rslave".to_string(),
-        "shared".to_string(),
-        "rshared".to_string(),
     ];
 
     let features = FeaturesBuilder::default()
@@ -555,7 +550,11 @@ fn features() -> Result<()> {
             oci_spec::runtime::LinuxFeatureBuilder::default()
                 .namespaces(namespaces)
                 .capabilities(capabilities)
-                .cgroup(oci_spec::runtime::CgroupBuilder::default().v2(true).build()?)
+                .cgroup(
+                    oci_spec::runtime::CgroupBuilder::default()
+                        .v2(true)
+                        .build()?,
+                )
                 .seccomp(
                     oci_spec::runtime::SeccompBuilder::default()
                         .enabled(true)

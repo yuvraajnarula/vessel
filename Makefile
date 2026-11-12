@@ -2,6 +2,7 @@
 
 CARGO ?= cargo
 VESSEL_TEST_ROOT ?= /var/lib/vessel-test
+VESSEL_OCI_BIN ?= $(CURDIR)/target/debug/vessel-oci
 
 all: lint test
 
@@ -25,6 +26,7 @@ test-e2e: build
 test-root: build
 	sudo -E env VESSEL_ROOT=$(VESSEL_TEST_ROOT) PATH="$(PATH)" $(CARGO) test -- --ignored --test-threads=1
 	sudo -E env VESSEL_ROOT=$(VESSEL_TEST_ROOT) PATH="$(PATH)" VESSEL_BIN=$(CURDIR)/target/debug/vessel bash tests/security/run.sh
+	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_OCI_BIN=$(VESSEL_OCI_BIN) PATH="$(PATH)" bash tests/oci/run.sh
 
 lint: fmt-check clippy
 

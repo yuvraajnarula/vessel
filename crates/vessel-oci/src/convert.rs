@@ -45,12 +45,11 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         .canonicalize()
         .with_context(|| format!("cannot open bundle {}", bundle.display()))?;
     let config = bundle.join("config.json");
-    let config_bytes = std::fs::read(&config)
-        .with_context(|| format!("cannot read {}", config.display()))?;
+    let config_bytes =
+        std::fs::read(&config).with_context(|| format!("cannot read {}", config.display()))?;
     let raw_config: serde_json::Value = serde_json::from_slice(&config_bytes)
         .with_context(|| format!("invalid JSON in {}", config.display()))?;
-    let spec = Spec::load(&config)
-        .with_context(|| format!("cannot load {}", config.display()))?;
+    let spec = Spec::load(&config).with_context(|| format!("cannot load {}", config.display()))?;
 
     let process_config = spec.process().as_ref();
     let has_process = process_config.is_some();

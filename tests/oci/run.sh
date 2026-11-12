@@ -93,6 +93,7 @@ SECCOMP='{"defaultAction":"SCMP_ACT_ALLOW","architectures":["SCMP_ARCH_X86_64"],
 
 write_config() {
     local readonly=$1 uid=$2 gid=$3 caps=$4 seccomp=$5 hooks=$6
+    local rlimit_soft=${7:-1024} rlimit_hard=${8:-1024}
     cat >"$bundle/config.json" <<EOF
 {
   "ociVersion": "1.3.0",
@@ -105,7 +106,7 @@ write_config() {
     "cwd": "/",
     "noNewPrivileges": true,
     "capabilities": $caps,
-    "rlimits": [{"type": "RLIMIT_NOFILE", "hard": 1024, "soft": 1024}]
+    "rlimits": [{"type": "RLIMIT_NOFILE", "hard": $rlimit_hard, "soft": $rlimit_soft}]
   },
   "hostname": "vessel-oci-test",
   "mounts": [
@@ -318,7 +319,23 @@ grep -q '"status":"stopped"' "$bundle/out/poststop.json" || fail "poststop state
 assert_no_cgroup_leak
 ok "lifecycle hooks"
 
-# 7. kill terminates a running container, state becomes stopped.
+# 7. POSIX rlimits keep distinct soft and hard values.
+new_bundle rlimits
+id=rlimits-$$
+write_script <<'SH'
+#!/bin/sh
+ulimit -Sn > /out/soft
+ulimit -Hn > /out/hard
+SH
+write_config false 0 0 "$DEFAULT_CAPS" null null 3000 4000
+create_container
+start_container
+wait_stopped
+assert_file "$bundle/out/soft" 3000
+assert_file "$bundle/out/hard" 4000
+finish_test "rlimits"
+
+# 8. kill terminates a running container, state becomes stopped.
 new_bundle kill
 id=kill-$$
 write_script <<'SH'
@@ -334,7 +351,7 @@ assert_state running
 wait_stopped
 finish_test "kill"
 
-# 8. Features output advertises the implemented surface.
+# 9. Features output advertises the implemented surface.
 features=$("$bin" features)
 grep -q '"ociVersionMax": "1.3.0"' <<<"$features" || fail "features lacks ociVersionMax"
 grep -q '"v2": true' <<<"$features" || fail "features lacks cgroup v2"

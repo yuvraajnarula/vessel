@@ -13,3 +13,4 @@ Keep entries short. Number monotonically.
 | [0006](0006-memory-limit-disables-swap.md) | A memory limit disables swap by default | Accepted |
 | [0007](0007-state-store-and-cgroup-driver.md) | JSON state store and the cgroupfs driver | Accepted |
 | [0008](0008-isolation-and-security-defaults.md) | Isolation and security defaults | Accepted |
+| [0009](0009-oci-runtime-interface.md) | OCI runtime interface | Accepted |

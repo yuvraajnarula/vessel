@@ -251,8 +251,9 @@ fn read_line(file: &mut File, timeout: Duration) -> ReadOutcome {
         if result == 0 {
             continue;
         }
-        // Read one byte at a time to avoid reading multiple lines at once
+        // Read one byte at a time to avoid reading multiple lines at once.
         let mut byte = [0_u8; 1];
+        // SAFETY: `byte` is a valid writable one-byte buffer.
         let read = unsafe { libc::read(fd, byte.as_mut_ptr().cast(), 1) };
         if read < 0 {
             if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {

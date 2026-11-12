@@ -393,13 +393,7 @@ fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
     if let Some(flags) = spec.rootfs_propagation {
         fs_try!(
             "set rootfs propagation",
-            mount(
-                None::<&str>,
-                "/",
-                None::<&str>,
-                flags,
-                None::<&str>,
-            )
+            mount(None::<&str>, "/", None::<&str>, flags, None::<&str>,)
         );
     }
 
@@ -682,13 +676,7 @@ fn setup_oci_mounts(mounts: &[MountSpec], old_root: &str) -> Result<(), VesselEr
         let flags = entry.flags | MsFlags::MS_REMOUNT | MsFlags::MS_BIND;
         fs_try!(
             format!("remount {} read-only", destination.display()),
-            mount(
-                None::<&str>,
-                destination,
-                None::<&str>,
-                flags,
-                None::<&str>,
-            )
+            mount(None::<&str>, destination, None::<&str>, flags, None::<&str>,)
         );
     }
     Ok(())
