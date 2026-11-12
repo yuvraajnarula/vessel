@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 vessel-core = { path = "../vessel-core" }
 vessel-engine = { path = "../vessel-engine" }
+vessel-image = { path = "../vessel-image" }
 vessel-runtime = { path = "../vessel-runtime" }
 anyhow.workspace = true
 clap.workspace = true

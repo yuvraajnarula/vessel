@@ -1,6 +1,7 @@
 use anyhow::Result;
-use tracing::info;
-pub fn execute(image: &str) -> Result<()> {
-    info!(image =  %image, "pulling image from registry");
-    anyhow::bail!("image pulling not yet implemented");
+
+use crate::commands::image::execute_pull;
+
+pub fn execute(image: &str, platform: Option<&str>) -> Result<()> {
+    execute_pull(image, platform, false)
 }

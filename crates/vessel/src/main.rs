@@ -15,7 +15,7 @@ use vessel_core::units::{parse_cpus, parse_memory_swap, parse_size};
 mod cli;
 mod commands;
 
-use cli::{Cli, Commands};
+use cli::{Cli, Commands, ImageCommands};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -90,8 +90,8 @@ fn dispatch(cli: Cli) -> Result<i32> {
                 &image, name, hostname, no_init, remove, &command, limits, security,
             )?)
         }
-        Commands::Pull { image } => {
-            commands::pull::execute(&image)?;
+        Commands::Pull { image, platform } => {
+            commands::pull::execute(&image, platform.as_deref())?;
             Ok(0)
         }
         Commands::Ps { all } => {
@@ -111,10 +111,36 @@ fn dispatch(cli: Cli) -> Result<i32> {
         } else {
             1
         }),
-        Commands::Images => {
-            tracing::info!("listing images");
-            anyhow::bail!("not yet implemented")
-        }
+        Commands::Image(cmd) => match cmd {
+            ImageCommands::Ls { digests } => {
+                commands::image::list(digests, json)?;
+                Ok(0)
+            }
+            ImageCommands::Rm { force, images } => {
+                commands::image::remove(&images, force, json)?;
+                Ok(0)
+            }
+            ImageCommands::Prune { all } => {
+                commands::image::prune(all, json)?;
+                Ok(0)
+            }
+            ImageCommands::Inspect { images } => {
+                commands::image::inspect(&images, json)?;
+                Ok(0)
+            }
+            ImageCommands::Save { output, images } => {
+                commands::image::save(&images, output.as_deref(), json)?;
+                Ok(0)
+            }
+            ImageCommands::Load { input } => {
+                commands::image::load(input.as_deref(), json)?;
+                Ok(0)
+            }
+            ImageCommands::Import { source, reference } => {
+                commands::image::import(&source, &reference, json)?;
+                Ok(0)
+            }
+        },
     }
 }
 

@@ -22,6 +22,10 @@ pub fn execute(
         no_init,
         remove_on_exit,
         command: command.to_vec(),
+        env: Vec::new(),
+        working_dir: None,
+        user: None,
+        entrypoint: None,
         limits,
         security,
     })?)

@@ -98,7 +98,12 @@ pub enum Commands {
         command: Vec<String>,
     },
     Pull {
+        /// Image reference (e.g., alpine, docker.io/library/alpine:latest)
         image: String,
+
+        /// Platform to pull (e.g., linux/amd64, linux/arm64)
+        #[arg(long)]
+        platform: Option<String>,
     },
     /// List containers.
     Ps {
@@ -107,9 +112,7 @@ pub enum Commands {
         all: bool,
     },
     /// Show one container's configuration and state.
-    Inspect {
-        container: String,
-    },
+    Inspect { container: String },
     /// Remove one or more stopped containers.
     Rm {
         #[arg(short = 'f', long)]
@@ -117,7 +120,58 @@ pub enum Commands {
         #[arg(required = true)]
         containers: Vec<String>,
     },
-    Images,
+    /// Manage images.
+    #[command(subcommand)]
+    Image(ImageCommands),
     /// Check whether this host can run Vessel containers.
     Doctor,
+}
+
+#[derive(Subcommand)]
+pub enum ImageCommands {
+    /// List images.
+    Ls {
+        /// Show image digests.
+        #[arg(long)]
+        digests: bool,
+    },
+    /// Remove one or more images.
+    Rm {
+        #[arg(short = 'f', long)]
+        force: bool,
+        #[arg(required = true)]
+        images: Vec<String>,
+    },
+    /// Remove unused images.
+    Prune {
+        /// Remove all unused images, not just dangling ones.
+        #[arg(long = "all", short = 'a')]
+        all: bool,
+    },
+    /// Display detailed information on one or more images.
+    Inspect {
+        #[arg(required = true)]
+        images: Vec<String>,
+    },
+    /// Save one or more images to a tar archive (OCI image layout).
+    Save {
+        /// Output file (use - for stdout).
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+        #[arg(required = true)]
+        images: Vec<String>,
+    },
+    /// Load an image from a tar archive (OCI image layout).
+    Load {
+        /// Input file (use - for stdin).
+        #[arg(short = 'i', long)]
+        input: Option<String>,
+    },
+    /// Import a local directory as an image.
+    Import {
+        /// Source directory.
+        source: String,
+        /// Image reference (e.g., myapp:latest).
+        reference: String,
+    },
 }

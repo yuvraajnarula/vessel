@@ -1,4 +1,5 @@
 pub mod doctor;
+pub mod image;
 pub mod inspect;
 pub mod ps;
 pub mod pull;
