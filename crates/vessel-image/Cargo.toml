@@ -1,0 +1,31 @@
+[package]
+name = "vessel-image"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+
+[dependencies]
+vessel-core = { path = "../vessel-core" }
+base64.workspace = true
+filetime.workspace = true
+flate2.workspace = true
+hex.workspace = true
+libc.workspace = true
+oci-spec.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+url.workspace = true
+xattr.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

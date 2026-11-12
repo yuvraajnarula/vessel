@@ -1,0 +1,21 @@
+//! Registry pull, content-addressed storage, safe layer unpacking and image
+//! metadata for Vessel.
+//!
+//! This crate is deliberately synchronous. `oci-client` re-exports the
+//! `oci-spec` reference parser used here; depending on the async registry
+//! client would pull tokio into the engine, which the repository forbids
+//! outside the daemon/API crates.
+
+pub mod archive;
+pub mod config;
+pub mod error;
+pub mod pull;
+pub mod reference;
+pub mod registry;
+pub mod store;
+pub mod unpack;
+
+pub use config::RegistryConfig;
+pub use pull::{pull, PullOptions, PullResult};
+pub use reference::{normalize_reference, platform};
+pub use store::{ImageConfig, ImageRecord, ImageStore, LayerRecord};
