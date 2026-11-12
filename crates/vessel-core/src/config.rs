@@ -211,6 +211,17 @@ pub struct ContainerConfig {
     pub image: String,
     pub rootfs: PathBuf,
     pub command: Vec<String>,
+    /// Resolved manifest digest when the image came from the content store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_digest: Option<String>,
+    /// Environment entries passed to the container, after merging image config
+    /// with `-e` flags. The runtime still adds its safe default PATH entries.
+    #[serde(default)]
+    pub env: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     pub hostname: String,
     pub no_init: bool,
     pub remove_on_exit: bool,
