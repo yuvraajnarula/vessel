@@ -33,7 +33,7 @@ const PROC_SUPER_MAGIC: i64 = 0x9fa0;
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-use crate::spec::{ContainerSpec, DeviceKind, DeviceSpec, MountPlan, MountSpec};
+use crate::spec::{ContainerSpec, DeviceKind, DeviceSpec, MountPlan, MountSpec, OverlayMount};
 
 static FORWARD_PID: AtomicI32 = AtomicI32::new(0);
 
@@ -345,6 +345,79 @@ macro_rules! fs_try {
     };
 }
 
+fn setup_overlay(overlay: &OverlayMount) -> Result<(), VesselError> {
+    let relative = |path: &Path| -> Result<PathBuf, VesselError> {
+        match path.strip_prefix(&overlay.data_root) {
+            Ok(relative) => Ok(relative.to_path_buf()),
+            Err(_) => Err(VesselError::RuntimeSetup(format!(
+                "overlay path {} is outside the data root {}",
+                path.display(),
+                overlay.data_root.display()
+            ))),
+        }
+    };
+
+    if overlay.lowerdirs.is_empty() {
+        return Err(VesselError::RuntimeSetup(
+            "overlay mount has no lower directories".into(),
+        ));
+    }
+
+    let mut lowerdir = String::new();
+    for (index, path) in overlay.lowerdirs.iter().enumerate() {
+        let relative = match relative(path) {
+            Ok(relative) => relative,
+            Err(error) => return Err(error),
+        };
+        if index > 0 {
+            lowerdir.push(':');
+        }
+        lowerdir.push_str(&relative.to_string_lossy());
+    }
+
+    let upperdir = match relative(&overlay.upperdir) {
+        Ok(path) => path,
+        Err(error) => return Err(error),
+    };
+    let workdir = match relative(&overlay.workdir) {
+        Ok(path) => path,
+        Err(error) => return Err(error),
+    };
+    let merged = match relative(&overlay.merged) {
+        Ok(path) => path,
+        Err(error) => return Err(error),
+    };
+
+    let data = format!(
+        "lowerdir={lowerdir},upperdir={},workdir={}",
+        upperdir.to_string_lossy(),
+        workdir.to_string_lossy()
+    );
+    if data.len() >= 4096 {
+        return Err(VesselError::RuntimeSetup(format!(
+            "overlay mount options are {} bytes; the kernel limit is one page",
+            data.len()
+        )));
+    }
+
+    fs_try!(
+        "chdir to data root for overlay",
+        chdir(overlay.data_root.as_path())
+    );
+    fs_try!(
+        "mount overlay",
+        mount(
+            Some("overlay"),
+            merged.as_path(),
+            Some("overlay"),
+            MsFlags::MS_NODEV | MsFlags::MS_NOSUID,
+            Some(data.as_str()),
+        )
+    );
+    fs_try!("chdir to / after overlay", chdir("/"));
+    Ok(())
+}
+
 fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
     // First detach this mount namespace from the host. The rootfs bind below
     // can then be given the OCI rootfsPropagation without touching host mounts.
@@ -359,16 +432,26 @@ fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
         )
     );
 
-    fs_try!(
-        "bind rootfs onto itself",
-        mount(
-            Some(spec.rootfs.as_path()),
-            spec.rootfs.as_path(),
-            None::<&str>,
-            MsFlags::MS_BIND | MsFlags::MS_REC,
-            None::<&str>,
-        )
-    );
+    if let Some(overlay) = &spec.overlay {
+        // Mount the per-container overlay inside this mount namespace. The
+        // option string is built from paths relative to the data root so a
+        // multi-layer image cannot exceed the kernel's one-page limit merely
+        // because VESSEL_ROOT is long.
+        if let Err(error) = setup_overlay(overlay) {
+            return Err(error);
+        }
+    } else {
+        fs_try!(
+            "bind rootfs onto itself",
+            mount(
+                Some(spec.rootfs.as_path()),
+                spec.rootfs.as_path(),
+                None::<&str>,
+                MsFlags::MS_BIND | MsFlags::MS_REC,
+                None::<&str>,
+            )
+        );
+    }
 
     fs_try!("chdir to rootfs", chdir(spec.rootfs.as_path()));
 
@@ -432,6 +515,36 @@ fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
 }
 
 fn setup_vessel_mounts(old_root: &str, read_only_rootfs: bool) -> Result<(), VesselError> {
+    // An OverlayFS root starts with an empty upper layer, and hand-extracted
+    // rootfs images may be missing the standard mount targets. Create them
+    // before mounting; this also replaces the old pre-fork mutation of the
+    // shared image rootfs.
+    for directory in ["/proc", "/dev", "/tmp", "/etc", "/run"] {
+        fs_try!(
+            format!("create mount target {directory}"),
+            fs::create_dir_all(directory)
+        );
+    }
+
+    // Copy the host resolver configuration into this container's upper layer
+    // instead of writing into the shared image. The old root is still mounted
+    // at `old_root`, so the host file remains reachable.
+    if let Ok(contents) = fs::read(format!("{old_root}/etc/resolv.conf")) {
+        let target = Path::new("/etc/resolv.conf");
+        if target.symlink_metadata().is_ok() {
+            let _ = fs::remove_file(target);
+        }
+        if let Ok(mut file) = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o644)
+            .open(target)
+        {
+            let _ = file.write_all(&contents);
+        }
+    }
+
     fs_try!(
         "mount /proc",
         mount(

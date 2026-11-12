@@ -86,6 +86,18 @@ pub struct RlimitSpec {
     pub hard: u64,
 }
 
+/// OverlayFS layers for a per-container writable rootfs. Paths are absolute on
+/// the host; the child makes them relative to `data_root` before calling
+/// `mount(2)` so the option string stays under one page.
+#[derive(Debug, Clone)]
+pub struct OverlayMount {
+    pub data_root: PathBuf,
+    pub lowerdirs: Vec<PathBuf>,
+    pub upperdir: PathBuf,
+    pub workdir: PathBuf,
+    pub merged: PathBuf,
+}
+
 #[derive(Debug, Clone)]
 pub struct ContainerSpec {
     pub rootfs: PathBuf,
@@ -108,6 +120,9 @@ pub struct ContainerSpec {
     pub namespace_flags: i32,
     /// OCI `linux.rootfsPropagation`. `None` uses Vessel's private default.
     pub rootfs_propagation: Option<MsFlags>,
+    /// Mount a per-container OverlayFS at `rootfs` in the child mount
+    /// namespace instead of bind-mounting an image rootfs writable.
+    pub overlay: Option<OverlayMount>,
     pub mounts: MountPlan,
     pub masked_paths: Vec<PathBuf>,
     pub readonly_paths: Vec<PathBuf>,
