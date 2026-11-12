@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 vessel-core = { path = "../vessel-core" }
+vessel-image = { path = "../vessel-image" }
 vessel-runtime = { path = "../vessel-runtime" }
 libc.workspace = true
 nix.workspace = true

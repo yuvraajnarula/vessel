@@ -5,7 +5,8 @@
 //! therefore also the supervisor; if it dies, PID 1 is killed through the
 //! parent-death signal and a later command reconciles the stale record.
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -22,13 +23,16 @@ use vessel_core::name::{validate_container_name, validate_hostname};
 use vessel_core::paths;
 use vessel_core::time::now_unix;
 use vessel_core::{id, name};
+use vessel_image::pull::{effective_command, merged_env};
+use vessel_image::store::ImageConfig;
+use vessel_image::ImageStore;
 use vessel_runtime::cgroup::{self, Cgroup};
 use vessel_runtime::seccomp::{self, CompiledSeccomp};
 use vessel_runtime::spec::{
-    CapabilitySpec, ContainerSpec, MountPlan, DEFAULT_LANDLOCK_WRITABLE, DEFAULT_MASKED_PATHS,
-    DEFAULT_READONLY_PATHS, VESSEL_NAMESPACE_FLAGS,
+    CapabilitySpec, ContainerSpec, MountPlan, OverlayMount, DEFAULT_LANDLOCK_WRITABLE,
+    DEFAULT_MASKED_PATHS, DEFAULT_READONLY_PATHS, VESSEL_NAMESPACE_FLAGS,
 };
-use vessel_runtime::{process, rootfs, security, spawn};
+use vessel_runtime::{process, security, spawn};
 
 use crate::store::ContainerStore;
 
@@ -44,6 +48,10 @@ pub struct RunOptions {
     pub no_init: bool,
     pub remove_on_exit: bool,
     pub command: Vec<String>,
+    pub env: Vec<String>,
+    pub working_dir: Option<String>,
+    pub user: Option<String>,
+    pub entrypoint: Option<String>,
     pub limits: CgroupLimits,
     pub security: ContainerSecurity,
 }
@@ -74,21 +82,92 @@ impl Engine {
         if let Some(hostname) = &options.hostname {
             validate_hostname(hostname)?;
         }
-        let rootfs = paths::resolve_rootfs(&options.image)?;
+
+        let image_store = ImageStore::open_default()?;
+        let stored_image = match image_store.resolve(&options.image) {
+            Ok(image) => Some(image),
+            Err(VesselError::ImageNotFound(_)) => None,
+            Err(error) => return Err(error),
+        };
 
         let id = id::full_id()?;
         let short = id[..12].to_string();
         let name = options.name.unwrap_or_else(|| short.clone());
         let hostname = options.hostname.unwrap_or(short);
-        let command = if options.command.is_empty() {
-            vec!["/bin/sh".to_string()]
-        } else {
-            options.command.clone()
-        };
+
+        let (rootfs, user_root, overlay, image_digest, image_config, command, env, cwd, user) =
+            if let Some(ref image) = stored_image {
+                let layer = image.layer_path()?;
+                if !layer.is_dir() {
+                    return Err(VesselError::ImagePullFailed(format!(
+                        "image {} has no unpacked layers; pull it again",
+                        image.reference
+                    )));
+                }
+                let merged = image_store.prepare_overlay(&id)?;
+                let overlay = OverlayMount {
+                    data_root: paths::data_root(),
+                    lowerdirs: vec![layer.clone()],
+                    upperdir: paths::overlay_upper(&id),
+                    workdir: paths::overlay_work(&id),
+                    merged: merged.clone(),
+                };
+                let command = effective_command(
+                    &image.config,
+                    &options.command,
+                    options.entrypoint.as_deref(),
+                );
+                let env = merged_env(&image.config, &options.env)?;
+                let cwd = options
+                    .working_dir
+                    .clone()
+                    .or_else(|| image.config.working_dir.clone())
+                    .unwrap_or_else(|| "/".to_string());
+                let user = options.user.clone().or_else(|| image.config.user.clone());
+                (
+                    merged,
+                    layer,
+                    Some(overlay),
+                    Some(image.manifest_digest.clone()),
+                    image.config.clone(),
+                    command,
+                    env,
+                    cwd,
+                    user,
+                )
+            } else {
+                let rootfs = paths::resolve_rootfs(&options.image)?;
+                let image_config = ImageConfig::default();
+                let command = effective_command(
+                    &image_config,
+                    &options.command,
+                    options.entrypoint.as_deref(),
+                );
+                let env = merged_env(&image_config, &options.env)?;
+                let cwd = options
+                    .working_dir
+                    .clone()
+                    .unwrap_or_else(|| "/".to_string());
+                (
+                    rootfs.clone(),
+                    rootfs,
+                    None,
+                    None,
+                    image_config,
+                    command,
+                    env,
+                    cwd,
+                    options.user.clone(),
+                )
+            };
+
+        let user = user
+            .filter(|value| !value.is_empty())
+            .map(|value| resolve_user(&value, &user_root, &image_config))
+            .transpose()?;
+        let cwd = PathBuf::from(cwd);
 
         let (security, compiled_seccomp) = resolve_security(options.security.clone())?;
-
-        rootfs::prepare(&rootfs)?;
 
         let config = ContainerConfig {
             id: id.clone(),
@@ -96,6 +175,12 @@ impl Engine {
             image: options.image.clone(),
             rootfs: rootfs.clone(),
             command: command.clone(),
+            image_digest,
+            env: env.clone(),
+            working_dir: Some(cwd.display().to_string()),
+            user: user
+                .as_ref()
+                .map(|user| format!("{}:{}", user.uid, user.gid)),
             hostname: hostname.clone(),
             no_init: options.no_init,
             remove_on_exit: options.remove_on_exit,
@@ -103,7 +188,10 @@ impl Engine {
             limits: options.limits.clone(),
             security: security.clone(),
         };
-        self.store.create(&config, &ContainerState::created())?;
+        if let Err(error) = self.store.create(&config, &ContainerState::created()) {
+            let _ = fs::remove_dir_all(paths::overlay_dir(&id));
+            return Err(error);
+        }
 
         let cgroup = match Cgroup::create(&id, &options.limits) {
             Ok(cgroup) => cgroup,
@@ -150,14 +238,15 @@ impl Engine {
             hostname,
             set_hostname: true,
             command,
-            env: Vec::new(),
+            env,
             default_env: true,
-            cwd: PathBuf::from("/"),
-            user: None,
+            cwd,
+            user,
             no_init: options.no_init,
             cgroup_path: Some(cgroup.path().to_path_buf()),
             namespace_flags,
             rootfs_propagation: None,
+            overlay,
             mounts: MountPlan::Vessel,
             masked_paths,
             readonly_paths,
@@ -427,6 +516,81 @@ fn wait_until_gone(pid: i32, recorded_start_time: Option<u64>) -> Result<(), Ves
     )))
 }
 
+/// Resolves a user string (uid, uid:gid, username, or user:group) to a UserSpec.
+fn resolve_user(
+    user: &str,
+    rootfs: &Path,
+    image_config: &ImageConfig,
+) -> Result<vessel_runtime::spec::UserSpec, VesselError> {
+    // If the image config has a user, use it as a fallback for username lookups
+    let image_user = image_config.user.as_deref().unwrap_or("0");
+
+    // Try to parse as uid:gid or uid
+    if let Some((uid_str, gid_str)) = user.split_once(':') {
+        let uid = uid_str.parse::<u32>().map_err(|_| {
+            VesselError::InvalidArgument(format!("invalid uid in user spec: {user}"))
+        })?;
+        let gid = gid_str.parse::<u32>().map_err(|_| {
+            VesselError::InvalidArgument(format!("invalid gid in user spec: {user}"))
+        })?;
+        return Ok(vessel_runtime::spec::UserSpec {
+            uid,
+            gid,
+            additional_gids: Vec::new(),
+        });
+    }
+
+    // Try to parse as just uid
+    if let Ok(uid) = user.parse::<u32>() {
+        return Ok(vessel_runtime::spec::UserSpec {
+            uid,
+            gid: 0,
+            additional_gids: Vec::new(),
+        });
+    }
+
+    // Try to look up username in /etc/passwd inside the rootfs
+    let passwd_path = rootfs.join("etc/passwd");
+    if passwd_path.is_file() {
+        let contents = fs::read_to_string(&passwd_path).map_err(|e| {
+            VesselError::Filesystem(format!("cannot read {}: {e}", passwd_path.display()))
+        })?;
+        for line in contents.lines() {
+            let parts: Vec<&str> = line.split(':').collect();
+            if parts.len() >= 3 && parts[0] == user {
+                let uid = parts[2].parse::<u32>().map_err(|_| {
+                    VesselError::InvalidArgument(format!(
+                        "invalid uid in /etc/passwd for user {user}"
+                    ))
+                })?;
+                let gid = parts[3].parse::<u32>().map_err(|_| {
+                    VesselError::InvalidArgument(format!(
+                        "invalid gid in /etc/passwd for user {user}"
+                    ))
+                })?;
+                return Ok(vessel_runtime::spec::UserSpec {
+                    uid,
+                    gid,
+                    additional_gids: Vec::new(),
+                });
+            }
+        }
+    }
+
+    // Fallback to image config user
+    if let Ok(uid) = image_user.parse::<u32>() {
+        return Ok(vessel_runtime::spec::UserSpec {
+            uid,
+            gid: 0,
+            additional_gids: Vec::new(),
+        });
+    }
+
+    Err(VesselError::InvalidArgument(format!(
+        "user {user} not found in container"
+    )))
+}
+
 /// Convenience used by the CLI: build limits and execute.
 pub fn run(options: RunOptions) -> Result<i32, VesselError> {
     Engine::open_default().run(options)
@@ -465,6 +629,10 @@ mod tests {
             image: "alpine".into(),
             rootfs: PathBuf::from("/tmp/rootfs"),
             command: vec!["true".into()],
+            image_digest: None,
+            env: Vec::new(),
+            working_dir: None,
+            user: None,
             hostname: id[..12].into(),
             no_init: false,
             remove_on_exit: false,
