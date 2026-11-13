@@ -1,22 +1,33 @@
-//! Container lifecycle above the runtime: create, run, list, inspect, remove,
-//! and startup reconciliation.
+//! Container lifecycle above the runtime: create, start, wait, list, inspect,
+//! remove and restart.
 //!
-//! There is no daemon yet (phase 5). The foreground CLI owns the child and is
-//! therefore also the supervisor; if it dies, PID 1 is killed through the
-//! parent-death signal and a later command reconciles the stale record.
+//! The engine is split into three phases so both the foreground CLI and the
+//! per-container shim can drive it:
+//!
+//! - [`Engine::prepare`] resolves the image, records the container and creates
+//!   its cgroup and container spec.
+//! - [`Engine::start`] forks the runtime and records `running`.
+//! - [`Running::wait`] (or [`Running::try_wait`] from the shim loop) records the
+//!   final state and cleans up the cgroup.
+//!
+//! Foreground `vessel run` calls all three in a row. The shim owns the
+//! `Running` value across its supervision loop, which is what lets containers
+//! survive a daemon restart (phase 5).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nix::sys::signal::{kill, Signal};
 use nix::unistd::Pid;
+use serde::{Deserialize, Serialize};
 
 use vessel_core::caps;
 use vessel_core::config::{
-    CgroupLimits, Container, ContainerConfig, ContainerSecurity, ContainerState, ContainerStatus,
-    SeccompPolicy,
+    BindMount, CgroupLimits, Container, ContainerConfig, ContainerSecurity, ContainerState,
+    ContainerStatus, NetworkMode, PortMapping, RestartPolicy, SeccompPolicy,
 };
 use vessel_core::error::VesselError;
 use vessel_core::name::{validate_container_name, validate_hostname};
@@ -27,12 +38,15 @@ use vessel_image::pull::{effective_command, merged_env};
 use vessel_image::store::ImageConfig;
 use vessel_image::ImageStore;
 use vessel_runtime::cgroup::{self, Cgroup};
+use vessel_runtime::mounts::parse_mount;
+use vessel_runtime::network::{self, Allocation, BridgeNetwork};
+use vessel_runtime::portproxy::Proxy;
 use vessel_runtime::seccomp::{self, CompiledSeccomp};
 use vessel_runtime::spec::{
-    CapabilitySpec, ContainerSpec, MountPlan, OverlayMount, DEFAULT_LANDLOCK_WRITABLE,
+    CapabilitySpec, ContainerSpec, MountPlan, OverlayMount, UserSpec, DEFAULT_LANDLOCK_WRITABLE,
     DEFAULT_MASKED_PATHS, DEFAULT_READONLY_PATHS, VESSEL_NAMESPACE_FLAGS,
 };
-use vessel_runtime::{process, security, spawn};
+use vessel_runtime::{process, security, spawn, ChildHandle, Exit};
 
 use crate::store::ContainerStore;
 
@@ -40,268 +54,137 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_POLL: Duration = Duration::from_millis(20);
 const CREATED_GRACE_SECONDS: u64 = 60;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunOptions {
     pub image: String,
+    #[serde(default)]
     pub name: Option<String>,
+    #[serde(default)]
     pub hostname: Option<String>,
+    #[serde(default)]
     pub no_init: bool,
+    #[serde(default)]
     pub remove_on_exit: bool,
+    #[serde(default)]
     pub command: Vec<String>,
+    #[serde(default)]
     pub env: Vec<String>,
+    #[serde(default)]
     pub working_dir: Option<String>,
+    #[serde(default)]
     pub user: Option<String>,
+    #[serde(default)]
     pub entrypoint: Option<String>,
+    #[serde(default)]
     pub limits: CgroupLimits,
+    #[serde(default)]
     pub security: ContainerSecurity,
+    #[serde(default)]
+    pub restart: RestartPolicy,
+    /// Allocate a PTY for the container console (enables `vessel attach`).
+    #[serde(default)]
+    pub tty: bool,
+    #[serde(default)]
+    pub network: NetworkMode,
+    /// User-defined network name. `None` means the default bridge.
+    #[serde(default)]
+    pub network_name: Option<String>,
+    #[serde(default)]
+    pub mounts: Vec<BindMount>,
+    /// Ports published to the host.
+    #[serde(default)]
+    pub ports: Vec<PortMapping>,
+    /// Metadata attached to the container and filterable by the API.
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    /// The container must outlive the process that created it (daemon mode).
+    /// Suppresses the parent-death signal so a shim crash does not kill it.
+    #[serde(default)]
+    pub detach: bool,
 }
 
 pub struct Engine {
     store: ContainerStore,
 }
 
-impl Engine {
-    pub fn new(store: ContainerStore) -> Self {
-        Engine { store }
+/// A fully prepared container: its record exists, the overlay is ready and a
+/// cgroup has been created. Nothing is running yet, so the caller can still
+/// redirect stdio before [`Engine::start`].
+pub struct Prepared {
+    pub config: ContainerConfig,
+    spec: ContainerSpec,
+    cgroup: Cgroup,
+}
+
+/// A running (or already exited) container owned by this process.
+pub struct Running {
+    id: String,
+    config: ContainerConfig,
+    init_pid: Option<i32>,
+    store: ContainerStore,
+    handle: ChildHandle,
+    cgroup: Cgroup,
+    state: ContainerState,
+    network: Option<Allocation>,
+    proxies: Vec<Proxy>,
+    finished: bool,
+}
+
+impl Running {
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
-    pub fn open_default() -> Self {
-        Engine::new(ContainerStore::open_default())
+    pub fn config(&self) -> &ContainerConfig {
+        &self.config
     }
 
-    pub fn store(&self) -> &ContainerStore {
-        &self.store
+    pub fn state(&self) -> &ContainerState {
+        &self.state
     }
 
-    /// Creates, starts and waits for one container, returning its exit code.
-    pub fn run(&self, options: RunOptions) -> Result<i32, VesselError> {
-        name::validate_image_name(&options.image)?;
-        if let Some(name) = &options.name {
-            validate_container_name(name)?;
+    pub fn pid(&self) -> i32 {
+        self.state.pid.unwrap_or(-1)
+    }
+
+    /// Host PID of the container's PID 1, used to join its namespaces for
+    /// `exec` and `attach`.
+    pub fn init_pid(&self) -> Option<i32> {
+        self.init_pid
+    }
+
+    /// Non-blocking check used by the shim's supervision loop.
+    pub fn try_wait(&mut self) -> Result<Option<i32>, VesselError> {
+        if self.finished {
+            return Ok(None);
         }
-        if let Some(hostname) = &options.hostname {
-            validate_hostname(hostname)?;
+        match self.handle.try_wait()? {
+            None => Ok(None),
+            Some(exit) => self.finish(Ok(exit)).map(Some),
         }
+    }
 
-        let image_store = ImageStore::open_default()?;
-        let stored_image = match image_store.resolve(&options.image) {
-            Ok(image) => Some(image),
-            Err(VesselError::ImageNotFound(_)) => None,
-            Err(error) => return Err(error),
-        };
-
-        let id = id::full_id()?;
-        let short = id[..12].to_string();
-        let name = options.name.unwrap_or_else(|| short.clone());
-        let hostname = options.hostname.unwrap_or(short);
-
-        let (rootfs, user_root, overlay, image_digest, image_config, command, env, cwd, user) =
-            if let Some(ref image) = stored_image {
-                let layer = image.layer_path()?;
-                if !layer.is_dir() {
-                    return Err(VesselError::ImagePullFailed(format!(
-                        "image {} has no unpacked layers; pull it again",
-                        image.reference
-                    )));
-                }
-                let merged = image_store.prepare_overlay(&id)?;
-                let overlay = OverlayMount {
-                    data_root: paths::data_root(),
-                    lowerdirs: vec![layer.clone()],
-                    upperdir: paths::overlay_upper(&id),
-                    workdir: paths::overlay_work(&id),
-                    merged: merged.clone(),
-                };
-                let command = effective_command(
-                    &image.config,
-                    &options.command,
-                    options.entrypoint.as_deref(),
-                );
-                let env = merged_env(&image.config, &options.env)?;
-                let cwd = options
-                    .working_dir
-                    .clone()
-                    .or_else(|| image.config.working_dir.clone())
-                    .unwrap_or_else(|| "/".to_string());
-                let user = options.user.clone().or_else(|| image.config.user.clone());
-                (
-                    merged,
-                    layer,
-                    Some(overlay),
-                    Some(image.manifest_digest.clone()),
-                    image.config.clone(),
-                    command,
-                    env,
-                    cwd,
-                    user,
-                )
-            } else {
-                let rootfs = paths::resolve_rootfs(&options.image)?;
-                let image_config = ImageConfig::default();
-                let command = effective_command(
-                    &image_config,
-                    &options.command,
-                    options.entrypoint.as_deref(),
-                );
-                let env = merged_env(&image_config, &options.env)?;
-                let cwd = options
-                    .working_dir
-                    .clone()
-                    .unwrap_or_else(|| "/".to_string());
-                (
-                    rootfs.clone(),
-                    rootfs,
-                    None,
-                    None,
-                    image_config,
-                    command,
-                    env,
-                    cwd,
-                    options.user.clone(),
-                )
-            };
-
-        let user = user
-            .filter(|value| !value.is_empty())
-            .map(|value| resolve_user(&value, &user_root, &image_config))
-            .transpose()?;
-        let cwd = PathBuf::from(cwd);
-
-        let (security, compiled_seccomp) = resolve_security(options.security.clone())?;
-
-        let config = ContainerConfig {
-            id: id.clone(),
-            name,
-            image: options.image.clone(),
-            rootfs: rootfs.clone(),
-            command: command.clone(),
-            image_digest,
-            env: env.clone(),
-            working_dir: Some(cwd.display().to_string()),
-            user: user
-                .as_ref()
-                .map(|user| format!("{}:{}", user.uid, user.gid)),
-            hostname: hostname.clone(),
-            no_init: options.no_init,
-            remove_on_exit: options.remove_on_exit,
-            created_at: now_unix(),
-            limits: options.limits.clone(),
-            security: security.clone(),
-        };
-        if let Err(error) = self.store.create(&config, &ContainerState::created()) {
-            let _ = fs::remove_dir_all(paths::overlay_dir(&id));
-            return Err(error);
+    /// Blocks until the container exits and records the final state.
+    pub fn wait(mut self) -> Result<i32, VesselError> {
+        let result = self.handle.wait_blocking();
+        match result {
+            Ok(exit) => self.finish(Ok(exit)),
+            Err(error) => self.finish(Err(error)),
         }
+    }
 
-        let cgroup = match Cgroup::create(&id, &options.limits) {
-            Ok(cgroup) => cgroup,
-            Err(error) => {
-                self.finish_failed(&config, &error);
-                return Err(error);
-            }
-        };
-
-        let mask = caps::mask_from_names(&security.capabilities)?;
-        let capabilities = CapabilitySpec {
-            bounding: mask,
-            effective: mask,
-            permitted: mask,
-            inheritable: 0,
-            ambient: 0,
-        };
-        // Masked and read-only paths are part of Docker's default isolation.
-        // --privileged keeps the old, fully open behaviour for this phase; the
-        // policy layer in phase 9 refuses it instead.
-        let (masked_paths, readonly_paths) = if security.privileged {
-            (Vec::new(), Vec::new())
-        } else {
-            (
-                DEFAULT_MASKED_PATHS.iter().map(PathBuf::from).collect(),
-                DEFAULT_READONLY_PATHS.iter().map(PathBuf::from).collect(),
-            )
-        };
-        let landlock_writable = if security.landlock {
-            DEFAULT_LANDLOCK_WRITABLE
-                .iter()
-                .map(PathBuf::from)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let mut namespace_flags = VESSEL_NAMESPACE_FLAGS;
-        if security.time_namespace {
-            namespace_flags |= libc::CLONE_NEWTIME;
+    fn finish(&mut self, result: Result<Exit, VesselError>) -> Result<i32, VesselError> {
+        if self.finished {
+            return Err(VesselError::Internal(
+                "container was already finalized".into(),
+            ));
         }
-
-        let spec = ContainerSpec {
-            rootfs,
-            hostname,
-            set_hostname: true,
-            command,
-            env,
-            default_env: true,
-            cwd,
-            user,
-            no_init: options.no_init,
-            cgroup_path: Some(cgroup.path().to_path_buf()),
-            namespace_flags,
-            rootfs_propagation: None,
-            overlay,
-            mounts: MountPlan::Vessel,
-            masked_paths,
-            readonly_paths,
-            devices: Vec::new(),
-            capabilities,
-            no_new_privs: security.no_new_privs,
-            seccomp: compiled_seccomp,
-            read_only_rootfs: security.read_only_rootfs,
-            landlock_writable,
-            rlimits: Vec::new(),
-            oom_score_adj: None,
-            sysctls: Vec::new(),
-            pause_fifo: None,
-            create_gate: None,
-            detach: false,
-            create_container_hooks: Vec::new(),
-            create_container_hook_state: None,
-            start_hooks: Vec::new(),
-            start_hook_state: None,
-        };
-        let handle = match spawn(&spec) {
-            Ok(handle) => handle,
-            Err(error) => {
-                let _ = cgroup.remove();
-                self.finish_failed(&config, &error);
-                return Err(error);
-            }
-        };
-
-        let Some(start_time) = handle.start_time() else {
-            let _ = kill(Pid::from_raw(handle.pid()), Signal::SIGKILL);
-            let _ = handle.wait();
-            let _ = cgroup.remove();
-            let error =
-                VesselError::RuntimeSetup("cannot read the container process start time".into());
-            self.finish_failed(&config, &error);
-            return Err(error);
-        };
-        let running = ContainerState::running(handle.pid(), Some(start_time), now_unix());
-        if let Err(error) = self.store.update_state(&id, &running) {
-            // Never leave an unrecorded container behind.
-            let _ = kill(Pid::from_raw(handle.pid()), Signal::SIGKILL);
-            let _ = handle.wait();
-            let _ = cgroup.remove();
-            return Err(VesselError::Filesystem(format!(
-                "cannot record running state for {id}: {error}"
-            )));
-        }
-
-        let result = handle.wait();
-        let oom_killed = cgroup.oom_killed().unwrap_or_else(|error| {
-            tracing::warn!(id, %error, "cannot read cgroup OOM events");
+        self.finished = true;
+        let oom_killed = self.cgroup.oom_killed().unwrap_or_else(|error| {
+            tracing::warn!(id = %self.id, %error, "cannot read cgroup OOM events");
             false
         });
-        let mut final_state = running;
+        let mut final_state = self.state.clone();
         final_state.finished_at = Some(now_unix());
         final_state.oom_killed = oom_killed;
 
@@ -331,23 +214,463 @@ impl Engine {
                 final_state.exit_code = Some(error.exit_code());
                 final_state.reason = Some("runtime_error".into());
                 final_state.reason_detail = Some(error.to_string());
+                final_state.error_code = Some(error.code().to_string());
                 Err(error)
             }
         };
 
-        if let Err(error) = self.store.update_state(&id, &final_state) {
-            tracing::warn!(id, %error, "cannot record final container state");
+        if let Err(error) = self.store.update_state(&self.id, &final_state) {
+            tracing::warn!(id = %self.id, %error, "cannot record final container state");
         }
-        if let Err(error) = cgroup.remove() {
-            tracing::warn!(id, %error, "cannot remove container cgroup");
+        if let Err(error) = self.cgroup.remove() {
+            tracing::warn!(id = %self.id, %error, "cannot remove container cgroup");
         }
-        if config.remove_on_exit {
-            if let Err(error) = self.store.remove(&id) {
-                tracing::warn!(id, %error, "cannot remove --rm container");
+        for proxy in &mut self.proxies {
+            proxy.stop();
+        }
+        self.proxies.clear();
+        if self.network.is_some() {
+            if let Err(error) = network::detach(&self.id, self.config.network_name.as_deref()) {
+                tracing::warn!(id = %self.id, %error, "cannot release container network");
+            }
+            self.network = None;
+        }
+        if self.config.remove_on_exit {
+            if let Err(error) = self.store.remove(&self.id) {
+                tracing::warn!(id = %self.id, %error, "cannot remove --rm container");
+            }
+        }
+        self.state = final_state;
+        exit_result
+    }
+}
+
+impl Engine {
+    pub fn new(store: ContainerStore) -> Self {
+        Engine { store }
+    }
+
+    pub fn open_default() -> Self {
+        Engine::new(ContainerStore::open_default())
+    }
+
+    pub fn store(&self) -> &ContainerStore {
+        &self.store
+    }
+
+    /// Creates, starts and waits for one container, returning its exit code.
+    pub fn run(&self, options: RunOptions) -> Result<i32, VesselError> {
+        let prepared = self.prepare(options)?;
+        self.start(prepared)?.wait()
+    }
+
+    pub fn prepare(&self, options: RunOptions) -> Result<Prepared, VesselError> {
+        let id = id::full_id()?;
+        self.prepare_with_id(id, options)
+    }
+
+    /// Prepares a container with a caller-chosen ID. The daemon generates the
+    /// ID before starting the shim so both sides can find the same socket and
+    /// record paths.
+    pub fn prepare_with_id(
+        &self,
+        id: String,
+        options: RunOptions,
+    ) -> Result<Prepared, VesselError> {
+        if !vessel_core::id::is_full_id(&id) {
+            return Err(VesselError::InvalidArgument(format!(
+                "invalid container id {id:?}"
+            )));
+        }
+        name::validate_image_name(&options.image)?;
+        if let Some(name) = &options.name {
+            validate_container_name(name)?;
+        }
+        if let Some(hostname) = &options.hostname {
+            validate_hostname(hostname)?;
+        }
+
+        // The image store may be unreadable for an unprivileged caller that is
+        // only probing a missing image. In that case the legacy rootfs lookup
+        // below still produces the stable E_IMAGE_NOT_FOUND error instead of a
+        // permission-denied filesystem error.
+        let image_store = ImageStore::open_default();
+        let stored_image = match image_store.as_ref() {
+            Ok(store) => match store.resolve(&options.image) {
+                Ok(image) => Some(image),
+                Err(VesselError::ImageNotFound(_)) => None,
+                Err(error) => return Err(error),
+            },
+            Err(error) => {
+                tracing::debug!(%error, "image store is not available; trying legacy rootfs");
+                None
+            }
+        };
+
+        let short = id[..12].to_string();
+        let name = options.name.clone().unwrap_or_else(|| short.clone());
+        let hostname = options.hostname.clone().unwrap_or(short);
+
+        let (rootfs, user_root, overlay_lowerdir, image_digest, command, env, cwd, user) =
+            if let Some(ref image) = stored_image {
+                let layer = image.layer_path()?;
+                if !layer.is_dir() {
+                    return Err(VesselError::ImagePullFailed(format!(
+                        "image {} has no unpacked layers; pull it again",
+                        image.reference
+                    )));
+                }
+                let merged = paths::overlay_merged(&id);
+                let command = effective_command(
+                    &image.config,
+                    &options.command,
+                    options.entrypoint.as_deref(),
+                );
+                let env = merged_env(&image.config, &options.env)?;
+                let cwd = options
+                    .working_dir
+                    .clone()
+                    .or_else(|| image.config.working_dir.clone())
+                    .unwrap_or_else(|| "/".to_string());
+                let user = options.user.clone().or_else(|| image.config.user.clone());
+                (
+                    merged,
+                    layer.clone(),
+                    Some(layer),
+                    Some(image.manifest_digest.clone()),
+                    command,
+                    env,
+                    cwd,
+                    user,
+                )
+            } else {
+                let rootfs = paths::resolve_rootfs(&options.image)?;
+                let image_config = ImageConfig::default();
+                let command = effective_command(
+                    &image_config,
+                    &options.command,
+                    options.entrypoint.as_deref(),
+                );
+                let env = merged_env(&image_config, &options.env)?;
+                let cwd = options
+                    .working_dir
+                    .clone()
+                    .unwrap_or_else(|| "/".to_string());
+                (
+                    rootfs.clone(),
+                    rootfs,
+                    None,
+                    None,
+                    command,
+                    env,
+                    cwd,
+                    options.user.clone(),
+                )
+            };
+
+        let user = user
+            .filter(|value| !value.is_empty())
+            .map(|value| resolve_user(&value, &user_root))
+            .transpose()?;
+        let cwd = PathBuf::from(cwd);
+
+        for key in options.labels.keys() {
+            vessel_core::labels::validate_key(key)?;
+        }
+        validate_ports(&options.ports)?;
+        let config = ContainerConfig {
+            id: id.clone(),
+            name,
+            image: options.image.clone(),
+            rootfs: rootfs.clone(),
+            command,
+            image_digest,
+            env,
+            working_dir: Some(cwd.display().to_string()),
+            user: user
+                .as_ref()
+                .map(|user| format!("{}:{}", user.uid, user.gid)),
+            hostname,
+            no_init: options.no_init,
+            remove_on_exit: options.remove_on_exit,
+            created_at: now_unix(),
+            limits: options.limits.clone(),
+            security: options.security.clone(),
+            restart: options.restart.clone(),
+            tty: options.tty,
+            network: options.network,
+            network_name: options.network_name.clone(),
+            mounts: options.mounts.clone(),
+            ports: options.ports.clone(),
+            labels: options.labels.clone(),
+            overlay_lowerdir,
+        };
+
+        if let Err(error) = self.store.create(&config, &ContainerState::created()) {
+            let _ = fs::remove_dir_all(paths::overlay_dir(&id));
+            return Err(error);
+        }
+        if config.overlay_lowerdir.is_some() {
+            let Ok(image_store) = &image_store else {
+                let error = VesselError::Internal(
+                    "overlay image selected without an accessible image store".into(),
+                );
+                self.finish_failed(&config, &error);
+                return Err(error);
+            };
+            if let Err(error) = image_store.prepare_overlay(&id) {
+                self.finish_failed(&config, &error);
+                return Err(error);
             }
         }
 
-        exit_result
+        let cgroup = match Cgroup::create(&id, &config.limits) {
+            Ok(cgroup) => cgroup,
+            Err(error) => {
+                self.finish_failed(&config, &error);
+                return Err(error);
+            }
+        };
+
+        let hosts_file = if config.network == NetworkMode::Bridge {
+            match network::prepare_hosts(config.network_name.as_deref()) {
+                Ok(hosts) => hosts,
+                Err(error) => {
+                    self.finish_failed(&config, &error);
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+
+        let spec = match build_spec(
+            &config,
+            Some(cgroup.path()),
+            options.detach,
+            hosts_file.as_deref(),
+        ) {
+            Ok(spec) => spec,
+            Err(error) => {
+                self.finish_failed(&config, &error);
+                return Err(error);
+            }
+        };
+
+        Ok(Prepared {
+            config,
+            spec,
+            cgroup,
+        })
+    }
+
+    /// Prepares a restart of an existing container in place, reusing its
+    /// configuration and writable overlay. The caller may redirect stdio again
+    /// before [`Engine::start`].
+    pub fn prepare_restart(&self, selector: &str) -> Result<Prepared, VesselError> {
+        let container = self.store.find(selector)?;
+        if !matches!(
+            container.state.status,
+            ContainerStatus::Exited | ContainerStatus::Dead
+        ) {
+            return Err(VesselError::InvalidArgument(format!(
+                "container {} is not stopped (status: {})",
+                container.name, container.state.status
+            )));
+        }
+        let cgroup = Cgroup::create(&container.id, &container.config.limits)?;
+        let hosts_file = if container.config.network == NetworkMode::Bridge {
+            network::prepare_hosts(container.config.network_name.as_deref())?
+        } else {
+            None
+        };
+        let spec = match build_spec(
+            &container.config,
+            Some(cgroup.path()),
+            true,
+            hosts_file.as_deref(),
+        ) {
+            Ok(spec) => spec,
+            Err(error) => {
+                let _ = cgroup.remove();
+                return Err(error);
+            }
+        };
+        Ok(Prepared {
+            config: container.config,
+            spec,
+            cgroup,
+        })
+    }
+
+    /// Forks the prepared container and records `running`.
+    pub fn start(&self, prepared: Prepared) -> Result<Running, VesselError> {
+        let Prepared {
+            config,
+            spec,
+            cgroup,
+        } = prepared;
+        let mut handle = match spawn(&spec) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let _ = cgroup.remove();
+                self.finish_failed(&config, &error);
+                return Err(error);
+            }
+        };
+
+        let Some(start_time) = handle.start_time() else {
+            let _ = kill(Pid::from_raw(handle.pid()), Signal::SIGKILL);
+            let _ = handle.wait();
+            let _ = cgroup.remove();
+            let error =
+                VesselError::RuntimeSetup("cannot read the container process start time".into());
+            self.finish_failed(&config, &error);
+            return Err(error);
+        };
+
+        let restart_count = self
+            .store
+            .find(&config.id)
+            .map(|container| container.state.restart_count)
+            .unwrap_or(0);
+
+        // When the engine owns networking, the setup child pauses after
+        // creating the network namespace. Attach the veth before letting it
+        // continue, so the payload cannot run before the interface is up.
+        let network = if spec.netns_gate {
+            if let Err(error) = handle.wait_netns() {
+                let _ = kill(Pid::from_raw(handle.pid()), Signal::SIGKILL);
+                let _ = handle.wait();
+                let _ = cgroup.remove();
+                self.finish_failed(&config, &error);
+                return Err(error);
+            }
+            let netns_pid = handle.pid();
+            match self.attach_network(&config, netns_pid) {
+                Ok(network) => {
+                    if let Err(error) = handle.allow_network() {
+                        let _ = kill(Pid::from_raw(netns_pid), Signal::SIGKILL);
+                        let _ = handle.wait();
+                        let _ = cgroup.remove();
+                        let _ = network::detach(&config.id, config.network_name.as_deref());
+                        self.finish_failed(&config, &error);
+                        return Err(error);
+                    }
+                    network
+                }
+                Err(error) => {
+                    let _ = kill(Pid::from_raw(netns_pid), Signal::SIGKILL);
+                    let _ = handle.wait();
+                    let _ = cgroup.remove();
+                    self.finish_failed(&config, &error);
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+
+        // Wait for PID 1 to finish mounts, path restrictions and the root
+        // switch before reporting the container as running. `exec` and bind
+        // mounts otherwise race the setup child and see an incomplete rootfs.
+        let init_pid = match handle.wait_pid() {
+            Ok(pid) => {
+                if let Err(error) = handle.wait_payload_ready() {
+                    let _ = cgroup.remove();
+                    if network.is_some() {
+                        let _ = network::detach(&config.id, config.network_name.as_deref());
+                    }
+                    self.finish_failed(&config, &error);
+                    return Err(error);
+                }
+                pid
+            }
+            Err(error) => {
+                let _ = cgroup.remove();
+                if network.is_some() {
+                    let _ = network::detach(&config.id, config.network_name.as_deref());
+                }
+                self.finish_failed(&config, &error);
+                return Err(error);
+            }
+        };
+
+        let proxies = match start_proxies(&config, network.as_ref()) {
+            Ok(proxies) => proxies,
+            Err(error) => {
+                let _ = kill(Pid::from_raw(init_pid), Signal::SIGKILL);
+                let _ = handle.wait();
+                let _ = cgroup.remove();
+                if network.is_some() {
+                    let _ = network::detach(&config.id, config.network_name.as_deref());
+                }
+                self.finish_failed(&config, &error);
+                return Err(error);
+            }
+        };
+
+        // Record PID 1, not the setup child. Signals must reach the process the
+        // container actually runs, and reconciliation must track its lifetime.
+        let payload_start_time = process::start_time(init_pid).or(Some(start_time));
+        let mut running = ContainerState::running(init_pid, payload_start_time, now_unix());
+        running.restart_count = restart_count;
+        if let Err(error) = self.store.update_state(&config.id, &running) {
+            // Never leave an unrecorded container behind.
+            let _ = kill(Pid::from_raw(init_pid), Signal::SIGKILL);
+            let _ = handle.wait();
+            let _ = cgroup.remove();
+            if let Some(allocation) = &network {
+                let _ = network::detach(&config.id, config.network_name.as_deref());
+                let _ = allocation;
+            }
+            return Err(VesselError::Filesystem(format!(
+                "cannot record running state for {}: {error}",
+                config.id
+            )));
+        }
+
+        Ok(Running {
+            id: config.id.clone(),
+            config,
+            init_pid: Some(init_pid),
+            store: self.store.clone(),
+            handle,
+            cgroup,
+            state: running,
+            network,
+            proxies,
+            finished: false,
+        })
+    }
+
+    fn attach_network(
+        &self,
+        config: &ContainerConfig,
+        init_pid: i32,
+    ) -> Result<Option<Allocation>, VesselError> {
+        if config.network != NetworkMode::Bridge {
+            return Ok(None);
+        }
+        let mut bridge = BridgeNetwork::open_named(config.network_name.as_deref())?;
+        let allocation = bridge.attach(
+            &config.id,
+            init_pid,
+            &config.hostname,
+            Some(&config.name),
+            &config.ports,
+        )?;
+        if let Err(error) = network::refresh_hosts(config.network_name.as_deref()) {
+            tracing::warn!(id = %config.id, %error, "cannot refresh container hosts file");
+        }
+        Ok(Some(allocation))
+    }
+
+    /// Restarts a stopped container in place. The shim uses the prepare/start
+    /// pair so it can redirect logs; this convenience is used by the API.
+    pub fn restart(&self, selector: &str) -> Result<Running, VesselError> {
+        let prepared = self.prepare_restart(selector)?;
+        self.start(prepared)
     }
 
     /// Lists containers, reconciling stale `running` records first. Without
@@ -362,14 +685,54 @@ impl Engine {
     }
 
     pub fn inspect(&self, selector: &str) -> Result<Container, VesselError> {
-        self.reconcile()?;
+        // Deliberately no reconciliation here: the shim owns the authoritative
+        // exit transition, and a per-call reconcile races it (PID 1 can be
+        // gone for a few milliseconds before the shim records the exit).
         self.store.find(selector)
+    }
+
+    /// Sends a signal to a running container after checking PID identity.
+    pub fn signal(&self, selector: &str, signal: Signal) -> Result<(), VesselError> {
+        let container = self.store.find(selector)?;
+        if container.state.status != ContainerStatus::Running {
+            return Err(VesselError::ContainerNotRunning(container.name));
+        }
+        let pid = container.state.pid.ok_or_else(|| {
+            VesselError::RuntimeSetup(format!(
+                "container {} is marked running without a pid",
+                container.name
+            ))
+        })?;
+        let start_time = container.state.pid_start_time.ok_or_else(|| {
+            VesselError::RuntimeSetup(format!(
+                "container {} has no recorded process start time; refusing to signal by pid",
+                container.name
+            ))
+        })?;
+        if !process::is_same_process(pid, Some(start_time)) {
+            return Err(VesselError::ContainerNotRunning(format!(
+                "{} (process {pid} is gone)",
+                container.name
+            )));
+        }
+        match kill(Pid::from_raw(pid), signal) {
+            Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+            Err(error) => Err(VesselError::RuntimeSetup(format!(
+                "cannot signal container {} (pid {pid}): {error}",
+                container.name
+            ))),
+        }
     }
 
     /// Removes a stopped container, or kills a running one when `force` is set.
     pub fn remove(&self, selector: &str, force: bool) -> Result<(), VesselError> {
-        self.reconcile()?;
         let container = self.store.find(selector)?;
+        if container.state.status == ContainerStatus::Running && force {
+            // Tell a supervising shim not to restart this container after the
+            // kill. The marker disappears with the container directory below.
+            let marker = paths::container_dir(&container.id).join(".removed");
+            let _ = fs::write(&marker, b"");
+        }
         if container.state.status == ContainerStatus::Running {
             if !force {
                 return Err(VesselError::InvalidArgument(format!(
@@ -407,11 +770,16 @@ impl Engine {
         if let Err(error) = cgroup::remove_by_id(&container.id) {
             tracing::warn!(id = %container.id, %error, "cannot remove container cgroup");
         }
+        if let Err(error) = network::detach(&container.id, container.config.network_name.as_deref())
+        {
+            tracing::warn!(id = %container.id, %error, "cannot release container network");
+        }
+        let _ = fs::remove_dir_all(paths::container_runtime_dir(&container.id));
         self.store.remove(&container.id)
     }
 
     /// Marks containers whose process disappeared as dead and cleans up their
-    /// cgroups. This is the phase 2 substitute for daemon startup recovery.
+    /// cgroups. This is the daemon's startup reconciliation.
     pub fn reconcile(&self) -> Result<(), VesselError> {
         for mut container in self.store.list()? {
             let lost = match container.state.status {
@@ -444,8 +812,34 @@ impl Engine {
             if let Err(error) = cgroup::remove_by_id(&container.id) {
                 tracing::warn!(id = %container.id, %error, "cannot clean up stale cgroup");
             }
+            if let Err(error) =
+                network::detach(&container.id, container.config.network_name.as_deref())
+            {
+                tracing::warn!(id = %container.id, %error, "cannot clean up stale network");
+            }
         }
         Ok(())
+    }
+
+    /// Drops network allocations that no running container owns. Runs at daemon
+    /// startup, after container reconciliation, to clean up veths and state left
+    /// behind by a crash or a `--rm` container.
+    pub fn reconcile_networks(&self) -> Result<(), VesselError> {
+        let live: BTreeSet<String> = self
+            .store
+            .list()?
+            .into_iter()
+            .filter(|container| container.state.status == ContainerStatus::Running)
+            .filter(|container| {
+                container
+                    .state
+                    .pid
+                    .map(|pid| process::is_same_process(pid, container.state.pid_start_time))
+                    .unwrap_or(false)
+            })
+            .map(|container| container.id)
+            .collect();
+        network::reconcile(&live)
     }
 
     fn finish_failed(&self, config: &ContainerConfig, error: &VesselError) {
@@ -455,6 +849,7 @@ impl Engine {
             reason: Some("runtime_error".into()),
             reason_detail: Some(error.to_string()),
             finished_at: Some(now_unix()),
+            error_code: Some(error.code().to_string()),
             ..ContainerState::created()
         };
         if let Err(update) = self.store.update_state(&config.id, &state) {
@@ -471,16 +866,222 @@ impl Engine {
     }
 }
 
+/// Builds the runtime spec from a stored configuration. Shared by first start
+/// and in-place restart.
+fn build_spec(
+    config: &ContainerConfig,
+    cgroup_path: Option<&Path>,
+    detach: bool,
+    hosts_file: Option<&Path>,
+) -> Result<ContainerSpec, VesselError> {
+    let (security, compiled_seccomp) = resolve_security(config.security.clone())?;
+    let mask = caps::mask_from_names(&security.capabilities)?;
+    let capabilities = CapabilitySpec {
+        bounding: mask,
+        effective: mask,
+        permitted: mask,
+        inheritable: 0,
+        ambient: 0,
+    };
+    // Masked and read-only paths are part of Docker's default isolation.
+    // --privileged keeps the fully open behaviour for phase 3; phase 5's
+    // admission policy refuses it at the API boundary.
+    let (masked_paths, readonly_paths) = if security.privileged {
+        (Vec::new(), Vec::new())
+    } else {
+        (
+            DEFAULT_MASKED_PATHS.iter().map(PathBuf::from).collect(),
+            DEFAULT_READONLY_PATHS.iter().map(PathBuf::from).collect(),
+        )
+    };
+    let landlock_writable = if security.landlock {
+        DEFAULT_LANDLOCK_WRITABLE
+            .iter()
+            .map(PathBuf::from)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut namespace_flags = VESSEL_NAMESPACE_FLAGS;
+    if security.time_namespace {
+        namespace_flags |= libc::CLONE_NEWTIME;
+    }
+    if config.network == NetworkMode::Host {
+        // Host networking is a shared host namespace, not a new one. The
+        // daemon's admission policy denies this unless explicitly allowed.
+        namespace_flags &= !libc::CLONE_NEWNET;
+    }
+
+    let mut extra_mounts = Vec::with_capacity(config.mounts.len());
+    for mount in &config.mounts {
+        let mut options = vec!["rbind".to_string()];
+        if mount.read_only {
+            options.push("ro".to_string());
+        }
+        extra_mounts.push(parse_mount(
+            &mount.destination,
+            Some(&mount.source),
+            Some("bind"),
+            &options,
+        )?);
+    }
+    if let Some(hosts) = hosts_file {
+        extra_mounts.push(parse_mount(
+            Path::new("/etc/hosts"),
+            Some(hosts),
+            Some("bind"),
+            &["bind".to_string(), "ro".to_string()],
+        )?);
+    }
+
+    let overlay = config.overlay_lowerdir.as_ref().map(|lower| OverlayMount {
+        data_root: paths::data_root(),
+        lowerdirs: vec![lower.clone()],
+        upperdir: paths::overlay_upper(&config.id),
+        workdir: paths::overlay_work(&config.id),
+        merged: config.rootfs.clone(),
+    });
+
+    Ok(ContainerSpec {
+        rootfs: config.rootfs.clone(),
+        hostname: config.hostname.clone(),
+        set_hostname: true,
+        command: config.command.clone(),
+        env: config.env.clone(),
+        default_env: true,
+        cwd: PathBuf::from(config.working_dir.as_deref().unwrap_or("/")),
+        user: parse_user_spec(config.user.as_deref())?,
+        no_init: config.no_init,
+        cgroup_path: cgroup_path.map(Path::to_path_buf),
+        namespace_flags,
+        netns_gate: config.network == NetworkMode::Bridge,
+        rootfs_propagation: None,
+        overlay,
+        mounts: MountPlan::Vessel,
+        extra_mounts,
+        tty: config.tty,
+        masked_paths,
+        readonly_paths,
+        devices: Vec::new(),
+        capabilities,
+        no_new_privs: security.no_new_privs,
+        seccomp: compiled_seccomp,
+        read_only_rootfs: security.read_only_rootfs,
+        landlock_writable,
+        rlimits: Vec::new(),
+        oom_score_adj: None,
+        sysctls: Vec::new(),
+        pause_fifo: None,
+        create_gate: None,
+        detach,
+        create_container_hooks: Vec::new(),
+        create_container_hook_state: None,
+        start_hooks: Vec::new(),
+        start_hook_state: None,
+    })
+}
+
+fn validate_ports(ports: &[PortMapping]) -> Result<(), VesselError> {
+    for port in ports {
+        if port.host_port == 0 || port.container_port == 0 {
+            return Err(VesselError::InvalidArgument(
+                "published ports must not be zero".into(),
+            ));
+        }
+        if let Some(host_ip) = port.host_ip.as_deref() {
+            if host_ip.parse::<std::net::Ipv4Addr>().is_err() {
+                return Err(VesselError::InvalidArgument(format!(
+                    "invalid host IP {host_ip:?} for published port {}",
+                    port.host_port
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn start_proxies(
+    config: &ContainerConfig,
+    network: Option<&Allocation>,
+) -> Result<Vec<Proxy>, VesselError> {
+    if config.ports.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(allocation) = network else {
+        return Err(VesselError::InvalidArgument(
+            "published ports require bridge networking".into(),
+        ));
+    };
+    let mut proxies = Vec::new();
+    for port in &config.ports {
+        let host_ip = port.host_ip.as_deref().unwrap_or("127.0.0.1");
+        // A wildcard bind is served by the userland proxy on loopback only;
+        // external clients are handled by the nftables DNAT rule.
+        let bind_ip = if host_ip.is_empty() || host_ip == "0.0.0.0" {
+            "127.0.0.1"
+        } else {
+            host_ip
+        };
+        let started = match port.protocol {
+            vessel_core::config::PortProtocol::Tcp => Proxy::start_tcp(
+                bind_ip,
+                port.host_port,
+                &allocation.address,
+                port.container_port,
+            ),
+            vessel_core::config::PortProtocol::Udp => Proxy::start_udp(
+                bind_ip,
+                port.host_port,
+                &allocation.address,
+                port.container_port,
+            ),
+        };
+        match started {
+            Ok(proxy) => proxies.push(proxy),
+            Err(error) => {
+                for mut proxy in proxies {
+                    proxy.stop();
+                }
+                return Err(VesselError::Network(format!(
+                    "cannot publish port {}: {error}",
+                    port.host_port
+                )));
+            }
+        }
+    }
+    Ok(proxies)
+}
+
+fn parse_user_spec(user: Option<&str>) -> Result<Option<UserSpec>, VesselError> {
+    let Some(user) = user.filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let (uid, gid) = user
+        .split_once(':')
+        .ok_or_else(|| VesselError::Internal(format!("stored user spec {user:?} has no gid")))?;
+    let uid = uid
+        .parse::<u32>()
+        .map_err(|_| VesselError::Internal(format!("stored uid {uid:?} is invalid")))?;
+    let gid = gid
+        .parse::<u32>()
+        .map_err(|_| VesselError::Internal(format!("stored gid {gid:?} is invalid")))?;
+    Ok(Some(UserSpec {
+        uid,
+        gid,
+        additional_gids: Vec::new(),
+    }))
+}
+
 /// Resolves the security profile and compiles its seccomp filter in the parent,
-/// before the fork. `--privileged` is deliberately still allowed in phase 3 but
-/// announces itself loudly; phase 9 turns this into a policy denial.
+/// before the fork. `--privileged` is deliberately still allowed here but
+/// announces itself loudly; the daemon's admission policy refuses it.
 fn resolve_security(
     mut security: ContainerSecurity,
 ) -> Result<(ContainerSecurity, Option<CompiledSeccomp>), VesselError> {
     if security.privileged {
         tracing::warn!(
-            "--privileged disables container isolation and is not permitted by default policy; \
-             phase 9 will refuse it"
+            "--privileged disables container isolation; the daemon refuses it unless \
+             VESSEL_ALLOW_PRIVILEGED=1"
         );
         security.capabilities = caps::ALL_CAPABILITIES
             .iter()
@@ -504,8 +1105,8 @@ fn resolve_security(
 }
 
 fn wait_until_gone(pid: i32, recorded_start_time: Option<u64>) -> Result<(), VesselError> {
-    let deadline = std::time::Instant::now() + STOP_TIMEOUT;
-    while std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    while Instant::now() < deadline {
         if !process::is_same_process(pid, recorded_start_time) {
             return Ok(());
         }
@@ -516,79 +1117,121 @@ fn wait_until_gone(pid: i32, recorded_start_time: Option<u64>) -> Result<(), Ves
     )))
 }
 
-/// Resolves a user string (uid, uid:gid, username, or user:group) to a UserSpec.
-fn resolve_user(
-    user: &str,
-    rootfs: &Path,
-    image_config: &ImageConfig,
-) -> Result<vessel_runtime::spec::UserSpec, VesselError> {
-    // If the image config has a user, use it as a fallback for username lookups
-    let image_user = image_config.user.as_deref().unwrap_or("0");
-
-    // Try to parse as uid:gid or uid
-    if let Some((uid_str, gid_str)) = user.split_once(':') {
-        let uid = uid_str.parse::<u32>().map_err(|_| {
-            VesselError::InvalidArgument(format!("invalid uid in user spec: {user}"))
-        })?;
-        let gid = gid_str.parse::<u32>().map_err(|_| {
-            VesselError::InvalidArgument(format!("invalid gid in user spec: {user}"))
-        })?;
-        return Ok(vessel_runtime::spec::UserSpec {
-            uid,
-            gid,
-            additional_gids: Vec::new(),
-        });
+/// Resolves a user string (uid, uid:gid, username, or user:group) to a
+/// `UserSpec` using the image's `/etc/passwd` and `/etc/group` files. The image
+/// files are read from the read-only lower layer, never from the empty overlay
+/// upper directory.
+fn resolve_user(user: &str, rootfs: &Path) -> Result<UserSpec, VesselError> {
+    let (user_part, group_part) = match user.split_once(':') {
+        Some((user, group)) => (user, Some(group)),
+        None => (user, None),
+    };
+    if user_part.is_empty() {
+        return Err(VesselError::InvalidArgument(
+            "user spec has an empty user".into(),
+        ));
     }
 
-    // Try to parse as just uid
-    if let Ok(uid) = user.parse::<u32>() {
-        return Ok(vessel_runtime::spec::UserSpec {
-            uid,
-            gid: 0,
-            additional_gids: Vec::new(),
-        });
-    }
-
-    // Try to look up username in /etc/passwd inside the rootfs
-    let passwd_path = rootfs.join("etc/passwd");
-    if passwd_path.is_file() {
-        let contents = fs::read_to_string(&passwd_path).map_err(|e| {
-            VesselError::Filesystem(format!("cannot read {}: {e}", passwd_path.display()))
+    let (uid, passwd_gid) = if let Ok(uid) = user_part.parse::<u32>() {
+        let gid = lookup_passwd_uid(rootfs, uid)?
+            .map(|entry| entry.1)
+            .unwrap_or(0);
+        (uid, gid)
+    } else {
+        let entry = lookup_passwd_name(rootfs, user_part)?.ok_or_else(|| {
+            VesselError::InvalidArgument(format!(
+                "user {user_part} not found in the image /etc/passwd"
+            ))
         })?;
-        for line in contents.lines() {
-            let parts: Vec<&str> = line.split(':').collect();
-            if parts.len() >= 3 && parts[0] == user {
-                let uid = parts[2].parse::<u32>().map_err(|_| {
-                    VesselError::InvalidArgument(format!(
-                        "invalid uid in /etc/passwd for user {user}"
-                    ))
-                })?;
-                let gid = parts[3].parse::<u32>().map_err(|_| {
-                    VesselError::InvalidArgument(format!(
-                        "invalid gid in /etc/passwd for user {user}"
-                    ))
-                })?;
-                return Ok(vessel_runtime::spec::UserSpec {
-                    uid,
-                    gid,
-                    additional_gids: Vec::new(),
-                });
-            }
+        (entry.0, entry.1)
+    };
+
+    let gid = match group_part {
+        None => passwd_gid,
+        Some("") => passwd_gid,
+        Some(group) => match group.parse::<u32>() {
+            Ok(gid) => gid,
+            Err(_) => lookup_group_name(rootfs, group)?.ok_or_else(|| {
+                VesselError::InvalidArgument(format!(
+                    "group {group} not found in the image /etc/group"
+                ))
+            })?,
+        },
+    };
+
+    Ok(UserSpec {
+        uid,
+        gid,
+        additional_gids: Vec::new(),
+    })
+}
+
+fn lookup_passwd_name(rootfs: &Path, name: &str) -> Result<Option<(u32, u32)>, VesselError> {
+    let entries = read_passwd(rootfs)?;
+    Ok(entries
+        .into_iter()
+        .find(|entry| entry.0 == name)
+        .map(|entry| (entry.2, entry.3)))
+}
+
+fn lookup_passwd_uid(rootfs: &Path, uid: u32) -> Result<Option<(u32, u32)>, VesselError> {
+    let entries = read_passwd(rootfs)?;
+    Ok(entries
+        .into_iter()
+        .find(|entry| entry.2 == uid)
+        .map(|entry| (entry.2, entry.3)))
+}
+
+fn read_passwd(rootfs: &Path) -> Result<Vec<(String, String, u32, u32)>, VesselError> {
+    let path = rootfs.join("etc/passwd");
+    let contents = match fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(VesselError::Filesystem(format!(
+                "cannot read {}: {error}",
+                path.display()
+            )))
+        }
+    };
+    let mut entries = Vec::new();
+    for line in contents.lines() {
+        let parts: Vec<&str> = line.split(':').collect();
+        if parts.len() < 4 || parts[0].starts_with('#') {
+            continue;
+        }
+        let Ok(uid) = parts[2].parse::<u32>() else {
+            continue;
+        };
+        let Ok(gid) = parts[3].parse::<u32>() else {
+            continue;
+        };
+        entries.push((parts[0].to_string(), parts[1].to_string(), uid, gid));
+    }
+    Ok(entries)
+}
+
+fn lookup_group_name(rootfs: &Path, name: &str) -> Result<Option<u32>, VesselError> {
+    let path = rootfs.join("etc/group");
+    let contents = match fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(VesselError::Filesystem(format!(
+                "cannot read {}: {error}",
+                path.display()
+            )))
+        }
+    };
+    for line in contents.lines() {
+        let parts: Vec<&str> = line.split(':').collect();
+        if parts.len() >= 3 && parts[0] == name {
+            return parts[2].parse::<u32>().map(Some).map_err(|_| {
+                VesselError::InvalidArgument(format!("invalid gid for group {name}"))
+            });
         }
     }
-
-    // Fallback to image config user
-    if let Ok(uid) = image_user.parse::<u32>() {
-        return Ok(vessel_runtime::spec::UserSpec {
-            uid,
-            gid: 0,
-            additional_gids: Vec::new(),
-        });
-    }
-
-    Err(VesselError::InvalidArgument(format!(
-        "user {user} not found in container"
-    )))
+    Ok(None)
 }
 
 /// Convenience used by the CLI: build limits and execute.
@@ -639,6 +1282,14 @@ mod tests {
             created_at: now_unix(),
             limits: CgroupLimits::default(),
             security: vessel_core::config::ContainerSecurity::default(),
+            restart: RestartPolicy::default(),
+            tty: false,
+            network: NetworkMode::default(),
+            network_name: None,
+            mounts: Vec::new(),
+            ports: Vec::new(),
+            labels: BTreeMap::new(),
+            overlay_lowerdir: None,
         }
     }
 
@@ -696,5 +1347,14 @@ mod tests {
             ContainerStatus::Created
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn user_specs_round_trip() {
+        let user = parse_user_spec(Some("1000:1000")).unwrap().unwrap();
+        assert_eq!(user.uid, 1000);
+        assert_eq!(user.gid, 1000);
+        assert!(parse_user_spec(Some("1000")).is_err());
+        assert!(parse_user_spec(None).unwrap().is_none());
     }
 }

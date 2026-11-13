@@ -407,8 +407,20 @@ pub fn effective_command(
     entrypoint_override: Option<&str>,
 ) -> Vec<String> {
     if let Some(entrypoint) = entrypoint_override {
-        let mut command = vec![entrypoint.to_string()];
-        command.extend(cli_args.iter().cloned());
+        if !entrypoint.is_empty() {
+            let mut command = vec![entrypoint.to_string()];
+            command.extend(cli_args.iter().cloned());
+            return command;
+        }
+        // `--entrypoint ""` clears the image entrypoint, so CLI args become
+        // the command (or the image Cmd when no args were supplied).
+        let mut command = cli_args.to_vec();
+        if command.is_empty() {
+            command.extend(image.cmd.clone().unwrap_or_default());
+        }
+        if command.is_empty() {
+            command.push("/bin/sh".into());
+        }
         return command;
     }
     let mut command = image.entrypoint.clone().unwrap_or_default();
@@ -457,6 +469,7 @@ pub fn merged_env(image: &ImageConfig, overrides: &[String]) -> Result<Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     fn config() -> ImageConfig {
         ImageConfig {
@@ -490,5 +503,56 @@ mod tests {
         };
         let merged = merged_env(&image, &["B=3".into(), "C=4".into()]).unwrap();
         assert_eq!(merged, vec!["A=1", "B=3", "C=4"]);
+    }
+
+    #[test]
+    fn empty_entrypoint_clears_the_image_entrypoint() {
+        assert_eq!(
+            effective_command(&config(), &[], Some("")),
+            vec!["nginx", "-g", "daemon off;"]
+        );
+        assert_eq!(
+            effective_command(&config(), &["sh".into()], Some("")),
+            vec!["sh"]
+        );
+    }
+
+    #[test]
+    fn zstd_layer_is_decoded_and_verified() {
+        let source = temp_path("zstd-layer");
+        let destination = temp_path("zstd-unpacked");
+        let tar_bytes = {
+            let mut builder = tar::Builder::new(Vec::new());
+            let mut header = tar::Header::new_gnu();
+            header.set_size(5);
+            header.set_mode(0o644);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_mtime(0);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "hello.txt", &b"hello"[..])
+                .unwrap();
+            builder.into_inner().unwrap()
+        };
+        let compressed = zstd::stream::encode_all(&tar_bytes[..], 3).unwrap();
+        fs::write(&source, &compressed).unwrap();
+        let expected = format!("sha256:{}", hex::encode(Sha256::digest(&tar_bytes)));
+        let reader = layer_reader(&source, "application/vnd.oci.image.layer.v1.tar+zstd").unwrap();
+        unpack_diff(reader, &destination, None, &expected).unwrap();
+        assert_eq!(fs::read(destination.join("hello.txt")).unwrap(), b"hello");
+        let _ = fs::remove_file(&source);
+        let _ = fs::remove_dir_all(&destination);
+    }
+
+    fn temp_path(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "vessel-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
     }
 }

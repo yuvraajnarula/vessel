@@ -192,9 +192,9 @@ impl ImageStore {
             return Ok(None);
         }
         let record = self.record_by_digest(&digest)?;
-        self.remove_layers(&record)?;
         let path = self.record_path(&digest)?;
         let _ = fs::remove_file(path);
+        self.remove_unreferenced_layers(&record.layers)?;
         Ok(Some(record))
     }
 
@@ -202,16 +202,18 @@ impl ImageStore {
         let index = self.load_index()?;
         let referenced: BTreeSet<&String> = index.images.values().collect();
         let mut removed = Vec::new();
+        let mut removed_layers = Vec::new();
         for record in self.all_records()? {
             if referenced.contains(&record.manifest_digest) {
                 continue;
             }
             removed.push(record.reference.clone());
-            let _ = self.remove_layers(&record);
             if let Ok(path) = self.record_path(&record.manifest_digest) {
                 let _ = fs::remove_file(path);
             }
+            removed_layers.extend(record.layers);
         }
+        self.remove_unreferenced_layers(&removed_layers)?;
         Ok(removed)
     }
 
@@ -275,8 +277,20 @@ impl ImageStore {
         Ok(paths::overlay_merged(id))
     }
 
-    fn remove_layers(&self, record: &ImageRecord) -> Result<(), VesselError> {
-        for layer in &record.layers {
+    /// Deletes layer snapshots that no remaining image record references. Two
+    /// images can share a base chain, so deleting every layer of a removed
+    /// record would corrupt the other image.
+    fn remove_unreferenced_layers(&self, candidates: &[LayerRecord]) -> Result<(), VesselError> {
+        let referenced: BTreeSet<String> = self
+            .all_records()?
+            .into_iter()
+            .flat_map(|record| record.layers.into_iter().map(|layer| layer.chain_id))
+            .collect();
+        let mut attempted = BTreeSet::new();
+        for layer in candidates {
+            if referenced.contains(&layer.chain_id) || !attempted.insert(&layer.chain_id) {
+                continue;
+            }
             if let Ok(path) = paths::layer_dir(&layer.chain_id) {
                 if path.is_dir() {
                     fs::remove_dir_all(&path).map_err(|error| {

@@ -1,0 +1,154 @@
+{
+  "fields": {
+    "config": {
+      "fields": {
+        "command": {
+          "items": [
+            {
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        },
+        "created_at": {
+          "type": "number"
+        },
+        "env": {
+          "items": [
+            {
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        },
+        "hostname": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "image": {
+          "type": "string"
+        },
+        "labels": {
+          "type": "map",
+          "values": {
+            "type": "string"
+          }
+        },
+        "limits": {
+          "fields": {
+            "cpu_period": {
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "mounts": {
+          "items": [],
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "network": {
+          "type": "string"
+        },
+        "no_init": {
+          "type": "boolean"
+        },
+        "ports": {
+          "items": [],
+          "type": "array"
+        },
+        "remove_on_exit": {
+          "type": "boolean"
+        },
+        "restart": {
+          "fields": {
+            "mode": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "rootfs": {
+          "type": "string"
+        },
+        "security": {
+          "fields": {
+            "capabilities": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "landlock": {
+              "type": "boolean"
+            },
+            "no_new_privs": {
+              "type": "boolean"
+            },
+            "privileged": {
+              "type": "boolean"
+            },
+            "read_only_rootfs": {
+              "type": "boolean"
+            },
+            "seccomp": {
+              "fields": {
+                "mode": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "time_namespace": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "tty": {
+          "type": "boolean"
+        },
+        "working_dir": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "state": {
+      "fields": {
+        "oom_killed": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": "number"
+        },
+        "pid_start_time": {
+          "type": "number"
+        },
+        "restart_count": {
+          "type": "number"
+        },
+        "started_at": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "type": "object"
+}

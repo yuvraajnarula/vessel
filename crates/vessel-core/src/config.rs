@@ -1,5 +1,6 @@
 //! Serializable container records written to `config.json` and `state.json`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -136,6 +137,25 @@ mod tests {
     }
 
     #[test]
+    fn restart_policy_grammar_and_decisions() {
+        let always = RestartPolicy::parse("always").unwrap();
+        assert_eq!(always.mode, RestartMode::Always);
+        assert!(always.should_restart(Some(0), false, 3));
+        assert!(!always.should_restart(Some(0), true, 0));
+
+        let on_failure = RestartPolicy::parse("on-failure:2").unwrap();
+        assert!(on_failure.should_restart(Some(1), false, 1));
+        assert!(!on_failure.should_restart(Some(0), false, 1));
+        assert!(!on_failure.should_restart(Some(1), false, 2));
+
+        let no = RestartPolicy::default();
+        assert_eq!(no.mode, RestartMode::No);
+        assert!(!no.should_restart(Some(1), false, 0));
+        assert!(RestartPolicy::parse("sometimes").is_err());
+        assert!(RestartPolicy::parse("always:2").is_err());
+    }
+
+    #[test]
     fn cpus_become_quota() {
         let limits = CgroupLimits::from_values(None, None, Some((50_000, 100_000)), None).unwrap();
         assert_eq!(limits.cpu_quota, Some(50_000));
@@ -203,6 +223,129 @@ impl Default for ContainerSecurity {
     }
 }
 
+/// Restart behaviour after the container process exits (roadmap 5.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum RestartMode {
+    #[default]
+    No,
+    OnFailure,
+    Always,
+    UnlessStopped,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RestartPolicy {
+    #[serde(default)]
+    pub mode: RestartMode,
+    /// `on-failure:N`: give up after N restarts. `None` means unlimited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum: Option<u32>,
+}
+
+impl RestartPolicy {
+    /// Parses Docker's `--restart` grammar: `no`, `on-failure[:max]`,
+    /// `always` and `unless-stopped`.
+    pub fn parse(value: &str) -> Result<Self, crate::error::VesselError> {
+        let (mode, maximum) = match value.split_once(':') {
+            Some((mode, maximum)) => (mode, Some(maximum)),
+            None => (value, None),
+        };
+        let mode = match mode {
+            "no" => RestartMode::No,
+            "always" => RestartMode::Always,
+            "unless-stopped" => RestartMode::UnlessStopped,
+            "on-failure" => RestartMode::OnFailure,
+            other => {
+                return Err(crate::error::VesselError::InvalidArgument(format!(
+                    "unknown restart policy {other:?}; expected no, always, unless-stopped or on-failure[:max]"
+                )))
+            }
+        };
+        let maximum = match maximum {
+            None => None,
+            Some(raw) => {
+                if mode != RestartMode::OnFailure {
+                    return Err(crate::error::VesselError::InvalidArgument(
+                        "a restart maximum is only valid for on-failure".into(),
+                    ));
+                }
+                let parsed = raw.parse::<u32>().map_err(|_| {
+                    crate::error::VesselError::InvalidArgument(format!(
+                        "invalid restart maximum {raw:?}"
+                    ))
+                })?;
+                Some(parsed)
+            }
+        };
+        Ok(RestartPolicy { mode, maximum })
+    }
+
+    /// Decides whether a freshly exited container should be restarted.
+    /// `attempts` is the number of consecutive restarts already made and
+    /// `stopped_by_user` records an explicit stop/kill from the API.
+    pub fn should_restart(
+        &self,
+        exit_code: Option<i32>,
+        stopped_by_user: bool,
+        attempts: u32,
+    ) -> bool {
+        if stopped_by_user {
+            return false;
+        }
+        match self.mode {
+            RestartMode::No => false,
+            RestartMode::Always => true,
+            RestartMode::UnlessStopped => true,
+            RestartMode::OnFailure => {
+                let failed = exit_code.map(|code| code != 0).unwrap_or(true);
+                failed && self.maximum.map(|max| attempts < max).unwrap_or(true)
+            }
+        }
+    }
+}
+
+/// Network setup for a container. `bridge` and `none` both currently get an
+/// empty network namespace; phase 7 adds the bridge itself. `host` shares the
+/// host network namespace and is denied by the daemon's default policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkMode {
+    #[default]
+    Bridge,
+    Host,
+    None,
+}
+
+/// A host directory or file bind-mounted into the container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindMount {
+    pub source: PathBuf,
+    pub destination: PathBuf,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PortProtocol {
+    #[default]
+    Tcp,
+    Udp,
+}
+
+/// A published port: `[ip:]host:container[/proto]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortMapping {
+    /// `None` binds every host address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_ip: Option<String>,
+    pub host_port: u16,
+    pub container_port: u16,
+    #[serde(default)]
+    pub protocol: PortProtocol,
+}
+
 /// Immutable configuration written once when the container is created.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContainerConfig {
@@ -231,6 +374,28 @@ pub struct ContainerConfig {
     pub limits: CgroupLimits,
     #[serde(default)]
     pub security: ContainerSecurity,
+    #[serde(default)]
+    pub restart: RestartPolicy,
+    /// Allocate a PTY as the container console (required for `attach`).
+    #[serde(default)]
+    pub tty: bool,
+    #[serde(default)]
+    pub network: NetworkMode,
+    /// User-defined network name. `None` means the default bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_name: Option<String>,
+    #[serde(default)]
+    pub mounts: Vec<BindMount>,
+    /// Ports published to the host.
+    #[serde(default)]
+    pub ports: Vec<PortMapping>,
+    /// Agent/user metadata, filterable in `ps`, `events` and `logs`.
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    /// Read-only lower layer for a storage-backed image. `None` means the
+    /// legacy hand-extracted rootfs is used directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_lowerdir: Option<PathBuf>,
 }
 
 /// Mutable lifecycle data. Every update replaces the file atomically.
@@ -259,6 +424,12 @@ pub struct ContainerState {
     pub started_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<u64>,
+    /// Number of automatic restarts since the container was created.
+    #[serde(default)]
+    pub restart_count: u32,
+    /// Stable error code when setup failed (`E_*`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 
 impl ContainerState {
@@ -274,6 +445,8 @@ impl ContainerState {
             reason_detail: None,
             started_at: None,
             finished_at: None,
+            restart_count: 0,
+            error_code: None,
         }
     }
 
@@ -289,6 +462,8 @@ impl ContainerState {
             reason_detail: None,
             started_at: Some(started_at),
             finished_at: None,
+            restart_count: 0,
+            error_code: None,
         }
     }
 }

@@ -1,0 +1,20 @@
+{
+  "fields": {
+    "container": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "seq": {
+      "type": "number"
+    },
+    "time": {
+      "type": "number"
+    }
+  },
+  "type": "object"
+}

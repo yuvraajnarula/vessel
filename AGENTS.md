@@ -9,30 +9,58 @@ only when its acceptance check passes. Record decisions in `docs/adr/`.
 
 ## Current phase
 
-**Phase 3 is complete.** Tasks 3.1-3.10 are implemented and verified as root
-(ADR 0008). `vessel-oci` implements the OCI lifecycle, hooks and `features`
-output, and the runtime-tools validation counts are recorded in
-`docs/COMPAT.md`. The next phase is phase 4 (images and overlayfs); do not start
-it until its own acceptance checks are clear. DG1 was answered on 2026-11-10:
-rootful-first as planned, with rootless designed in for phase 10 (ADR 0005).
+**Phase 5 is complete.** Phase 4 remains complete (image pulls, content store,
+safe unpack, per-container OverlayFS; `tests/images/run.sh`). Phase 5 is covered
+by `tests/daemon/run.sh`: `vesseld` serves HTTP/JSON on
+`/run/vessel/vessel.sock` with systemd socket activation, one `vessel-shim`
+supervises each container, containers survive a daemon `SIGKILL`, logs are JSON
+lines, `events` replays a monotonic NDJSON log, idle exit works, restart
+policies back off correctly, and `exec`/`attach` support PTYs with resize.
+Bind mounts, host networking behind policy and dangerous bind-source denial are
+in place. The WSL2 terminal-closed test passed on 2026-11-13: daemon, shim and
+container kept their PIDs across 10 minutes with no terminal open. `make
+test-persist` automates that check (60 s by default; 600 reproduces the manual
+run).
+
+**Phase 6 is complete.** `tests/daemon/run.sh` covers `vessel stats`, bounded
+log views with cursor/truncation markers, repeat collapsing,
+`--grep`/`--errors-only`/`--since`/`--until`/`--max-bytes`, `vessel context`,
+environment redaction, JSON daemon logs with request ids, container labels, and
+the `vessel-mcp` tools. Golden JSON shapes live in `tests/golden/`.
+
+**Phase 7 (networking) is in progress.** Bridge `vessel0` (default
+`10.89.0.0/16`, persisted IPAM, veth pairs, container default route), nftables
+NAT/masquerade in the dedicated `vessel` table, port publishing (`-p`
+`[ip:]host:container[/proto]` via DNAT plus a loopback userland proxy), and
+user-defined networks (`vessel network create|ls|rm|inspect`) with generated
+`/etc/hosts` name resolution, and startup reconciliation of leaked veths,
+rules and allocations are implemented and covered by the network section of
+`tests/daemon/run.sh`. Windows-side `localhost` forwarding was verified on
+WSL2 on 2026-11-13. Still open: 7.1 `container:<id>` mode and 7.6 the `ip`/`nft`
+trait wrapper. DG1 was answered on 2026-11-10 (ADR 0005); DG4 (files vs SQLite)
+remains on the phase 2 decision in ADR 0007 until querying actually hurts.
 
 ## Repository layout
 
 | Path | Purpose |
 |---|---|
 | `crates/vessel-core/` | shared config/state types, `VesselError`, IDs, names, paths, units |
+| `crates/vessel-image/` | registry client, content-addressed store, safe unpack, OCI archives, import |
 | `crates/vessel-runtime/` | `ContainerSpec`, post-fork child setup, PID 1 init stub, cgroup v2, launcher |
 | `crates/vessel-engine/` | container lifecycle and the JSON state store |
-| `crates/vessel/` | `vessel` CLI binary and commands (`run`, `ps`, `inspect`, `rm`, `doctor`, `pull`) |
+| `crates/vessel/` | `vessel` CLI binary and commands (`run`, `ps`, `inspect`, `rm`, `doctor`, image commands) |
 | `crates/vessel-oci/` | OCI runtime binary (`create`, `start`, `state`, `kill`, `delete`, `features`) |
 | `crates/vesseld/` | daemon stub (phase 5) |
 | `crates/vessel-shim/` | container shim stub (phase 5) |
 | `crates/vessel-compat/` | Docker API stub (phase 6) |
-| `crates/vessel-mcp/` | MCP server stub (phase 9) |
+| `crates/vessel-mcp/` | MCP stdio server (`context`, `stats`, `logs`) |
 | `crates/vessel/tests/root_smoke.rs` | root-only tests, marked `#[ignore]` |
 | `tests/e2e/run.sh` | unprivileged CLI end-to-end checks |
+| `tests/images/run.sh` | root-only phase 4 image/overlay checks (network) |
 | `tests/security/run.sh` | adversarial isolation checks, root-only (task 3.9) |
 | `tests/oci/run.sh` | root-only OCI lifecycle, hook, seccomp and cgroup checks |
+| `tests/daemon/` | root-only daemon/shim checks (`run.sh`) and the unattended persistence check (`persistence.sh`) |
+| `fuzz/` | `cargo-fuzz` target for hostile layer tars |
 | `docs/adr/` | architecture decision records |
 | `docs/benchmarks.md` | baseline and performance numbers |
 | `docs/COMPAT.md` | OCI runtime-tools validation counts and known gaps |
@@ -45,16 +73,20 @@ make release        # release build
 make lint           # cargo fmt --check + cargo clippy -D warnings
 make test           # unit tests + unprivileged e2e
 make test-root      # sudo unit tests, security suite and OCI checks, isolated VESSEL_ROOT
+make test-images    # root-only pull/run/overlay/archive checks (network)
 sudo -E env HOME="$HOME" make baseline   # 100-run timing baseline
 cargo test          # unit tests only
+cd fuzz && cargo +nightly fuzz run unpack -- -max_total_time=600
 ```
 
-`make test-root` is the only target allowed to need root. It must never touch
-`/var/lib/vessel` or the user's running containers. It runs single-threaded
-because the suite asserts that the shared cgroup parent is empty. The root suite
-expects a test image at `$VESSEL_TEST_ROOT/images/alpine/rootfs` (default
-`/var/lib/vessel-test`). The OCI checks in `tests/oci/run.sh` use a private
-state root and a copy of that image; they also require cgroup v2.
+`make test-root` and `make test-images` are the only targets allowed to need
+root. They must never touch `/var/lib/vessel` or the user's running containers.
+The root suite runs single-threaded because it asserts that the shared cgroup
+parent is empty. It expects a test image at
+`$VESSEL_TEST_ROOT/images/alpine/rootfs` (default `/var/lib/vessel-test`). The
+OCI checks in `tests/oci/run.sh` use a private state root and a copy of that
+image; they also require cgroup v2. `tests/images/run.sh` pulls from Docker Hub,
+so it needs network access and is intentionally separate from `make test-root`.
 
 To rerun the external OCI validation, follow the commands in `docs/COMPAT.md`
 and update its counts. That suite is not part of `make test-root`; it needs the
@@ -90,10 +122,23 @@ runtime-tools checkout and its generated test binaries.
 
 ## Known shortcuts (fix later, do not copy)
 
-- The runtime writes directly into the image `rootfs` until overlayfs lands
-  (phase 4); concurrent containers can corrupt each other.
-- Images still come from a hand-extracted `images/<name>/rootfs`; the
-  `$HOME/.vessel` fallback is warning-only and is removed in phase 4.
+- Foreground `vessel run` still owns its container in-process and does not go
+  through the daemon; `ps`, `inspect` and `rm` read the durable store directly
+  so they keep working while the daemon is down. `vessel run -d` is the only
+  daemon-backed creation path until phase 6.
+- `exec`, `attach` and TTY resize are not implemented yet; the shim control
+  socket only serves status, stop, kill and restart.
+- Events are emitted by shims for daemon containers only; foreground runs do not
+  append to the event log. The log has no rotation until phase 14.
+- A hand-extracted `<data-root>/images/<name>/rootfs` is still accepted while
+  the root, security and OCI suites migrate to `vessel import`; pulled images
+  always use the content store and OverlayFS. The old `$HOME/.vessel` fallback
+  is gone.
+- Only the final cumulative layer snapshot is used as the overlay `lowerdir`;
+  older snapshots are kept for reuse but are not stacked, which avoids
+  whiteout leakage.
+- Content blobs are not garbage-collected yet; removing an image deletes only
+  layer snapshots that no remaining image record references.
 - Networking shells out to `ip`/`nft` once phase 7 starts (netlink in phase 12).
 - `vessel-oci` deliberately refuses host namespace inheritance/joining, user
   namespaces and UID/GID mappings (phase 10), and AppArmor profiles. It always

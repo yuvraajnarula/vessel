@@ -4,10 +4,21 @@ use anyhow::Result;
 use serde_json::json;
 
 use vessel_core::config::{Container, ContainerStatus};
+use vessel_core::labels;
 use vessel_engine::Engine;
 
-pub fn execute(all: bool, json_output: bool) -> Result<()> {
-    let containers = Engine::open_default().list(all)?;
+pub fn execute(all: bool, filters: &[String], json_output: bool) -> Result<()> {
+    let label_filter = crate::commands::filter::label(filters)?;
+    let containers: Vec<Container> = Engine::open_default()
+        .list(all)?
+        .into_iter()
+        .filter(|container| {
+            label_filter
+                .as_deref()
+                .map(|filter| labels::matches(&container.config.labels, filter))
+                .unwrap_or(true)
+        })
+        .collect();
     if json_output {
         print_json(&containers)?;
     } else {
@@ -32,6 +43,7 @@ fn print_json(containers: &[Container]) -> Result<()> {
                 "created_at": container.config.created_at,
                 "started_at": container.state.started_at,
                 "finished_at": container.state.finished_at,
+                "labels": container.config.labels,
             })
         })
         .collect();

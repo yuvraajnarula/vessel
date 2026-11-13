@@ -1,0 +1,29 @@
+[Unit]
+Description=Vessel container daemon
+Documentation=https://github.com/vessel-project/vessel
+Requires=vesseld.socket
+After=vesseld.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/vesseld
+# A daemon stop or restart must not kill the per-container shims: containers
+# keep running and the next daemon reconnects from the state store. The daemon
+# is a child subreaper only for its shims, never for container payloads.
+KillMode=process
+Delegate=yes
+Restart=on-failure
+RestartSec=1
+
+# Deliberately no NoNewPrivileges: shims inherit the daemon's security
+# settings, and containers must keep setuid binaries (ping, sudo) working.
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ReadWritePaths=/var/lib/vessel /run/vessel
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=no
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

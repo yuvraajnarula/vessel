@@ -9,6 +9,76 @@ use crate::name::validate_image_name;
 /// cgroup v2 mount point used by the rootful runtime.
 pub const CGROUP_ROOT: &str = "/sys/fs/cgroup/vessel";
 
+/// Runtime directory for sockets and pid files (`VESSEL_RUNTIME_DIR` for
+/// tests and development). Containers must survive a daemon restart, so this
+/// directory never holds durable state.
+pub fn runtime_dir() -> PathBuf {
+    env::var_os("VESSEL_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/run/vessel"))
+}
+
+pub fn daemon_socket() -> PathBuf {
+    runtime_dir().join("vessel.sock")
+}
+
+pub fn daemon_pid_path() -> PathBuf {
+    runtime_dir().join("vesseld.pid")
+}
+
+pub fn container_runtime_dir(id: &str) -> PathBuf {
+    runtime_dir().join(id)
+}
+
+pub fn shim_socket(id: &str) -> PathBuf {
+    container_runtime_dir(id).join("shim.sock")
+}
+
+pub fn container_log_path(id: &str) -> PathBuf {
+    container_dir(id).join("log.jsonl")
+}
+
+pub fn exec_dir(id: &str) -> PathBuf {
+    container_runtime_dir(id).join("exec")
+}
+
+/// Directory for exec/attach sockets. Kept short because a unix socket path
+/// must fit in `sun_path` (108 bytes), and the per-container runtime
+/// directory may already be long when `VESSEL_RUNTIME_DIR` is customized.
+pub fn exec_socket_dir() -> PathBuf {
+    std::env::var_os("VESSEL_EXEC_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/run/vessel/exec"))
+}
+
+pub fn exec_socket_path(token: &str) -> PathBuf {
+    exec_socket_dir().join(format!("{token}.sock"))
+}
+
+pub fn exec_status_path(id: &str, token: &str) -> PathBuf {
+    exec_dir(id).join(format!("{token}.json"))
+}
+
+pub fn events_log_path() -> PathBuf {
+    data_root().join("events").join("events.ndjson")
+}
+
+pub fn shim_request_path(id: &str) -> PathBuf {
+    data_root().join("shim-requests").join(format!("{id}.json"))
+}
+
+/// Creates the runtime directory with mode 0755. Sockets inside it are 0660.
+pub fn ensure_runtime_dir() -> Result<PathBuf, VesselError> {
+    let directory = runtime_dir();
+    std::fs::create_dir_all(&directory).map_err(|error| {
+        VesselError::Filesystem(format!(
+            "cannot create runtime directory {}: {error}",
+            directory.display()
+        ))
+    })?;
+    Ok(directory)
+}
+
 /// Rootful data root, overridable with `VESSEL_ROOT` for development/tests.
 pub fn data_root() -> PathBuf {
     env::var_os("VESSEL_ROOT")
@@ -61,6 +131,24 @@ pub fn containers_dir() -> PathBuf {
     data_root().join("containers")
 }
 
+pub fn network_dir() -> PathBuf {
+    data_root().join("networks")
+}
+
+pub fn network_state_path() -> PathBuf {
+    network_dir().join("bridge.json")
+}
+
+/// State file for a user-defined network. The caller validates the name.
+pub fn user_network_path(name: &str) -> PathBuf {
+    network_dir().join(format!("{name}.json"))
+}
+
+/// Generated `/etc/hosts` content for a user-defined network.
+pub fn network_hosts_path(name: &str) -> PathBuf {
+    network_dir().join(format!("{name}.hosts"))
+}
+
 pub fn container_dir(id: &str) -> PathBuf {
     containers_dir().join(id)
 }
@@ -106,6 +194,9 @@ pub fn ensure_data_root() -> Result<PathBuf, VesselError> {
         blobs_dir(),
         layers_dir(),
         containers_dir(),
+        network_dir(),
+        data_root().join("events"),
+        data_root().join("shim-requests"),
     ] {
         std::fs::create_dir_all(&directory).map_err(|error| {
             VesselError::Filesystem(format!(
@@ -130,20 +221,9 @@ pub fn resolve_rootfs(image: &str) -> Result<PathBuf, VesselError> {
         return canonical_rootfs(&primary, &root, image);
     }
 
-    if root == Path::new("/var/lib/vessel") {
-        if let Some(home) = env::var_os("HOME") {
-            let legacy_root = PathBuf::from(home).join(".vessel");
-            let legacy = legacy_root.join("images").join(image).join("rootfs");
-            if legacy.is_dir() {
-                tracing::warn!(
-                    path = %legacy.display(),
-                    "using legacy ~/.vessel image store; set VESSEL_ROOT to silence this warning"
-                );
-                return canonical_rootfs(&legacy, &legacy_root, image);
-            }
-        }
-    }
-
+    // A hand-extracted `<data-root>/images/<name>/rootfs` is still accepted
+    // while the root, security and OCI suites migrate to `vessel import`.
+    // The old `~/.vessel` fallback was removed in phase 4.
     Err(VesselError::ImageNotFound(format!(
         "{image} (looked under {})",
         root.join("images").join(image).join("rootfs").display()

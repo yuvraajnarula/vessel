@@ -453,39 +453,51 @@ fn statfs_magic(path: &Path) -> std::io::Result<i64> {
 }
 
 fn classify_data_filesystem(magic: i64) -> (&'static str, Status, &'static str) {
+    // Phase 4 deliberately requires ext4. The kernel accepts overlayfs on
+    // other local filesystems, but the Vessel acceptance environment and the
+    // documented storage contract are ext4; doctor must fail loudly rather
+    // than let a container hit an overlay mount error later.
     match magic {
-        EXT4_SUPER_MAGIC => ("ext2/ext3/ext4", Status::Ok, ""),
-        0x5846_5342 => ("xfs", Status::Ok, ""),
-        0x9123_683E => ("btrfs", Status::Ok, ""),
+        EXT4_SUPER_MAGIC => ("ext4", Status::Ok, ""),
+        0x5846_5342 => (
+            "xfs",
+            Status::Fail,
+            "phase 4 requires ext4 for the data root; set VESSEL_ROOT to an ext4 filesystem",
+        ),
+        0x9123_683E => (
+            "btrfs",
+            Status::Fail,
+            "phase 4 requires ext4 for the data root; set VESSEL_ROOT to an ext4 filesystem",
+        ),
         0x0102_1994 => (
             "tmpfs",
-            Status::Warn,
-            "data will not survive a reboot; use a real disk for containers",
+            Status::Fail,
+            "phase 4 requires a persistent ext4 data root; tmpfs is not supported",
         ),
         0x794C_7630 => (
             "overlayfs",
-            Status::Warn,
-            "nested overlayfs can fail; prefer ext4/xfs/btrfs",
+            Status::Fail,
+            "nested overlayfs is not supported; use an ext4 filesystem",
         ),
         0x0102_1997 => (
             "9p (drvfs)",
             Status::Fail,
-            "overlayfs breaks on 9p/drvfs; move VESSEL_ROOT to a real Linux filesystem such as ext4",
+            "overlayfs breaks on 9p/drvfs; move VESSEL_ROOT to an ext4 Linux filesystem",
         ),
         0x6969 => (
             "nfs",
-            Status::Warn,
-            "overlayfs on NFS is unsupported; prefer a local filesystem",
+            Status::Fail,
+            "phase 4 requires a local ext4 data root; NFS is not supported",
         ),
         0x6573_5546 => (
             "fuse",
-            Status::Warn,
-            "overlayfs on FUSE may need fuse-overlayfs; prefer a local filesystem",
+            Status::Fail,
+            "phase 4 requires an ext4 data root; FUSE is not supported",
         ),
         _ => (
             "unknown",
-            Status::Warn,
-            "could not confirm overlayfs support; prefer ext4/xfs/btrfs",
+            Status::Fail,
+            "could not confirm ext4 for the data root",
         ),
     }
 }
@@ -524,13 +536,10 @@ mod tests {
 
     #[test]
     fn classifies_data_filesystems() {
-        assert_eq!(
-            classify_data_filesystem(EXT4_SUPER_MAGIC).0,
-            "ext2/ext3/ext4"
-        );
+        assert_eq!(classify_data_filesystem(EXT4_SUPER_MAGIC).0, "ext4");
         assert_eq!(classify_data_filesystem(0x0102_1997).1, Status::Fail);
-        assert_eq!(classify_data_filesystem(0x0102_1994).1, Status::Warn);
-        assert_eq!(classify_data_filesystem(0xDEAD_BEEF).1, Status::Warn);
+        assert_eq!(classify_data_filesystem(0x0102_1994).1, Status::Fail);
+        assert_eq!(classify_data_filesystem(0xDEAD_BEEF).1, Status::Fail);
     }
 
     #[test]

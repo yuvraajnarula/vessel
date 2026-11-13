@@ -118,13 +118,22 @@ pub struct ContainerSpec {
     pub cgroup_path: Option<PathBuf>,
     /// `libc::CLONE_*` namespace bits to unshare before forking PID 1.
     pub namespace_flags: i32,
+    /// Pause after creating the network namespace so the host can attach a
+    /// veth before the payload runs. Only the engine sets this; the OCI
+    /// runtime configures networking itself.
+    pub netns_gate: bool,
     /// OCI `linux.rootfsPropagation`. `None` uses Vessel's private default.
     pub rootfs_propagation: Option<MsFlags>,
     /// Mount a per-container OverlayFS at `rootfs` in the child mount
     /// namespace instead of bind-mounting an image rootfs writable.
     pub overlay: Option<OverlayMount>,
     pub mounts: MountPlan,
+    /// Extra bind mounts applied after the default Vessel mounts. Sources are
+    /// absolute host paths; the child reaches them through the old root.
+    pub extra_mounts: Vec<MountSpec>,
     pub masked_paths: Vec<PathBuf>,
+    /// Allocate a controlling terminal for the payload's stdio.
+    pub tty: bool,
     pub readonly_paths: Vec<PathBuf>,
     pub devices: Vec<DeviceSpec>,
     pub capabilities: CapabilitySpec,

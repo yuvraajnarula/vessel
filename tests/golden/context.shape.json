@@ -1,0 +1,204 @@
+{
+  "fields": {
+    "env": {
+      "items": [
+        {
+          "fields": {
+            "key": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "type": "array"
+    },
+    "exit": {
+      "fields": {
+        "code": {
+          "type": "null"
+        },
+        "detail": {
+          "type": "null"
+        },
+        "error_code": {
+          "type": "null"
+        },
+        "finished_at": {
+          "type": "null"
+        },
+        "oom_killed": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "null"
+        },
+        "restart_count": {
+          "type": "number"
+        },
+        "signal": {
+          "type": "null"
+        },
+        "started_at": {
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "id": {
+      "type": "string"
+    },
+    "image": {
+      "fields": {
+        "digest": {
+          "type": "null"
+        },
+        "reference": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "labels": {
+      "type": "map",
+      "values": {
+        "type": "string"
+      }
+    },
+    "logs": {
+      "fields": {
+        "count": {
+          "type": "number"
+        },
+        "cursor": {
+          "type": "number"
+        },
+        "dropped": {
+          "type": "number"
+        },
+        "lines": {
+          "items": [
+            {
+              "fields": {
+                "count": {
+                  "type": "number"
+                },
+                "stream": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "time": {
+                  "type": "number"
+                }
+              },
+              "type": "object"
+            }
+          ],
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "mounts": {
+      "items": [],
+      "type": "array"
+    },
+    "name": {
+      "type": "string"
+    },
+    "network": {
+      "type": "string"
+    },
+    "ports": {
+      "items": [],
+      "type": "array"
+    },
+    "resources": {
+      "fields": {
+        "cpu": {
+          "fields": {
+            "nr_throttled": {
+              "type": "number"
+            },
+            "throttled_usec": {
+              "type": "number"
+            },
+            "usage_usec": {
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "id": {
+          "type": "string"
+        },
+        "io": {
+          "fields": {
+            "read_bytes": {
+              "type": "number"
+            },
+            "write_bytes": {
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "memory": {
+          "fields": {
+            "cache": {
+              "type": "number"
+            },
+            "limit": {
+              "type": "null"
+            },
+            "usage": {
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "name": {
+          "type": "string"
+        },
+        "network": {
+          "fields": {
+            "rx_bytes": {
+              "type": "number"
+            },
+            "tx_bytes": {
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "pids": {
+          "fields": {
+            "current": {
+              "type": "number"
+            },
+            "limit": {
+              "type": "null"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "status": {
+      "type": "string"
+    },
+    "uptime_seconds": {
+      "type": "number"
+    }
+  },
+  "type": "object"
+}

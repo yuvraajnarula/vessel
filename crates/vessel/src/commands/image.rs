@@ -4,7 +4,9 @@ use std::fs::File;
 use std::io::{stdin, stdout};
 use std::path::Path;
 
-use vessel_image::archive::{import as import_archive, load as load_archive, save as save_archive};
+use vessel_image::archive::{
+    import as import_archive, load as load_archive, save_many as save_many_archive,
+};
 use vessel_image::pull::{pull, PullOptions};
 use vessel_image::store::ImageStore;
 use vessel_image::RegistryConfig;
@@ -38,15 +40,26 @@ pub fn list(digests: bool, json_output: bool) -> Result<()> {
             println!("REPOSITORY          TAG       IMAGE ID       CREATED        SIZE");
             return Ok(());
         }
-        println!("REPOSITORY          TAG       IMAGE ID       CREATED        SIZE");
+        println!("REPOSITORY                    TAG       IMAGE ID       CREATED        SIZE");
         for img in images {
-            let tag = img.reference.split(':').nth(1).unwrap_or("latest");
-            let repo = img.reference.split('/').next().unwrap_or(&img.reference);
-            let short_digest = &img.manifest_digest[7..19];
+            let display = img
+                .reference
+                .strip_prefix("docker.io/")
+                .unwrap_or(&img.reference);
+            let display = display.strip_prefix("library/").unwrap_or(display);
+            let (repo, tag) = match display.rsplit_once(':') {
+                Some((repo, tag)) if !tag.contains('/') => (repo, tag),
+                _ => (display, "latest"),
+            };
+            let short_digest = img
+                .manifest_digest
+                .strip_prefix("sha256:")
+                .map(|hex| &hex[..12.min(hex.len())])
+                .unwrap_or(&img.manifest_digest);
             let created = img.config.created.as_deref().unwrap_or("unknown");
             let size = format_bytes(img.size);
             println!(
-                "{:<20} {:<10} {:<12} {:<12} {}",
+                "{:<28} {:<10} {:<12} {:<12} {}",
                 repo, tag, short_digest, created, size
             );
         }
@@ -61,12 +74,7 @@ pub fn remove(images: &[String], force: bool, json_output: bool) -> Result<()> {
 
     for image in images {
         match store.remove(image) {
-            Ok(Some(_)) => removed.push(image.clone()),
-            Ok(None) => {
-                if !force {
-                    errors.push(format!("{image}: image is referenced by other tags"));
-                }
-            }
+            Ok(Some(_)) | Ok(None) => removed.push(image.clone()),
             Err(e) => {
                 if force {
                     continue;
@@ -216,47 +224,55 @@ pub fn inspect(images: &[String], json_output: bool) -> Result<()> {
 }
 
 pub fn save(images: &[String], output: Option<&str>, json_output: bool) -> Result<()> {
+    if json_output && output.is_none_or(|path| path == "-") {
+        anyhow::bail!(
+            "--json requires --output <file> so the archive and JSON do not share stdout"
+        );
+    }
     let store = ImageStore::open_default()?;
+    let mut records = Vec::new();
     let mut saved = Vec::new();
+    let mut errors = Vec::new();
 
     for image in images {
         match store.resolve(image) {
             Ok(record) => {
-                if let Some(path_str) = output.filter(|p| *p != "-") {
-                    let output_path = Path::new(path_str);
-                    save_archive(&store, &record, output_path)?;
-                } else {
-                    // Write to stdout by creating a temp file first
-                    let temp_path = std::env::temp_dir()
-                        .join(format!("vessel-save-{}.tar", std::process::id()));
-                    save_archive(&store, &record, &temp_path)?;
-                    let mut file = File::open(&temp_path)?;
-                    std::io::copy(&mut file, &mut stdout())?;
-                    let _ = std::fs::remove_file(&temp_path);
-                }
+                records.push(record);
                 saved.push(image.clone());
             }
-            Err(e) => {
+            Err(error) => {
                 if json_output {
-                    eprintln!(
-                        "{}",
-                        serde_json::to_string(&json!({
-                            "error": {
-                                "code": e.code(),
-                                "message": format!("{image}: {e}"),
-                            }
-                        }))?
-                    );
+                    errors.push(json!({
+                        "image": image,
+                        "code": error.code(),
+                        "message": error.to_string(),
+                    }));
                 } else {
-                    eprintln!("{image}: {e}");
+                    eprintln!("{image}: {error}");
                 }
             }
         }
     }
 
+    if !records.is_empty() {
+        if let Some(path_str) = output.filter(|path| *path != "-") {
+            save_many_archive(&store, &records, Path::new(path_str))?;
+        } else {
+            let temp_path =
+                std::env::temp_dir().join(format!("vessel-save-{}.tar", std::process::id()));
+            save_many_archive(&store, &records, &temp_path)?;
+            let mut file = File::open(&temp_path)?;
+            std::io::copy(&mut file, &mut stdout())?;
+            let _ = std::fs::remove_file(&temp_path);
+        }
+    }
+
     if json_output {
-        let output = json!({ "saved": saved });
-        eprintln!("{}", serde_json::to_string(&output)?);
+        let output = json!({ "saved": saved, "errors": errors });
+        println!("{}", serde_json::to_string(&output)?);
+    }
+    if !errors.is_empty() && saved.is_empty() {
+        anyhow::bail!("no images were saved");
     }
     Ok(())
 }

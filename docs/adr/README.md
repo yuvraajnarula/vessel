@@ -14,3 +14,5 @@ Keep entries short. Number monotonically.
 | [0007](0007-state-store-and-cgroup-driver.md) | JSON state store and the cgroupfs driver | Accepted |
 | [0008](0008-isolation-and-security-defaults.md) | Isolation and security defaults | Accepted |
 | [0009](0009-oci-runtime-interface.md) | OCI runtime interface | Accepted |
+| [0010](0010-image-store-and-overlayfs.md) | Image store and per-container overlayfs | Accepted |
+| [0011](0011-daemon-shim-supervision.md) | Daemon plus one shim per container | Accepted |

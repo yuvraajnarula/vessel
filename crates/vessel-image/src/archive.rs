@@ -6,7 +6,8 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use serde::Deserialize;
@@ -83,23 +84,34 @@ struct Rootfs {
 }
 
 pub fn save(store: &ImageStore, image: &ImageRecord, output: &Path) -> Result<(), VesselError> {
-    let manifest = fs::read(store.blob_path(&image.manifest_digest)?)?;
-    let config = fs::read(store.blob_path(&image.config_digest)?)?;
-    let mut blobs = BTreeSet::new();
-    blobs.insert(image.manifest_digest.clone());
-    blobs.insert(image.config_digest.clone());
-    for layer in &image.layers {
-        blobs.insert(layer.digest.clone());
-    }
+    save_many(store, std::slice::from_ref(image), output)
+}
 
-    let index = json!({
-        "schemaVersion": 2,
-        "manifests": [{
+pub fn save_many(
+    store: &ImageStore,
+    images: &[ImageRecord],
+    output: &Path,
+) -> Result<(), VesselError> {
+    let mut blobs = BTreeSet::new();
+    let mut manifests = Vec::with_capacity(images.len());
+    for image in images {
+        let manifest = fs::read(store.blob_path(&image.manifest_digest)?)?;
+        blobs.insert(image.manifest_digest.clone());
+        blobs.insert(image.config_digest.clone());
+        for layer in &image.layers {
+            blobs.insert(layer.digest.clone());
+        }
+        manifests.push(json!({
             "mediaType": "application/vnd.oci.image.manifest.v1+json",
             "digest": image.manifest_digest,
             "size": manifest.len(),
             "annotations": { "org.opencontainers.image.ref.name": image.reference }
-        }]
+        }));
+    }
+
+    let index = json!({
+        "schemaVersion": 2,
+        "manifests": manifests
     });
     let index_bytes = serde_json::to_vec_pretty(&index)
         .map_err(|error| VesselError::Internal(format!("cannot encode index: {error}")))?;
@@ -108,7 +120,9 @@ pub fn save(store: &ImageStore, image: &ImageRecord, output: &Path) -> Result<()
         .map_err(|error| VesselError::Internal(format!("cannot encode layout: {error}")))?;
 
     if let Some(parent) = output.parent() {
-        fs::create_dir_all(parent)?;
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
     }
     let file = File::create(output)?;
     let mut builder = tar::Builder::new(file);
@@ -120,7 +134,6 @@ pub fn save(store: &ImageStore, image: &ImageRecord, output: &Path) -> Result<()
         builder.append_path_with_name(&path, format!("blobs/sha256/{hex}"))?;
     }
     builder.finish()?;
-    let _ = config;
     Ok(())
 }
 
@@ -276,7 +289,7 @@ pub fn import(
     let temp = paths::data_root().join(format!(".import-{}.tar", std::process::id()));
     let file = File::create(&temp)?;
     let mut builder = tar::Builder::new(file);
-    builder.append_dir_all(".", directory)?;
+    append_tree(&mut builder, directory)?;
     builder.finish()?;
     drop(builder);
 
@@ -370,14 +383,134 @@ fn read_archive_blob(root: &Path, digest: &str) -> Result<Vec<u8>, VesselError> 
     })
 }
 
+/// Archives a local directory without following symlinks. Hand-extracted
+/// rootfs trees commonly contain absolute symlinks and FIFOs; following a link
+/// would archive host files, and a broken link would abort the import.
+fn append_tree<W: Write>(builder: &mut tar::Builder<W>, root: &Path) -> Result<(), VesselError> {
+    let mut directories = vec![root.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        let entries = fs::read_dir(&directory).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot read import directory {}: {error}",
+                directory.display()
+            ))
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                VesselError::Filesystem(format!(
+                    "cannot read an entry in {}: {error}",
+                    directory.display()
+                ))
+            })?;
+            let path = entry.path();
+            let relative = match path.strip_prefix(root) {
+                Ok(relative) => relative,
+                Err(_) => {
+                    return Err(VesselError::Filesystem(format!(
+                        "import path {} escaped {}",
+                        path.display(),
+                        root.display()
+                    )))
+                }
+            };
+            let metadata = fs::symlink_metadata(&path).map_err(|error| {
+                VesselError::Filesystem(format!(
+                    "cannot inspect import path {}: {error}",
+                    path.display()
+                ))
+            })?;
+            let file_type = metadata.file_type();
+            if file_type.is_dir() {
+                append_metadata(
+                    builder,
+                    &path,
+                    relative,
+                    &metadata,
+                    tar::EntryType::Directory,
+                    None,
+                )?;
+                directories.push(path);
+            } else if file_type.is_file() {
+                append_metadata(
+                    builder,
+                    &path,
+                    relative,
+                    &metadata,
+                    tar::EntryType::Regular,
+                    None,
+                )?;
+            } else if file_type.is_symlink() {
+                let target = fs::read_link(&path).map_err(|error| {
+                    VesselError::Filesystem(format!(
+                        "cannot read symlink {}: {error}",
+                        path.display()
+                    ))
+                })?;
+                append_metadata(
+                    builder,
+                    &path,
+                    relative,
+                    &metadata,
+                    tar::EntryType::Symlink,
+                    Some(target.as_path()),
+                )?;
+            } else {
+                tracing::warn!(
+                    path = %path.display(),
+                    "skipping special file during image import"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn append_metadata<W: Write>(
+    builder: &mut tar::Builder<W>,
+    source: &Path,
+    name: &Path,
+    metadata: &fs::Metadata,
+    entry_type: tar::EntryType,
+    link: Option<&Path>,
+) -> Result<(), VesselError> {
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(entry_type);
+    header.set_mode(metadata.permissions().mode() & 0o7777);
+    header.set_uid(metadata.uid() as u64);
+    header.set_gid(metadata.gid() as u64);
+    header.set_mtime(metadata.mtime().max(0) as u64);
+    if let Some(link) = link {
+        header.set_link_name(link).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "invalid symlink target for {}: {error}",
+                source.display()
+            ))
+        })?;
+    }
+    if entry_type == tar::EntryType::Regular {
+        header.set_size(metadata.len());
+        header.set_cksum();
+        let mut file = File::open(source)?;
+        builder.append_data(&mut header, name, &mut file)?;
+    } else {
+        header.set_size(0);
+        header.set_cksum();
+        builder.append_data(&mut header, name, io::empty())?;
+    }
+    Ok(())
+}
+
 fn append_bytes<W: Write>(
     builder: &mut tar::Builder<W>,
     name: &str,
     bytes: &[u8],
 ) -> Result<(), VesselError> {
     let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Regular);
     header.set_size(bytes.len() as u64);
     header.set_mode(0o644);
+    header.set_uid(0);
+    header.set_gid(0);
     header.set_mtime(0);
     header.set_cksum();
     builder.append_data(&mut header, name, bytes)?;

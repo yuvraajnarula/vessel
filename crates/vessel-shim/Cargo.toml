@@ -5,5 +5,26 @@ edition.workspace = true
 description.workspace = true
 license.workspace = true
 
+[lib]
+name = "vessel_shim"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vessel-shim"
+path = "src/main.rs"
+
+[dependencies]
+vessel-core = { path = "../vessel-core" }
+vessel-engine = { path = "../vessel-engine" }
+vessel-runtime = { path = "../vessel-runtime" }
+anyhow.workspace = true
+clap.workspace = true
+libc.workspace = true
+nix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
 [lints]
 workspace = true

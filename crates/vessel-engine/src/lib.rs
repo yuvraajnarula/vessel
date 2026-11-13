@@ -3,5 +3,5 @@
 pub mod engine;
 pub mod store;
 
-pub use engine::{run, Engine, RunOptions};
+pub use engine::{run, Engine, Prepared, RunOptions, Running};
 pub use store::ContainerStore;

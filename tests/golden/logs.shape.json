@@ -1,0 +1,39 @@
+{
+  "fields": {
+    "count": {
+      "type": "number"
+    },
+    "cursor": {
+      "type": "number"
+    },
+    "dropped": {
+      "type": "number"
+    },
+    "lines": {
+      "items": [
+        {
+          "fields": {
+            "count": {
+              "type": "number"
+            },
+            "stream": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "time": {
+              "type": "number"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "type": "array"
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}

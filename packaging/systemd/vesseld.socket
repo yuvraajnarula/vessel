@@ -1,0 +1,13 @@
+[Unit]
+Description=Vessel container daemon socket
+Documentation=https://github.com/vessel-project/vessel
+
+[Socket]
+ListenStream=/run/vessel/vessel.sock
+SocketMode=0660
+SocketGroup=vessel
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

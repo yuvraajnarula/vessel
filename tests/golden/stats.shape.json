@@ -1,0 +1,72 @@
+{
+  "fields": {
+    "cpu": {
+      "fields": {
+        "nr_throttled": {
+          "type": "number"
+        },
+        "throttled_usec": {
+          "type": "number"
+        },
+        "usage_usec": {
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "id": {
+      "type": "string"
+    },
+    "io": {
+      "fields": {
+        "read_bytes": {
+          "type": "number"
+        },
+        "write_bytes": {
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "memory": {
+      "fields": {
+        "cache": {
+          "type": "number"
+        },
+        "limit": {
+          "type": "null"
+        },
+        "usage": {
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "name": {
+      "type": "string"
+    },
+    "network": {
+      "fields": {
+        "rx_bytes": {
+          "type": "number"
+        },
+        "tx_bytes": {
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "pids": {
+      "fields": {
+        "current": {
+          "type": "number"
+        },
+        "limit": {
+          "type": "null"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "type": "object"
+}

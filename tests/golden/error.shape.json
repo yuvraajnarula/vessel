@@ -1,0 +1,20 @@
+{
+  "fields": {
+    "error": {
+      "fields": {
+        "code": {
+          "type": "string"
+        },
+        "details": {
+          "fields": {},
+          "type": "object"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "type": "object"
+}

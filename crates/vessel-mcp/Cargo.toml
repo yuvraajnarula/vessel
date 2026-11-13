@@ -5,5 +5,14 @@ edition.workspace = true
 description.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "vessel-mcp"
+path = "src/main.rs"
+
+[dependencies]
+vessel-core = { path = "../vessel-core" }
+anyhow.workspace = true
+serde_json.workspace = true
+
 [lints]
 workspace = true

@@ -8,14 +8,18 @@ use tracing::Level;
 use tracing_subscriber::EnvFilter;
 
 use vessel_core::caps;
-use vessel_core::config::{CgroupLimits, ContainerSecurity, SeccompPolicy};
+use vessel_core::config::{
+    BindMount, CgroupLimits, ContainerSecurity, NetworkMode, PortMapping, PortProtocol,
+    RestartPolicy, SeccompPolicy,
+};
 use vessel_core::error::{VesselError, E_INTERNAL};
 use vessel_core::units::{parse_cpus, parse_memory_swap, parse_size};
 
 mod cli;
+mod client;
 mod commands;
 
-use cli::{Cli, Commands, ImageCommands};
+use cli::{Cli, Commands, DaemonCommands, ImageCommands};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -56,6 +60,17 @@ fn dispatch(cli: Cli) -> Result<i32> {
             hostname,
             no_init,
             remove,
+            detach,
+            tty,
+            network,
+            volume,
+            publish,
+            label,
+            restart,
+            env,
+            workdir,
+            user,
+            entrypoint,
             memory,
             memory_swap,
             cpus,
@@ -86,16 +101,158 @@ fn dispatch(cli: Cli) -> Result<i32> {
                 privileged,
                 time_namespace,
             )?;
+            let restart = RestartPolicy::parse(&restart)?;
+            let (network, network_name) = parse_network(&network)?;
+            let mounts = parse_volumes(&volume)?;
+            let ports = parse_ports(&publish)?;
+            let labels = vessel_core::labels::parse_all(&label)?;
             Ok(commands::run::execute(
-                &image, name, hostname, no_init, remove, &command, limits, security,
+                &image,
+                name,
+                hostname,
+                no_init,
+                remove,
+                &env,
+                workdir,
+                user,
+                entrypoint,
+                &command,
+                limits,
+                security,
+                restart,
+                detach,
+                tty,
+                network,
+                network_name,
+                mounts,
+                ports,
+                labels,
+                json,
             )?)
         }
-        Commands::Pull { image, platform } => {
-            commands::pull::execute(&image, platform.as_deref())?;
+        Commands::Stop {
+            timeout,
+            containers,
+        } => {
+            commands::daemon_cmds::stop(&containers, timeout, json)?;
             Ok(0)
         }
-        Commands::Ps { all } => {
-            commands::ps::execute(all, json)?;
+        Commands::Kill { signal, containers } => {
+            commands::daemon_cmds::kill(&containers, &signal, json)?;
+            Ok(0)
+        }
+        Commands::Restart { containers } => {
+            commands::daemon_cmds::restart(&containers, json)?;
+            Ok(0)
+        }
+        Commands::Wait { containers } => {
+            commands::daemon_cmds::wait(&containers, json)?;
+            Ok(0)
+        }
+        Commands::Logs {
+            container,
+            follow,
+            tail,
+            since,
+            until,
+            grep,
+            errors_only,
+            max_bytes,
+            since_cursor,
+            filter,
+            timestamps,
+        } => {
+            commands::daemon_cmds::logs(
+                &container,
+                follow,
+                tail,
+                since,
+                until,
+                grep.as_deref(),
+                errors_only,
+                max_bytes,
+                since_cursor,
+                commands::filter::label(&filter)?.as_deref(),
+                timestamps,
+                json,
+            )?;
+            Ok(0)
+        }
+        Commands::Stats {
+            container,
+            no_stream,
+        } => {
+            commands::observe::stats(&container, no_stream, json)?;
+            Ok(0)
+        }
+        Commands::Context {
+            container,
+            tail,
+            since_cursor,
+            errors_only,
+            max_bytes,
+        } => {
+            commands::observe::context(
+                &container,
+                tail,
+                since_cursor,
+                errors_only,
+                max_bytes,
+                json,
+            )?;
+            Ok(0)
+        }
+        Commands::Events {
+            since_seq,
+            follow,
+            filter,
+        } => {
+            commands::daemon_cmds::events(
+                since_seq,
+                follow,
+                commands::filter::label(&filter)?.as_deref(),
+                json,
+            )?;
+            Ok(0)
+        }
+        Commands::Top { container } => {
+            commands::daemon_cmds::top(&container, json)?;
+            Ok(0)
+        }
+        Commands::Exec {
+            container,
+            interactive,
+            tty,
+            env,
+            user,
+            workdir,
+            command,
+        } => commands::exec::exec(
+            &container,
+            interactive,
+            tty,
+            &env,
+            user,
+            workdir,
+            &command,
+            json,
+        ),
+        Commands::Attach {
+            container,
+            no_stdin,
+        } => commands::exec::attach(&container, no_stdin, json),
+        Commands::Daemon { command } => match command {
+            DaemonCommands::Start => commands::daemon_cmds::daemon_start(json),
+            DaemonCommands::Stop => commands::daemon_cmds::daemon_stop(json),
+            DaemonCommands::Status => commands::daemon_cmds::daemon_status(json),
+        },
+        Commands::Network { command } => commands::network::execute(command, json),
+        Commands::Pull { image, platform } => {
+            commands::pull::execute(&image, platform.as_deref(), json)?;
+            Ok(0)
+        }
+        Commands::Ps { all, filter } => {
+            commands::ps::execute(all, &filter, json)?;
             Ok(0)
         }
         Commands::Inspect { container } => {
@@ -104,6 +261,26 @@ fn dispatch(cli: Cli) -> Result<i32> {
         }
         Commands::Rm { force, containers } => {
             commands::rm::execute(&containers, force, json)?;
+            Ok(0)
+        }
+        Commands::Images { digests } => {
+            commands::image::list(digests, json)?;
+            Ok(0)
+        }
+        Commands::Rmi { force, images } => {
+            commands::image::remove(&images, force, json)?;
+            Ok(0)
+        }
+        Commands::Save { output, images } => {
+            commands::image::save(&images, output.as_deref(), json)?;
+            Ok(0)
+        }
+        Commands::Load { input } => {
+            commands::image::load(input.as_deref(), json)?;
+            Ok(0)
+        }
+        Commands::Import { source, reference } => {
+            commands::image::import(&source, &reference, json)?;
             Ok(0)
         }
         Commands::Doctor => Ok(if commands::doctor::execute(json)? {
@@ -144,6 +321,113 @@ fn dispatch(cli: Cli) -> Result<i32> {
     }
 }
 
+fn parse_network(value: &str) -> Result<(NetworkMode, Option<String>)> {
+    match value {
+        "bridge" | "default" => Ok((NetworkMode::Bridge, None)),
+        "host" => Ok((NetworkMode::Host, None)),
+        "none" => Ok((NetworkMode::None, None)),
+        other => Ok((NetworkMode::Bridge, Some(other.to_string()))),
+    }
+}
+
+/// Parses `SOURCE:DEST[:ro]`. Sources must exist now; the daemon applies the
+/// admission policy, so this only rejects malformed input.
+fn parse_volumes(values: &[String]) -> Result<Vec<BindMount>> {
+    let mut mounts = Vec::new();
+    for value in values {
+        let mut parts = value.splitn(3, ':');
+        let source = parts.next().unwrap_or_default();
+        let destination = parts.next().unwrap_or_default();
+        let options = parts.next().unwrap_or_default();
+        if source.is_empty() || destination.is_empty() {
+            return Err(VesselError::InvalidArgument(format!(
+                "volume {value:?} must be SOURCE:DEST[:ro]"
+            ))
+            .into());
+        }
+        if !destination.starts_with('/') {
+            return Err(VesselError::InvalidArgument(format!(
+                "volume destination {destination:?} must be absolute"
+            ))
+            .into());
+        }
+        let read_only = options.split(',').any(|option| option.trim() == "ro");
+        mounts.push(BindMount {
+            source: PathBuf::from(source),
+            destination: PathBuf::from(destination),
+            read_only,
+        });
+    }
+    Ok(mounts)
+}
+
+fn parse_ports(values: &[String]) -> Result<Vec<PortMapping>> {
+    values.iter().map(|value| parse_port(value)).collect()
+}
+
+fn parse_port(value: &str) -> Result<PortMapping> {
+    let (address, protocol) = match value.split_once('/') {
+        Some((address, protocol)) => {
+            let protocol = match protocol.to_ascii_lowercase().as_str() {
+                "tcp" => PortProtocol::Tcp,
+                "udp" => PortProtocol::Udp,
+                other => {
+                    return Err(VesselError::InvalidArgument(format!(
+                        "unknown port protocol {other:?} in {value:?}"
+                    ))
+                    .into())
+                }
+            };
+            (address, protocol)
+        }
+        None => (value, PortProtocol::Tcp),
+    };
+    let parts: Vec<&str> = address.split(':').collect();
+    let (host_ip, host, container) = match parts.as_slice() {
+        [container] => (None, None, *container),
+        [host, container] => (None, Some(*host), *container),
+        [ip, host, container] => (Some(*ip), Some(*host), *container),
+        _ => {
+            return Err(VesselError::InvalidArgument(format!(
+                "port mapping {value:?} must be [ip:]host:container[/proto]"
+            ))
+            .into())
+        }
+    };
+    let container_port = parse_port_number(container, value)?;
+    let host_port = match host {
+        Some(host) => parse_port_number(host, value)?,
+        None => container_port,
+    };
+    let host_ip = match host_ip {
+        Some(ip) => {
+            let parsed: std::net::Ipv4Addr = ip.parse().map_err(|_| {
+                VesselError::InvalidArgument(format!("invalid host IP {ip:?} in {value:?}"))
+            })?;
+            Some(parsed.to_string())
+        }
+        None => None,
+    };
+    Ok(PortMapping {
+        host_ip,
+        host_port,
+        container_port,
+        protocol,
+    })
+}
+
+fn parse_port_number(value: &str, mapping: &str) -> Result<u16> {
+    let port = value.parse::<u16>().map_err(|_| {
+        VesselError::InvalidArgument(format!("invalid port {value:?} in {mapping:?}"))
+    })?;
+    if port == 0 {
+        return Err(
+            VesselError::InvalidArgument(format!("port must not be zero in {mapping:?}")).into(),
+        );
+    }
+    Ok(port)
+}
+
 fn parse_limits(
     memory: Option<&str>,
     memory_swap: Option<&str>,
@@ -176,7 +460,9 @@ fn parse_security(
         Some(path) if !path.is_empty() => SeccompPolicy::Profile {
             path: PathBuf::from(path),
         },
-        Some(_) => anyhow::bail!("seccomp policy name is empty"),
+        Some(_) => {
+            return Err(VesselError::InvalidArgument("seccomp policy name is empty".into()).into())
+        }
     };
     Ok(ContainerSecurity {
         capabilities,

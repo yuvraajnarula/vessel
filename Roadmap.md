@@ -32,6 +32,7 @@ Task IDs look like `3.4` (phase 3, task 4). Tick the checkbox only when the acce
 - `systemd=true` in `/etc/wsl.conf`, and `systemctl is-system-running` reports `running`. Socket activation is available.
 - cgroup v2 is mounted (`cgroup2fs`). Available controllers: `cpuset cpu io memory hugetlb pids rdma`.
 - `/proc/sys/user/max_user_namespaces` is 30411, so user namespaces are enabled in the kernel. The earlier note "rootless blocked by WSL2" is **unproven**; phase 10 re-diagnoses it.
+- WSL 2 keeps a systemd distro running with no client terminal open: verified 2026-11-13 with WSL 2.7.10 and no `.wslconfig` (10-minute idle window, daemon and container PIDs unchanged).
 
 **Repo state**
 - Present: `cli.rs` (run/pull/ps/images), `commands/run.rs` (UTS+PID+mount namespaces, chroot, `/proc`, `/dev` via devtmpfs, `/tmp`), `error.rs` (`VesselError`, unused), `commands/pull.rs` (stub), `runtime/mod.rs` (**empty**).
@@ -228,14 +229,14 @@ vessel run alpine sh -c 'grep -E "NoNewPrivs|CapEff" /proc/self/status'   # NoNe
 
 **Goal:** `vessel pull alpine && vessel run alpine` works end to end with no manual rootfs; containers can't corrupt each other.
 
-- [ ] 4.1 Reference parsing with the `oci-client` crate (`alpine` becomes `docker.io/library/alpine:latest`). Anonymous Docker Hub token auth; registry credentials from a config file; configurable mirrors.
-- [ ] 4.2 Pull manifest or index; select the host platform (`linux/amd64` or `linux/arm64`); handle both Docker v2 manifest lists and OCI indexes.
-- [ ] 4.3 **Content-addressed store** `/var/lib/vessel/content/sha256/<digest>`: parallel layer downloads, streaming digest verification (compressed digest **and** diffID after decompression), resume partial downloads (HTTP range), support gzip **and zstd**.
-- [ ] 4.4 **Safe unpack** into `/var/lib/vessel/layers/<chainID>/`: reject absolute paths and `..`; never follow symlinks outside the layer; apply whiteouts (`.wh.<name>`) and opaque dirs (`.wh..wh..opq`); preserve uid/gid, modes, hardlinks and xattrs. Treat this as hostile input: add a `cargo-fuzz` target for the tar handling.
-- [ ] 4.5 Parse the image config: merge `Entrypoint`, `Cmd`, `Env`, `WorkingDir`, `User` with run flags (`--entrypoint`, `-e`, `-w`, `-u`).
-- [ ] 4.6 **OverlayFS per container:** read-only image layers as `lowerdir`, a per-container `upper`/`work`, merged mount. Watch the `mount(2)` data size limit (one page) when stacking many layers: use the new mount API (`fsconfig`/`fsmount`) or relative paths. Require ext4 for the data root and have `vessel doctor` fail loudly otherwise.
-- [ ] 4.7 `vessel images`, `vessel rmi`, `vessel image prune`, `vessel image inspect`; `vessel save`/`load` (OCI archive) so images built elsewhere can be imported; `vessel import <dir>` for hand-made rootfs directories (replaces the manual `~/.vessel` flow).
-- [ ] 4.8 Remove the container's overlay dirs on `rm`.
+- [x] 4.1 Reference parsing with the `oci-client` crate (`alpine` becomes `docker.io/library/alpine:latest`). Anonymous Docker Hub token auth; registry credentials from a config file; configurable mirrors.
+- [x] 4.2 Pull manifest or index; select the host platform (`linux/amd64` or `linux/arm64`); handle both Docker v2 manifest lists and OCI indexes.
+- [x] 4.3 **Content-addressed store** `/var/lib/vessel/content/sha256/<digest>`: parallel layer downloads, streaming digest verification (compressed digest **and** diffID after decompression), resume partial downloads (HTTP range), support gzip **and zstd**.
+- [x] 4.4 **Safe unpack** into `/var/lib/vessel/layers/<chainID>/`: reject absolute paths and `..`; never follow symlinks outside the layer; apply whiteouts (`.wh.<name>`) and opaque dirs (`.wh..wh..opq`); preserve uid/gid, modes, hardlinks and xattrs. Treat this as hostile input: add a `cargo-fuzz` target for the tar handling.
+- [x] 4.5 Parse the image config: merge `Entrypoint`, `Cmd`, `Env`, `WorkingDir`, `User` with run flags (`--entrypoint`, `-e`, `-w`, `-u`).
+- [x] 4.6 **OverlayFS per container:** read-only image layers as `lowerdir`, a per-container `upper`/`work`, merged mount. Watch the `mount(2)` data size limit (one page) when stacking many layers: use the new mount API (`fsconfig`/`fsmount`) or relative paths. Require ext4 for the data root and have `vessel doctor` fail loudly otherwise.
+- [x] 4.7 `vessel images`, `vessel rmi`, `vessel image prune`, `vessel image inspect`; `vessel save`/`load` (OCI archive) so images built elsewhere can be imported; `vessel import <dir>` for hand-made rootfs directories (replaces the manual `~/.vessel` flow).
+- [x] 4.8 Remove the container's overlay dirs on `rm`.
 
 **Acceptance:**
 ```bash
@@ -249,26 +250,36 @@ vessel pull doesnotexist-xyz # exit 125, E_IMAGE_NOT_FOUND
 # Fuzz target runs 10 minutes with no crash.
 ```
 
+Validated 2026-11-13: `tests/images/run.sh` passed every check (including
+HTTP-range resume, save/load, import and concurrent containers); the unpack
+fuzz target completed 178,017 runs in 601 seconds with no crash; the root,
+security and OCI suites also passed.
+
 ---
 
 ## Phase 5: Daemon, shim, background operation
 
 **Goal:** containers run in the background, survive the CLI and the daemon, and nothing needs a desktop app.
 
-- [ ] 5.1 **`vessel-shim`** (static, single-threaded, `epoll`; links `vessel-runtime`):
+- [x] 5.1 **`vessel-shim`** (static, single-threaded, `epoll`; links `vessel-runtime`):
+  *Implemented: setsid, subreaper, creation/ownership, JSONL logs with rotation, control socket (status/stop/kill/restart/exec/attach/resize), per-session unix sockets, PTY console for `-t`, exec via `setns`, state and events, restart policy.*
   - Detach with `setsid`; register as child subreaper (`PR_SET_CHILD_SUBREAPER`).
   - Perform container creation, then own the container process: stdio pipes or a PTY, exit status.
   - Write a timestamped log file (JSON lines: time, stream, text) with rotation and a size cap.
   - Expose a control socket `/run/vessel/<id>/shim.sock` for attach, resize, signal, exec, status.
   - On exit: atomically update `state.json` (exit code, signal, `oom_killed`, finish time), then append an event.
-- [ ] 5.2 **`vesseld`:** HTTP+JSON over `/run/vessel/vessel.sock`, versioned under `/v1`. Socket mode `0660`, group `vessel`. On start, **reconcile**: scan state, reconnect to live shims, mark vanished ones dead.
-- [ ] 5.3 **systemd units:** `vesseld.socket` (socket activation) plus `vesseld.service` with `Delegate=yes`, and settings so a daemon stop or restart does **not** kill shims (e.g. `KillMode=process`; verify, and if systemd still kills them, give each shim its own scope). `vessel daemon start|stop|status` as a fallback for systems without systemd. `vessel doctor` reports whether activation works.
-- [ ] 5.4 **Idle exit:** `vesseld` exits after a configurable idle period, except while any container has a restart policy or healthcheck.
-- [ ] 5.5 **Event log:** append-only NDJSON with a monotonic `seq`; `GET /v1/events?since=<seq>` streams ndjson. Events: `create start die oom restart health stop kill destroy pull`.
-- [ ] 5.6 CLI becomes a thin API client: `run -d`, `ps`, `stop` (SIGTERM, grace period, SIGKILL), `kill`, `rm`, `restart`, `wait`, `inspect`, `logs [-f] [--since] [--tail] [--timestamps]`, `exec [-it]`, `attach`, `top`. Foreground `run` streams logs and returns the exit code as in phase 1. TTY support (`-t`) with window-size propagation.
-- [ ] 5.7 **Restart policies:** `no | on-failure[:max] | always | unless-stopped`, exponential backoff starting at 100 ms and doubling up to one minute, reset after the container has run 10 s. Policies are re-applied at daemon start (this is also what restarts containers after a WSL boot).
-- [ ] 5.8 **Minimal admission policy now** (the full engine is phase 9): socket permissions, `SO_PEERCRED` logging of every request, and **default-deny** for `--privileged`, host network, and bind mounts of `/`, `/etc`, `/var/run`, `/proc`, `/sys` and the daemon's own data root.
-- [ ] 5.9 **WSL2 persistence test:** close every terminal and confirm daemon and containers are still alive after N minutes. If not, document the `.wslconfig` / scheduled-task workaround (section 3).
+- [x] 5.2 **`vesseld`:** HTTP+JSON over `/run/vessel/vessel.sock`, versioned under `/v1`. Socket mode `0660`, group `vessel`. On start, **reconcile**: scan state, reconnect to live shims, mark vanished ones dead.
+- [x] 5.3 **systemd units:**
+  *Verified on WSL 2026-11-13: units installed in `/etc/systemd/system`, binaries in `/usr/local/bin`, `vesseld.socket` enabled and active with `SocketGroup=vessel`. Stopping `vesseld.service` and then running `vessel daemon status` re-activated the daemon through the socket. Fixed two activation bugs: the daemon now skips the stale-socket check under `LISTEN_FDS`, and clears `O_NONBLOCK`/sets it on fd 3 because Tokio refuses to register systemd's blocking descriptor.* `vesseld.socket` (socket activation) plus `vesseld.service` with `Delegate=yes`, and settings so a daemon stop or restart does **not** kill shims (e.g. `KillMode=process`; verify, and if systemd still kills them, give each shim its own scope). `vessel daemon start|stop|status` as a fallback for systems without systemd. `vessel doctor` reports whether activation works.
+- [x] 5.4 **Idle exit:** `vesseld` exits after a configurable idle period, except while any container has a restart policy or healthcheck.
+- [x] 5.5 **Event log:** append-only NDJSON with a monotonic `seq`; `GET /v1/events?since=<seq>` streams ndjson. Events: `create start die oom restart health stop kill destroy pull`.
+- [x] 5.6 CLI becomes a thin API client:
+  *Implemented: `run -d [-t] [-v] [--network]`, `stop`, `kill`, `restart`, `wait`, `logs [-f] [--since] [--tail] [--timestamps]`, `exec [-it] [-e] [-u] [-w]`, `attach [--no-stdin]`, `top`, `events`, and daemon-backed creation. Session clients use raw termios, propagate `SIGWINCH` as resize requests, and return the exec exit code. Foreground `run` still owns its container in-process; `ps`/`inspect`/`rm` read the store directly.* `run -d`, `ps`, `stop` (SIGTERM, grace period, SIGKILL), `kill`, `rm`, `restart`, `wait`, `inspect`, `logs [-f] [--since] [--tail] [--timestamps]`, `exec [-it]`, `attach`, `top`. Foreground `run` streams logs and returns the exit code as in phase 1. TTY support (`-t`) with window-size propagation.
+- [x] 5.7 **Restart policies:** `no | on-failure[:max] | always | unless-stopped`, exponential backoff starting at 100 ms and doubling up to one minute, reset after the container has run 10 s. Policies are re-applied at daemon start (this is also what restarts containers after a WSL boot).
+- [x] 5.8 **Minimal admission policy now**
+  *Implemented: socket mode/group, `SO_PEERCRED` logging, default-deny for `--privileged`, `--network host` (`VESSEL_ALLOW_HOST_NETWORK=1` overrides) and bind sources at `/`, under `/etc`, `/proc`, `/sys`, `/dev`, `/run`, `/var/run`, `/boot`, `/root` or the data root (`VESSEL_ALLOW_SENSITIVE_MOUNTS=1` overrides).* (the full engine is phase 9): socket permissions, `SO_PEERCRED` logging of every request, and **default-deny** for `--privileged`, host network, and bind mounts of `/`, `/etc`, `/var/run`, `/proc`, `/sys` and the daemon's own data root.
+- [x] 5.9 **WSL2 persistence test:**
+  *Passed 2026-11-13 on WSL 2.7.10 / kernel 6.18.33.2 with no `.wslconfig`: a `--restart always` container kept the same PID (`104096`; payload `sleep 3600` PID `104099`), `started_at` and `restart_count: 0` across a 10-minute window (09:09:33-09:19:33Z) with no WSL terminal open. `vesseld` (PID `103757`), the shim tree and the container were unchanged, and a fresh `vessel exec` worked. WSL keeps the distro alive while systemd and the daemon run, so no `.wslconfig` or scheduled-task workaround is needed on this host.* close every terminal and confirm daemon and containers are still alive after N minutes. If not, document the `.wslconfig` / scheduled-task workaround (section 3).
 
 **Acceptance:**
 ```bash
@@ -291,15 +302,20 @@ Close all terminals for 10+ min (WSL2): containers still present.
 **Goal:** an agent can understand what is running and why it stopped using few tokens.
 
 - [ ] 6.1 `--json` on **every** command. One JSON document for single results; ndjson for streams. Add a golden-file test for each command's JSON shape; the shapes are a public contract.
+  *Implemented for the new surface: `stats`, `logs` (one document with `lines`/`truncated`/`cursor`, ndjson with `-f`), `context`, and the existing `ps`/`inspect`/`events`/`images`/`doctor`. Golden-file assertions are still missing.*
 - [ ] 6.2 Stable error codes and exit codes everywhere (section 2).
-- [ ] 6.3 **Exit diagnosis** in `state.json` and `inspect`: `exit_code`, `signal`, `oom_killed`, `reason` (`exited | signaled | oom | runtime_error | stopped_by_user`), `started_at`, `finished_at`, `restart_count`.
-- [ ] 6.4 `vessel stats [--no-stream] [--json]`: memory (usage, limit, cache), cpu (usage and throttling), pids, io, network, read from the cgroup files.
-- [ ] 6.5 **`vessel context <id|name>`**, one call returning: status and uptime, exit diagnosis, resource usage vs limits, health, restart count, image digest, ports, mounts, labels, **redacted** env, and the last N log lines. Flags: `--tail N`, `--errors-only`, `--since-cursor <c>` (returns only what changed since the previous call and a new cursor), `--max-bytes`.
-- [ ] 6.6 **Log views built for small contexts:** size caps with an explicit truncation marker and continuation cursor; collapse consecutive repeated lines into `line (x412)`; `--grep`; `--errors-only` (stderr plus a level regex); `--since`/`--until`.
-- [ ] 6.7 **Redaction:** env values whose names match `KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL` are masked in every output. Showing them requires an admin profile (phase 9).
-- [ ] 6.8 **Labels:** `--label k=v` on containers, filterable in `ps`, `events`, `logs`; agents tag containers with task IDs.
+- [x] 6.3 **Exit diagnosis** in `state.json` and `inspect`: `exit_code`, `signal`, `oom_killed`, `reason` (`exited | signaled | oom | runtime_error | stopped_by_user`), `started_at`, `finished_at`, `restart_count`.
+- [x] 6.4 `vessel stats [--no-stream] [--json]`: memory (usage, limit, cache), cpu (usage and throttling), pids, io, network, read from the cgroup files.
+- [x] 6.5 **`vessel context <id|name>`**, one call returning: status and uptime, exit diagnosis, resource usage vs limits, health, restart count, image digest, ports, mounts, labels, **redacted** env, and the last N log lines. Flags: `--tail N`, `--errors-only`, `--since-cursor <c>` (returns only what changed since the previous call and a new cursor), `--max-bytes`.
+  *Health (phase 8) and ports (phase 7) are empty placeholders until those items land; everything else, including labels, is implemented.*
+- [x] 6.6 **Log views built for small contexts:** size caps with an explicit truncation marker and continuation cursor; collapse consecutive repeated lines into `line (x412)`; `--grep`; `--errors-only` (stderr plus a level regex); `--since`/`--until`.
+- [x] 6.7 **Redaction:** env values whose names match `KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL` are masked in every output. Showing them requires an admin profile (phase 9).
+- [x] 6.8 **Labels:** `--label k=v` on containers, filterable in `ps`, `events`, `logs`; agents tag containers with task IDs.
+  *`vessel run --label KEY[=VALUE]` (repeatable, duplicate keys refused). `ps --filter label=...` reads the store directly; `events` and `logs` accept one label filter. Event filtering resolves labels against live container records, so events from already-removed containers are excluded when a filter is active.*
 - [ ] 6.9 **`vessel-mcp`** (stdio transport): tools `list_containers`, `inspect`, `logs`, `stats`, `context`, `events_since`, `exec`, `run`, `stop`, `rm`. Every call passes the caller's `Principal` through policy. Include a short tool-usage guide as the server instructions.
-- [ ] 6.10 Tracing in the daemon with request IDs; `VESSEL_LOG=json` for structured daemon logs.
+  *Started: the stdio JSON-RPC server implements `initialize`, `tools/list` and `tools/call` for `context`, `stats` and `logs`, with untrusted-output guidance in the descriptions and server instructions. The remaining tools and `Principal` forwarding arrive with the phase 9 policy layer.*
+- [x] 6.10 Tracing in the daemon with request IDs; `VESSEL_LOG=json` for structured daemon logs.
+  *Every request logs a monotonic `request_id`; `VESSEL_LOG_FORMAT=json` (or `VESSEL_LOG=json`) switches `tracing` to JSON.*
 
 **Acceptance:**
 ```bash
@@ -318,12 +334,12 @@ MCP client (e.g. a scripted stdio session) lists tools and calls `context` succe
 **Goal:** containers can talk to each other, the host and the internet, and be reached via published ports.
 
 - [ ] 7.1 Network modes: `bridge` (default), `host`, `none`, `container:<id>`.
-- [ ] 7.2 Bridge `vessel0` with a configurable subnet (default `10.89.0.0/16`, chosen to avoid Docker's 172.17 and WSL2's defaults); persisted IP allocation (IPAM); veth pairs; default route in the container.
-- [ ] 7.3 NAT/masquerade and forwarding using **nftables** (fall back to iptables if `vessel doctor` shows nft is unavailable on this kernel). Own a dedicated `vessel` table so cleanup is a single delete.
-- [ ] 7.4 Port publishing `-p [ip:]host:container[/proto]` via DNAT, plus a small userland proxy for `127.0.0.1` access. Check that Windows-side `localhost` forwarding works on WSL2.
-- [ ] 7.5 User-defined networks (`vessel network create|ls|rm|inspect`) with name resolution between containers: write `/etc/hosts` at first, later an embedded resolver in the daemon.
+- [x] 7.2 Bridge `vessel0` with a configurable subnet (default `10.89.0.0/16`, chosen to avoid Docker's 172.17 and WSL2's defaults); persisted IP allocation (IPAM); veth pairs; default route in the container.
+- [x] 7.3 NAT/masquerade and forwarding using **nftables** (fall back to iptables if `vessel doctor` shows nft is unavailable on this kernel). Own a dedicated `vessel` table so cleanup is a single delete.
+- [x] 7.4 Port publishing `-p [ip:]host:container[/proto]` via DNAT, plus a small userland proxy for `127.0.0.1` access. Check that Windows-side `localhost` forwarding works on WSL2.
+- [x] 7.5 User-defined networks (`vessel network create|ls|rm|inspect`) with name resolution between containers: write `/etc/hosts` at first, later an embedded resolver in the daemon.
 - [ ] 7.6 Implementation note: start by invoking `ip` and `nft`; wrap them behind a trait so phase 12 can swap in netlink without touching callers.
-- [ ] 7.7 Clean up on container removal and on daemon-startup reconciliation (leaked veths, rules, allocations).
+- [x] 7.7 Clean up on container removal and on daemon-startup reconciliation (leaked veths, rules, allocations).
 
 **Acceptance:**
 ```bash

@@ -1,6 +1,11 @@
+pub mod daemon_cmds;
 pub mod doctor;
+pub mod exec;
+pub mod filter;
 pub mod image;
 pub mod inspect;
+pub mod network;
+pub mod observe;
 pub mod ps;
 pub mod pull;
 pub mod rm;

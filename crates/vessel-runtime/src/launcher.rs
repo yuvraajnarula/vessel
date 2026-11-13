@@ -1,14 +1,14 @@
 //! Parent-side launcher: fork, wait, and read the child error pipe.
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::fcntl::OFlag;
 use nix::sys::signal::{kill, Signal};
-use nix::sys::wait::{waitpid, WaitStatus};
+use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
 use nix::unistd::{fork, pipe2, ForkResult, Pid};
 
 use vessel_core::error::VesselError;
@@ -41,6 +41,8 @@ pub struct ChildHandle {
     error_pipe: File,
     ready_pipe: File,
     status_pipe: File,
+    gate_pipe: File,
+    reaped: bool,
 }
 
 impl ChildHandle {
@@ -92,6 +94,20 @@ impl ChildHandle {
         self.wait_payload_ready()
     }
 
+    /// Waits until the setup child has created the network namespace and is
+    /// paused at the gate. Only used when `spec.netns_gate` is set.
+    pub fn wait_netns(&mut self) -> Result<(), VesselError> {
+        self.expect_status_line("container setup did not reach the network gate")
+    }
+
+    /// Releases the setup child to continue after the host finished attaching
+    /// the container network.
+    pub fn allow_network(&mut self) -> Result<(), VesselError> {
+        self.gate_pipe.write_all(b"go").map_err(|error| {
+            VesselError::RuntimeSetup(format!("cannot open network gate: {error}"))
+        })
+    }
+
     /// Waits until the init stub reaches the OCI create gate (before
     /// `createContainer` hooks and the root switch).
     pub fn wait_created(&mut self) -> Result<(), VesselError> {
@@ -118,13 +134,62 @@ impl ChildHandle {
     /// Waits for the container and returns its status. A setup failure written
     /// to the error pipe takes precedence over the exit status.
     pub fn wait(mut self) -> Result<Exit, VesselError> {
+        self.wait_blocking()
+    }
+
+    /// Blocks until the container exits, reusing a previous `try_wait` result
+    /// when one is already pending.
+    pub fn wait_blocking(&mut self) -> Result<Exit, VesselError> {
+        if let Some(exit) = self.try_wait()? {
+            return Ok(exit);
+        }
+        let exit = wait_for(self.pid)?;
+        self.reaped = true;
+        self.reap_result(exit)
+    }
+
+    /// Non-blocking exit check used by the shim's supervision loop.
+    pub fn try_wait(&mut self) -> Result<Option<Exit>, VesselError> {
+        if self.reaped {
+            return Ok(None);
+        }
+        loop {
+            match waitpid(self.pid, Some(WaitPidFlag::WNOHANG)) {
+                Ok(WaitStatus::StillAlive) => return Ok(None),
+                Ok(WaitStatus::Exited(_, code)) => {
+                    self.reaped = true;
+                    return self.reap_result(Exit { code, signal: None }).map(Some);
+                }
+                Ok(WaitStatus::Signaled(_, signal, _)) => {
+                    self.reaped = true;
+                    return self
+                        .reap_result(Exit {
+                            code: 128 + signal as i32,
+                            signal: Some(signal as i32),
+                        })
+                        .map(Some);
+                }
+                Ok(_) => continue,
+                Err(Errno::EINTR) => continue,
+                Err(error) => {
+                    return Err(VesselError::Internal(format!(
+                        "waitpid for {} failed: {error}",
+                        self.pid
+                    )))
+                }
+            }
+        }
+    }
+
+    /// Reads the setup error pipe and turns a child-reported failure into a
+    /// typed error. Must only run after the setup child has been reaped.
+    fn reap_result(&mut self, exit: Exit) -> Result<Exit, VesselError> {
         let mut error_bytes = Vec::new();
         self.error_pipe
             .read_to_end(&mut error_bytes)
             .map_err(|error| {
                 VesselError::Internal(format!("cannot read setup error pipe: {error}"))
             })?;
-        let exit = wait_for(self.pid)?;
         if let Some(error) = child::parse_child_error(&error_bytes) {
             return Err(error);
         }
@@ -164,6 +229,9 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
         pipe2(OFlag::O_CLOEXEC).map_err(|error| {
             VesselError::RuntimeSetup(format!("cannot create status pipe: {error}"))
         })?;
+    let (gate_read, gate_write): (OwnedFd, OwnedFd) = pipe2(OFlag::O_CLOEXEC).map_err(|error| {
+        VesselError::RuntimeSetup(format!("cannot create network gate pipe: {error}"))
+    })?;
 
     // SAFETY: fork is called on a single-threaded process; the child only runs
     // async-signal-safe setup code and never unwinds.
@@ -175,6 +243,7 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
             drop(write_fd);
             drop(ready_write);
             drop(status_write);
+            drop(gate_read);
             Ok(ChildHandle {
                 pid: child,
                 init_pid: None,
@@ -182,13 +251,16 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
                 error_pipe: File::from(read_fd),
                 ready_pipe: File::from(ready_read),
                 status_pipe: File::from(status_read),
+                gate_pipe: File::from(gate_write),
+                reaped: false,
             })
         }
         ForkResult::Child => {
             drop(read_fd);
             drop(ready_read);
             drop(status_read);
-            child::run(spec, write_fd, ready_write, status_write)
+            drop(gate_write);
+            child::run(spec, write_fd, ready_write, status_write, gate_read)
         }
     }
 }

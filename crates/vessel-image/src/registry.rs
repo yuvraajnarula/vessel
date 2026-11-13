@@ -44,6 +44,7 @@ impl RegistryClient {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(20))
             .timeout_read(Duration::from_secs(120))
+            .redirect_auth_headers(ureq::RedirectAuthHeaders::Never)
             .user_agent(USER_AGENT)
             .build();
         Ok(RegistryClient {
@@ -66,7 +67,7 @@ impl RegistryClient {
             self.repository,
             percent_encode_path(reference)
         );
-        let response = self.request(&path, Some(accept), None, true)?;
+        let response = self.request(&path, Some(accept), None, true, true)?;
         let header_digest = response.header("Docker-Content-Digest").map(str::to_string);
         let mut bytes = Vec::new();
         response
@@ -129,7 +130,7 @@ impl RegistryClient {
             self.repository,
             percent_encode_path(digest)
         );
-        let response = self.request(&path, None, None, true)?;
+        let response = self.request(&path, None, None, true, false)?;
         let mut bytes = Vec::new();
         response
             .into_reader()
@@ -174,7 +175,7 @@ impl RegistryClient {
             percent_encode_path(digest)
         );
         let range = (offset > 0).then(|| format!("bytes={offset}-"));
-        let response = match self.request(&path, None, range.as_deref(), true) {
+        let response = match self.request(&path, None, range.as_deref(), true, false) {
             Ok(response) => response,
             Err(VesselError::ImagePullFailed(message))
                 if message.contains("HTTP 416") && offset > 0 =>
@@ -183,7 +184,7 @@ impl RegistryClient {
                 let _ = fs::remove_file(partial);
                 offset = 0;
                 hasher = Sha256::new();
-                self.request(&path, None, None, true)?
+                self.request(&path, None, None, true, false)?
             }
             Err(error) => return Err(error),
         };
@@ -236,6 +237,7 @@ impl RegistryClient {
         accept: Option<&str>,
         range: Option<&str>,
         retry_auth: bool,
+        not_found_on_401: bool,
     ) -> Result<ureq::Response, VesselError> {
         let url = format!("{}{}", self.base, path);
         let mut last_error = None;
@@ -259,7 +261,7 @@ impl RegistryClient {
                             .unwrap_or_default()
                             .to_string();
                         self.authenticate(&challenge)?;
-                        return self.request_no_retry(path, accept, range);
+                        return self.request_no_retry(path, accept, range, not_found_on_401);
                     }
                     if status == 404 {
                         return Err(VesselError::ImageNotFound(format!(
@@ -306,6 +308,7 @@ impl RegistryClient {
         path: &str,
         accept: Option<&str>,
         range: Option<&str>,
+        not_found_on_401: bool,
     ) -> Result<ureq::Response, VesselError> {
         let url = format!("{}{}", self.base, path);
         let mut request = self.agent.get(&url);
@@ -326,9 +329,9 @@ impl RegistryClient {
                     .unwrap_or_else(|_| String::new())
                     .trim()
                     .to_string();
-                if status == 404 {
+                if status == 404 || (status == 401 && not_found_on_401) {
                     Err(VesselError::ImageNotFound(format!(
-                        "{} (registry returned 404)",
+                        "{} (registry returned HTTP {status})",
                         self.reference.whole()
                     )))
                 } else {

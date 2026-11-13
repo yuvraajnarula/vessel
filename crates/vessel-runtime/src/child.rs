@@ -85,6 +85,7 @@ pub fn run(
     error_pipe: OwnedFd,
     ready_pipe: OwnedFd,
     status_pipe: OwnedFd,
+    gate_pipe: OwnedFd,
 ) -> ! {
     // If the foreground CLI is killed, the container must not keep running
     // unsupervised (there is no shim until phase 5). This cascades to PID 1.
@@ -156,6 +157,29 @@ pub fn run(
             fail(
                 &error_pipe,
                 &VesselError::Network(format!("cannot bring up loopback: {error}")),
+            );
+        }
+    }
+
+    // The host attaches the container's veth while the setup child owns the
+    // network namespace. Block here until the launcher has finished, so the
+    // payload never races the network configuration.
+    if spec.netns_gate {
+        write_message(status_pipe.as_raw_fd(), b"netns\n");
+        let mut byte = [0_u8; 1];
+        loop {
+            // SAFETY: `byte` is a valid one-byte buffer and the descriptor is
+            // open for the lifetime of this call.
+            let read = unsafe { libc::read(gate_pipe.as_raw_fd(), byte.as_mut_ptr().cast(), 1) };
+            if read == 1 {
+                break;
+            }
+            if read < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            fail(
+                &error_pipe,
+                &VesselError::Network("network setup did not complete".into()),
             );
         }
     }
@@ -255,6 +279,19 @@ fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, status_pipe: OwnedFd, set
         fail(&error_pipe, &error);
     }
 
+    // A container started with -t owns a controlling terminal. The PTY slave
+    // is already fd 0/1/2; setsid makes PID 1 a session leader so job control
+    // and /dev/tty work inside the container.
+    if spec.tty {
+        // SAFETY: setsid and TIOCSCTTY take only integer arguments. A failure
+        // (for example when this process is already a group leader) is not
+        // fatal; isatty(0) still reports the PTY correctly.
+        unsafe {
+            libc::setsid();
+            libc::ioctl(0, libc::TIOCSCTTY, 0);
+        }
+    }
+
     if spec.no_init {
         exec_payload(spec, &error_pipe, Some(&status_pipe), start_fifo);
     }
@@ -347,14 +384,29 @@ macro_rules! fs_try {
 
 fn setup_overlay(overlay: &OverlayMount) -> Result<(), VesselError> {
     let relative = |path: &Path| -> Result<PathBuf, VesselError> {
-        match path.strip_prefix(&overlay.data_root) {
-            Ok(relative) => Ok(relative.to_path_buf()),
-            Err(_) => Err(VesselError::RuntimeSetup(format!(
-                "overlay path {} is outside the data root {}",
-                path.display(),
-                overlay.data_root.display()
-            ))),
+        let relative = match path.strip_prefix(&overlay.data_root) {
+            Ok(relative) => relative.to_path_buf(),
+            Err(_) => {
+                return Err(VesselError::RuntimeSetup(format!(
+                    "overlay path {} is outside the data root {}",
+                    path.display(),
+                    overlay.data_root.display()
+                )))
+            }
+        };
+        if relative.to_str().is_none()
+            || relative
+                .as_os_str()
+                .as_bytes()
+                .iter()
+                .any(|byte| matches!(byte, b':' | b',' | b'\n'))
+        {
+            return Err(VesselError::RuntimeSetup(format!(
+                "overlay path {} contains a character that is not safe in mount options",
+                path.display()
+            )));
         }
+        Ok(relative)
     };
 
     if overlay.lowerdirs.is_empty() {
@@ -490,6 +542,15 @@ fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
             if let Err(error) = setup_oci_mounts(mounts, &old_root) {
                 return Err(error);
             }
+        }
+    }
+
+    // Explicit bind mounts from the run flags. They are applied after the
+    // default mounts so a shared /tmp or /dev cannot shadow them, and before
+    // the old root is detached because host sources are reached through it.
+    if !spec.extra_mounts.is_empty() {
+        if let Err(error) = setup_oci_mounts(&spec.extra_mounts, &old_root) {
+            return Err(error);
         }
     }
 

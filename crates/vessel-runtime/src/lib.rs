@@ -5,9 +5,12 @@
 
 pub mod cgroup;
 pub mod child;
+pub mod exec;
 pub mod hooks;
 pub mod launcher;
 pub mod mounts;
+pub mod network;
+pub mod portproxy;
 pub mod process;
 pub mod rootfs;
 pub mod seccomp;

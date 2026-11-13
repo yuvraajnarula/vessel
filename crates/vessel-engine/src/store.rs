@@ -23,6 +23,7 @@ const CONFIG_FILE: &str = "config.json";
 const STATE_FILE: &str = "state.json";
 const LOCK_FILE: &str = "lock";
 
+#[derive(Clone)]
 pub struct ContainerStore {
     root: PathBuf,
 }
@@ -381,6 +382,14 @@ mod tests {
             created_at: now_unix(),
             limits: CgroupLimits::default(),
             security: vessel_core::config::ContainerSecurity::default(),
+            restart: vessel_core::config::RestartPolicy::default(),
+            tty: false,
+            network: vessel_core::config::NetworkMode::default(),
+            network_name: None,
+            mounts: Vec::new(),
+            ports: Vec::new(),
+            labels: std::collections::BTreeMap::new(),
+            overlay_lowerdir: None,
         }
     }
 

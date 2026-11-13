@@ -8,7 +8,8 @@ use clap::{Parser, Subcommand};
     long_about = None
 )]
 pub struct Cli {
-    #[arg(short, long, action = clap::ArgAction::Count, global = true)]
+    // `-v` belongs to `run`/`exec` for volumes; verbosity stays long-only.
+    #[arg(long, action = clap::ArgAction::Count, global = true)]
     pub verbose: u8,
 
     /// Print machine-readable JSON (errors and supported command output).
@@ -42,6 +43,52 @@ pub enum Commands {
         /// Remove the container record when it exits.
         #[arg(long = "rm")]
         remove: bool,
+
+        /// Run in the background under the daemon and a per-container shim.
+        #[arg(short = 'd', long)]
+        detach: bool,
+
+        /// Allocate a PTY console; enables `vessel attach` and job control.
+        #[arg(short = 't', long)]
+        tty: bool,
+
+        /// Network: `bridge` (default), `host`, `none`, or a user-defined name.
+        #[arg(long, default_value = "bridge", value_name = "NETWORK")]
+        network: String,
+
+        /// Bind-mount a host path: `SOURCE:DEST[:ro]` (repeatable).
+        #[arg(short = 'v', long = "volume", value_name = "SOURCE:DEST[:ro]", action = clap::ArgAction::Append)]
+        volume: Vec<String>,
+
+        /// Publish a container port: `[ip:]host:container[/proto]` (repeatable).
+        #[arg(short = 'p', long = "publish", value_name = "IP:HOST:CONTAINER/PROTO", action = clap::ArgAction::Append)]
+        publish: Vec<String>,
+
+        /// Attach metadata as KEY=VALUE or KEY (repeatable).
+        #[arg(long = "label", value_name = "KEY[=VALUE]", action = clap::ArgAction::Append)]
+        label: Vec<String>,
+
+        /// Restart policy: `no`, `on-failure[:max]`, `always`, `unless-stopped`.
+        /// Requires `--detach`.
+        #[arg(long, default_value = "no")]
+        restart: String,
+
+        /// Set an environment variable (repeatable). `-e KEY` copies the host
+        /// value; `-e KEY=VALUE` overrides the image value.
+        #[arg(short = 'e', long = "env", value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
+        env: Vec<String>,
+
+        /// Working directory inside the container.
+        #[arg(short = 'w', long = "workdir", value_name = "DIR")]
+        workdir: Option<String>,
+
+        /// User or uid[:gid] to run as.
+        #[arg(short = 'u', long = "user", value_name = "USER")]
+        user: Option<String>,
+
+        /// Override the image entrypoint (an empty value clears it).
+        #[arg(long = "entrypoint", value_name = "COMMAND")]
+        entrypoint: Option<String>,
 
         /// Memory limit, for example `32m` or `1g`.
         #[arg(long)]
@@ -110,6 +157,10 @@ pub enum Commands {
         /// Include stopped containers.
         #[arg(short = 'a', long)]
         all: bool,
+
+        /// Filter by label: `--filter label=KEY[=VALUE]` (repeatable).
+        #[arg(long, value_name = "label=KEY[=VALUE]", action = clap::ArgAction::Append)]
+        filter: Vec<String>,
     },
     /// Show one container's configuration and state.
     Inspect { container: String },
@@ -120,11 +171,233 @@ pub enum Commands {
         #[arg(required = true)]
         containers: Vec<String>,
     },
+    /// List images.
+    Images {
+        /// Show image digests.
+        #[arg(long)]
+        digests: bool,
+    },
+    /// Remove one or more images.
+    Rmi {
+        #[arg(short = 'f', long)]
+        force: bool,
+        #[arg(required = true)]
+        images: Vec<String>,
+    },
+    /// Save one or more images to an OCI archive.
+    Save {
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+        #[arg(required = true)]
+        images: Vec<String>,
+    },
+    /// Load an image from an OCI archive.
+    Load {
+        #[arg(short = 'i', long)]
+        input: Option<String>,
+    },
+    /// Import a local directory as an image.
+    Import { source: String, reference: String },
     /// Manage images.
     #[command(subcommand)]
     Image(ImageCommands),
+    /// Stop one or more running containers (SIGTERM, then SIGKILL).
+    Stop {
+        /// Seconds to wait before SIGKILL.
+        #[arg(short = 't', long, default_value_t = 10)]
+        timeout: u64,
+        #[arg(required = true)]
+        containers: Vec<String>,
+    },
+    /// Send a signal to one or more running containers.
+    Kill {
+        #[arg(short = 's', long, default_value = "KILL")]
+        signal: String,
+        #[arg(required = true)]
+        containers: Vec<String>,
+    },
+    /// Restart one or more containers in place.
+    Restart {
+        #[arg(required = true)]
+        containers: Vec<String>,
+    },
+    /// Wait for containers to exit and print their exit codes.
+    Wait {
+        #[arg(required = true)]
+        containers: Vec<String>,
+    },
+    /// Show a container's logs.
+    Logs {
+        container: String,
+
+        /// Keep streaming new output.
+        #[arg(short = 'f', long)]
+        follow: bool,
+
+        /// Show only the last N lines.
+        #[arg(long)]
+        tail: Option<u64>,
+
+        /// Show lines at or after this unix timestamp.
+        #[arg(long)]
+        since: Option<u64>,
+
+        /// Show lines at or before this unix timestamp.
+        #[arg(long)]
+        until: Option<u64>,
+
+        /// Only show lines containing this text.
+        #[arg(long)]
+        grep: Option<String>,
+
+        /// Only show stderr and error-like lines.
+        #[arg(long = "errors-only")]
+        errors_only: bool,
+
+        /// Stop after this many output bytes (oldest lines are dropped).
+        #[arg(long = "max-bytes")]
+        max_bytes: Option<u64>,
+
+        /// Resume after a cursor returned by an earlier `logs --json` or context call.
+        #[arg(long = "since-cursor")]
+        since_cursor: Option<u64>,
+
+        /// Only stream when the container matches `label=KEY[=VALUE]`.
+        #[arg(long, value_name = "label=KEY[=VALUE]", action = clap::ArgAction::Append)]
+        filter: Vec<String>,
+
+        /// Prefix each line with its timestamp.
+        #[arg(short = 't', long = "timestamps")]
+        timestamps: bool,
+    },
+    /// Show live resource usage from the container cgroup.
+    Stats {
+        container: String,
+
+        /// Print one snapshot instead of streaming every second.
+        #[arg(long = "no-stream")]
+        no_stream: bool,
+    },
+    /// Show one bounded, agent-oriented summary of a container.
+    Context {
+        container: String,
+
+        /// Number of recent log lines to include.
+        #[arg(long, default_value_t = 50)]
+        tail: u64,
+
+        /// Return only log lines after this cursor.
+        #[arg(long = "since-cursor")]
+        since_cursor: Option<u64>,
+
+        /// Only include stderr and error-like log lines.
+        #[arg(long = "errors-only")]
+        errors_only: bool,
+
+        /// Cap the log payload size (oldest lines are dropped first).
+        #[arg(long = "max-bytes", default_value_t = 65536)]
+        max_bytes: u64,
+    },
+    /// Show lifecycle events, oldest first.
+    Events {
+        /// Start after this sequence number.
+        #[arg(long = "since-seq", default_value_t = 0)]
+        since_seq: u64,
+
+        /// Keep streaming new events.
+        #[arg(short = 'f', long)]
+        follow: bool,
+
+        /// Only show events from containers matching `label=KEY[=VALUE]`.
+        #[arg(long, value_name = "label=KEY[=VALUE]", action = clap::ArgAction::Append)]
+        filter: Vec<String>,
+    },
+    /// Show the processes running inside a container.
+    Top { container: String },
+    /// Run a command in a running container.
+    Exec {
+        container: String,
+
+        /// Keep stdin open for the command.
+        #[arg(short = 'i', long)]
+        interactive: bool,
+
+        /// Allocate a pseudo-terminal for the command.
+        #[arg(short = 't', long)]
+        tty: bool,
+
+        /// Set an environment variable (repeatable).
+        #[arg(short = 'e', long = "env", value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
+        env: Vec<String>,
+
+        /// User or uid[:gid] to run as.
+        #[arg(short = 'u', long = "user", value_name = "USER")]
+        user: Option<String>,
+
+        /// Working directory inside the container.
+        #[arg(short = 'w', long = "workdir", value_name = "DIR")]
+        workdir: Option<String>,
+
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+    },
+    /// Attach to a running container's console (requires `run -t`).
+    Attach {
+        container: String,
+
+        /// Do not forward this terminal's input to the container.
+        #[arg(long = "no-stdin")]
+        no_stdin: bool,
+    },
+    /// Manage the background daemon.
+    Daemon {
+        #[command(subcommand)]
+        command: DaemonCommands,
+    },
+    /// Manage user-defined bridge networks.
+    Network {
+        #[command(subcommand)]
+        command: NetworkCommands,
+    },
     /// Check whether this host can run Vessel containers.
     Doctor,
+}
+
+#[derive(Subcommand)]
+pub enum NetworkCommands {
+    /// Create a user-defined bridge network.
+    Create {
+        /// Name, 1-12 characters from [A-Za-z0-9._-].
+        name: String,
+        /// Subnet in CIDR form.
+        #[arg(long, default_value = "10.90.0.0/16")]
+        subnet: String,
+        /// Gateway address inside the subnet.
+        #[arg(long)]
+        gateway: Option<String>,
+    },
+    /// List the default bridge and every user-defined network.
+    Ls,
+    /// Remove an empty network.
+    Rm {
+        /// Network name.
+        name: String,
+    },
+    /// Show one network's configuration and allocations.
+    Inspect {
+        /// Network name.
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum DaemonCommands {
+    /// Start the daemon (or report that it is already running).
+    Start,
+    /// Ask the daemon to exit.
+    Stop,
+    /// Report whether the daemon is running.
+    Status,
 }
 
 #[derive(Subcommand)]

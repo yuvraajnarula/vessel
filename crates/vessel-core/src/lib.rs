@@ -3,14 +3,18 @@
 pub mod caps;
 pub mod config;
 pub mod error;
+pub mod events;
 pub mod id;
+pub mod labels;
 pub mod name;
 pub mod paths;
+pub mod redact;
 pub mod time;
 pub mod units;
 
 pub use config::{
     CgroupLimits, Container, ContainerConfig, ContainerSecurity, ContainerState, ContainerStatus,
-    SeccompPolicy,
+    RestartMode, RestartPolicy, SeccompPolicy,
 };
 pub use error::{code_from_wire, VesselError};
+pub use events::{Event, EventLog};
