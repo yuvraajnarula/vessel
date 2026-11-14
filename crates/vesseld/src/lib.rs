@@ -1411,28 +1411,55 @@ fn check_policy(options: &RunOptions) -> Result<(), VesselError> {
             .canonicalize()
             .unwrap_or_else(|_| paths::data_root());
         for mount in &options.mounts {
-            if !mount.source.is_absolute() {
+            let (source, destination, named) = match mount {
+                vessel_core::config::Mount::Bind {
+                    source,
+                    destination,
+                    named,
+                    ..
+                } => (source.as_str(), destination, *named),
+                vessel_core::config::Mount::Tmpfs { destination, .. } => {
+                    if !destination.is_absolute() {
+                        return Err(VesselError::InvalidArgument(format!(
+                            "tmpfs destination {:?} must be an absolute path",
+                            destination
+                        )));
+                    }
+                    continue;
+                }
+            };
+            if named {
+                vessel_core::name::validate_volume_name(source)?;
+                if !destination.is_absolute() {
+                    return Err(VesselError::InvalidArgument(format!(
+                        "mount destination {:?} must be an absolute path",
+                        destination
+                    )));
+                }
+                continue;
+            }
+            if !Path::new(source).is_absolute() {
                 return Err(VesselError::InvalidArgument(format!(
                     "bind source {:?} must be an absolute path",
-                    mount.source
+                    source
                 )));
             }
-            if !mount.destination.is_absolute() {
+            if !destination.is_absolute() {
                 return Err(VesselError::InvalidArgument(format!(
                     "bind destination {:?} must be an absolute path",
-                    mount.destination
+                    destination
                 )));
             }
-            let source = mount.source.canonicalize().map_err(|error| {
+            let resolved = Path::new(source).canonicalize().map_err(|error| {
                 VesselError::InvalidArgument(format!(
                     "bind source {} cannot be resolved: {error}",
-                    mount.source.display()
+                    source
                 ))
             })?;
-            if is_sensitive_bind_source(&source, &data_root) {
+            if is_sensitive_bind_source(&resolved, &data_root) {
                 return Err(VesselError::PolicyDenied(format!(
                     "bind source {} is denied by policy (set VESSEL_ALLOW_SENSITIVE_MOUNTS=1 to override)",
-                    source.display()
+                    resolved.display()
                 )));
             }
         }
