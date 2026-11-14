@@ -176,7 +176,8 @@ impl NetlinkOps for CommandNetlinkOps {
                 ],
             )?;
         }
-        let listing = self.command_stdout("nft", &["list", "chain", "ip", "vessel", "postrouting"])?;
+        let listing =
+            self.command_stdout("nft", &["list", "chain", "ip", "vessel", "postrouting"])?;
         let needle = format!("ip saddr {subnet} oifname \"{outbound}\" masquerade");
         if listing.lines().any(|line| line.contains(&needle)) {
             return Ok(());
@@ -413,7 +414,7 @@ impl BridgeNetwork {
                         "network {name} does not exist"
                     )));
                 }
-Self::open_with_netlink(state_path, netlink)
+                Self::open_with_netlink(state_path, netlink)
             }
         }
     }
@@ -484,11 +485,16 @@ Self::open_with_netlink(state_path, netlink)
     pub fn ensure(&self) -> Result<(), VesselError> {
         let name = self.state.name.clone();
         if !self.netlink.interface_exists(&name)? {
-            self.netlink.command("ip", &["link", "add", "name", &name, "type", "bridge"])?;
+            self.netlink
+                .command("ip", &["link", "add", "name", &name, "type", "bridge"])?;
         }
         let address = format!("{}/{}", self.state.gateway, self.state.prefix);
-        if !self.netlink.interface_has_address(&name, &self.state.gateway)? {
-            self.netlink.command("ip", &["addr", "add", &address, "dev", &name])?;
+        if !self
+            .netlink
+            .interface_has_address(&name, &self.state.gateway)?
+        {
+            self.netlink
+                .command("ip", &["addr", "add", &address, "dev", &name])?;
         }
         self.netlink.command("ip", &["link", "set", &name, "up"])?;
         self.netlink.enable_forwarding()?;
@@ -612,8 +618,10 @@ Self::open_with_netlink(state_path, netlink)
                     container_if,
                 ],
             )?;
-            self.netlink.command("ip", &["link", "set", host_if, "master", &self.state.name])?;
-            self.netlink.command("ip", &["link", "set", host_if, "up"])?;
+            self.netlink
+                .command("ip", &["link", "set", host_if, "master", &self.state.name])?;
+            self.netlink
+                .command("ip", &["link", "set", host_if, "up"])?;
             self.netlink.command(
                 "ip",
                 &["link", "set", container_if, "netns", &netns_pid.to_string()],
@@ -628,8 +636,10 @@ Self::open_with_netlink(state_path, netlink)
                     container_if,
                 ],
             )?;
-            self.netlink.nsenter(netns_pid, &["link", "set", container_if, "up"])?;
-            self.netlink.nsenter(netns_pid, &["route", "add", "default", "via", gateway])?;
+            self.netlink
+                .nsenter(netns_pid, &["link", "set", container_if, "up"])?;
+            self.netlink
+                .nsenter(netns_pid, &["route", "add", "default", "via", gateway])?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -648,7 +658,9 @@ Self::open_with_netlink(state_path, netlink)
         let Some(allocation) = self.state.allocations.remove(id) else {
             return Ok(());
         };
-        let _ = self.netlink.command("ip", &["link", "del", &allocation.host_if]);
+        let _ = self
+            .netlink
+            .command("ip", &["link", "del", &allocation.host_if]);
         self.save()?;
         self.apply_nat_rules()
     }
@@ -664,12 +676,17 @@ Self::open_with_netlink(state_path, netlink)
             if self.state.allocations.is_empty() {
                 return Ok(());
             }
-            self.netlink.command("nft", &["add", "table", "ip", "vessel"])?;
+            self.netlink
+                .command("nft", &["add", "table", "ip", "vessel"])?;
         }
         self.ensure_chain("prerouting", "prerouting", -100)?;
         self.ensure_chain("output", "output", -100)?;
-        let _ = self.netlink.command("nft", &["flush", "chain", "ip", "vessel", "prerouting"]);
-        let _ = self.netlink.command("nft", &["flush", "chain", "ip", "vessel", "output"]);
+        let _ = self
+            .netlink
+            .command("nft", &["flush", "chain", "ip", "vessel", "prerouting"]);
+        let _ = self
+            .netlink
+            .command("nft", &["flush", "chain", "ip", "vessel", "output"]);
         for allocation in self.state.allocations.values() {
             for port in &allocation.ports {
                 self.add_dnat("prerouting", allocation, port, false)?;
@@ -958,7 +975,10 @@ pub fn reconcile(live: &std::collections::BTreeSet<String>) -> Result<(), Vessel
             .allocations
             .iter()
             .filter(|(id, allocation)| {
-                !live.contains(*id) || !netlink.interface_exists(&allocation.host_if).unwrap_or(false)
+                !live.contains(*id)
+                    || !netlink
+                        .interface_exists(&allocation.host_if)
+                        .unwrap_or(false)
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -1086,7 +1106,9 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("vessel-net-{}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);
         let path = directory.join("network.json");
-        let mut network = BridgeNetwork::open_with_netlink(path.clone(), Box::new(CommandNetlinkOps)).expect("open");
+        let mut network =
+            BridgeNetwork::open_with_netlink(path.clone(), Box::new(CommandNetlinkOps))
+                .expect("open");
         let (first, _) = network.state.allocate("a").expect("allocate");
         let (second, _) = network.state.allocate("b").expect("allocate");
         assert_eq!(first, Ipv4Addr::new(10, 89, 0, 2));

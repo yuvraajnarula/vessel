@@ -151,7 +151,10 @@ pub fn run(
         if let Err(error) = join_netns(target) {
             fail(
                 &error_pipe,
-                &VesselError::Network(format!("cannot join network namespace {}: {error}", target.display())),
+                &VesselError::Network(format!(
+                    "cannot join network namespace {}: {error}",
+                    target.display()
+                )),
             );
         }
     }
