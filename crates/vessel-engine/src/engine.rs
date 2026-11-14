@@ -444,11 +444,18 @@ impl Engine {
             None
         };
 
+        let netns_target = if let NetworkMode::Container(target_id) = &config.network {
+            Some(self.get_netns_path(target_id)?)
+        } else {
+            None
+        };
+
         let spec = match build_spec(
             &config,
             Some(cgroup.path()),
             options.detach,
             hosts_file.as_deref(),
+            netns_target,
         ) {
             Ok(spec) => spec,
             Err(error) => {
@@ -484,11 +491,19 @@ impl Engine {
         } else {
             None
         };
+
+        let netns_target = if let NetworkMode::Container(target_id) = &container.config.network {
+            Some(self.get_netns_path(target_id)?)
+        } else {
+            None
+        };
+
         let spec = match build_spec(
             &container.config,
             Some(cgroup.path()),
             true,
             hosts_file.as_deref(),
+            netns_target,
         ) {
             Ok(spec) => spec,
             Err(error) => {
@@ -842,6 +857,32 @@ impl Engine {
         network::reconcile(&live)
     }
 
+    /// Returns the path to the network namespace of a running container.
+    /// Used for `container:<id>` network mode to join the target's network namespace.
+    fn get_netns_path(&self, target_id: &str) -> Result<PathBuf, VesselError> {
+        let target = self.store.find(target_id)?;
+        if target.state.status != ContainerStatus::Running {
+            return Err(VesselError::InvalidArgument(format!(
+                "target container {} is not running",
+                target.name
+            )));
+        }
+        let pid = target.state.pid.ok_or_else(|| {
+            VesselError::InvalidArgument(format!(
+                "target container {} has no PID",
+                target.name
+            ))
+        })?;
+        let path = PathBuf::from(format!("/proc/{}/ns/net", pid));
+        if !path.exists() {
+            return Err(VesselError::InvalidArgument(format!(
+                "target container {} network namespace not found",
+                target.name
+            )));
+        }
+        Ok(path)
+    }
+
     fn finish_failed(&self, config: &ContainerConfig, error: &VesselError) {
         let state = ContainerState {
             status: ContainerStatus::Dead,
@@ -868,11 +909,15 @@ impl Engine {
 
 /// Builds the runtime spec from a stored configuration. Shared by first start
 /// and in-place restart.
+/// Builds a ContainerSpec for a new container or a restart.
+/// `netns_target` is the path to the target container's network namespace
+/// (e.g., /proc/<pid>/ns/net) for `container:<id>` network mode.
 fn build_spec(
     config: &ContainerConfig,
     cgroup_path: Option<&Path>,
     detach: bool,
     hosts_file: Option<&Path>,
+    netns_target: Option<PathBuf>,
 ) -> Result<ContainerSpec, VesselError> {
     let (security, compiled_seccomp) = resolve_security(config.security.clone())?;
     let mask = caps::mask_from_names(&security.capabilities)?;
@@ -906,9 +951,11 @@ fn build_spec(
     if security.time_namespace {
         namespace_flags |= libc::CLONE_NEWTIME;
     }
-    if config.network == NetworkMode::Host {
-        // Host networking is a shared host namespace, not a new one. The
-        // daemon's admission policy denies this unless explicitly allowed.
+    let network_mode = config.network.clone();
+    if matches!(network_mode, NetworkMode::Host | NetworkMode::Container(_)) {
+        // Host networking shares the host's namespace.
+        // Container networking joins an existing container's namespace.
+        // In both cases, we don't create a new network namespace.
         namespace_flags &= !libc::CLONE_NEWNET;
     }
 
@@ -955,6 +1002,7 @@ fn build_spec(
         cgroup_path: cgroup_path.map(Path::to_path_buf),
         namespace_flags,
         netns_gate: config.network == NetworkMode::Bridge,
+        netns_target,
         rootfs_propagation: None,
         overlay,
         mounts: MountPlan::Vessel,
