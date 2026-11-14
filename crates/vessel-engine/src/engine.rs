@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 
 use vessel_core::caps;
 use vessel_core::config::{
-    BindMount, CgroupLimits, Container, ContainerConfig, ContainerSecurity, ContainerState,
-    ContainerStatus, NetworkMode, PortMapping, RestartPolicy, SeccompPolicy,
+    CgroupLimits, Container, ContainerConfig, ContainerSecurity, ContainerState, ContainerStatus,
+    Mount, NetworkMode, PortMapping, RestartPolicy, SeccompPolicy,
 };
 use vessel_core::error::VesselError;
 use vessel_core::name::{validate_container_name, validate_hostname};
@@ -90,7 +90,7 @@ pub struct RunOptions {
     #[serde(default)]
     pub network_name: Option<String>,
     #[serde(default)]
-    pub mounts: Vec<BindMount>,
+    pub mounts: Vec<Mount>,
     /// Ports published to the host.
     #[serde(default)]
     pub ports: Vec<PortMapping>,
@@ -868,10 +868,7 @@ impl Engine {
             )));
         }
         let pid = target.state.pid.ok_or_else(|| {
-            VesselError::InvalidArgument(format!(
-                "target container {} has no PID",
-                target.name
-            ))
+            VesselError::InvalidArgument(format!("target container {} has no PID", target.name))
         })?;
         let path = PathBuf::from(format!("/proc/{}/ns/net", pid));
         if !path.exists() {
@@ -959,18 +956,54 @@ fn build_spec(
         namespace_flags &= !libc::CLONE_NEWNET;
     }
 
-    let mut extra_mounts = Vec::with_capacity(config.mounts.len());
+    let mut extra_mounts = Vec::with_capacity(config.mounts.len() + 1);
     for mount in &config.mounts {
-        let mut options = vec!["rbind".to_string()];
-        if mount.read_only {
-            options.push("ro".to_string());
+        match mount {
+            Mount::Bind {
+                source,
+                destination,
+                read_only,
+                named,
+            } => {
+                let host_source = if *named {
+                    crate::volume::ensure(source)?
+                } else {
+                    crate::volume::resolve_bind_source(Path::new(source))?
+                };
+                let mut options = vec!["rbind".to_string()];
+                if *read_only {
+                    options.push("ro".to_string());
+                }
+                extra_mounts.push(parse_mount(
+                    destination,
+                    Some(&host_source),
+                    Some("bind"),
+                    &options,
+                )?);
+            }
+            Mount::Tmpfs {
+                destination,
+                options,
+            } => {
+                let mut opts = vec![
+                    "nosuid".to_string(),
+                    "nodev".to_string(),
+                    "mode=1777".to_string(),
+                ];
+                if let Some(extra) = options {
+                    let extra = extra.trim();
+                    if !extra.is_empty() {
+                        opts.push(extra.to_string());
+                    }
+                }
+                extra_mounts.push(parse_mount(
+                    destination,
+                    Some(Path::new("tmpfs")),
+                    Some("tmpfs"),
+                    &opts,
+                )?);
+            }
         }
-        extra_mounts.push(parse_mount(
-            &mount.destination,
-            Some(&mount.source),
-            Some("bind"),
-            &options,
-        )?);
     }
     if let Some(hosts) = hosts_file {
         extra_mounts.push(parse_mount(
