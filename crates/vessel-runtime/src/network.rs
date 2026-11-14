@@ -22,6 +22,268 @@ use vessel_core::config::PortMapping;
 use vessel_core::error::VesselError;
 use vessel_core::paths;
 
+/// Trait for netlink operations. This abstracts the `ip` and `nft` command
+/// invocations so that phase 12 can replace them with a netlink-based
+/// implementation without changing callers.
+pub trait NetlinkOps: Send + Sync {
+    /// Runs a command and returns success/failure.
+    fn command(&self, program: &str, args: &[&str]) -> Result<(), VesselError>;
+
+    /// Runs a command and returns stdout on success.
+    fn command_stdout(&self, program: &str, args: &[&str]) -> Result<String, VesselError>;
+
+    /// Runs `nsenter` in the target network namespace.
+    fn nsenter(&self, pid: i32, args: &[&str]) -> Result<(), VesselError>;
+
+    /// Checks if a network interface exists.
+    fn interface_exists(&self, name: &str) -> Result<bool, VesselError>;
+
+    /// Checks if an interface has a specific IPv4 address.
+    fn interface_has_address(&self, name: &str, address: &str) -> Result<bool, VesselError>;
+
+    /// Enables IPv4 forwarding.
+    fn enable_forwarding(&self) -> Result<(), VesselError>;
+
+    /// Returns the default outbound interface name.
+    fn default_interface(&self) -> Result<String, VesselError>;
+
+    /// Checks if an nftables table exists.
+    fn table_exists(&self) -> Result<bool, VesselError>;
+
+    /// Checks if an nftables chain exists.
+    fn chain_exists(&self, name: &str) -> Result<bool, VesselError>;
+
+    /// Sets up nftables NAT for a subnet.
+    fn nft_nat(&self, subnet: &str, outbound: &str) -> Result<(), VesselError>;
+
+    /// Removes nftables NAT for a subnet (best effort).
+    fn remove_nat(&self, subnet: &str, outbound: &str);
+
+    /// Sets up iptables NAT for a subnet (fallback).
+    fn iptables_nat(&self, subnet: &str, outbound: &str) -> Result<(), VesselError>;
+}
+
+/// Default implementation using `ip`, `nft`, and `nsenter` commands.
+pub struct CommandNetlinkOps;
+
+impl NetlinkOps for CommandNetlinkOps {
+    fn command(&self, program: &str, args: &[&str]) -> Result<(), VesselError> {
+        let output = Command::new(program).args(args).output().map_err(|error| {
+            VesselError::Network(format!("cannot run {program} {}: {error}", args.join(" ")))
+        })?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(VesselError::Network(format!(
+            "{program} {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )))
+    }
+
+    fn command_stdout(&self, program: &str, args: &[&str]) -> Result<String, VesselError> {
+        let output = Command::new(program).args(args).output().map_err(|error| {
+            VesselError::Network(format!("cannot run {program} {}: {error}", args.join(" ")))
+        })?;
+        if !output.status.success() {
+            return Err(VesselError::Network(format!(
+                "{program} {} failed: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    fn nsenter(&self, pid: i32, args: &[&str]) -> Result<(), VesselError> {
+        let pid = pid.to_string();
+        let mut full = vec!["--target", &pid, "--net", "ip"];
+        full.extend_from_slice(args);
+        self.command("nsenter", &full)
+    }
+
+    fn interface_exists(&self, name: &str) -> Result<bool, VesselError> {
+        let output = Command::new("ip")
+            .args(["link", "show", name])
+            .output()
+            .map_err(|error| VesselError::Network(format!("cannot run ip: {error}")))?;
+        Ok(output.status.success())
+    }
+
+    fn interface_has_address(&self, name: &str, address: &str) -> Result<bool, VesselError> {
+        let text = self.command_stdout("ip", &["-4", "addr", "show", "dev", name])?;
+        Ok(text.lines().any(|line| {
+            line.split_whitespace()
+                .any(|token| token == address || token.starts_with(&format!("{address}/")))
+        }))
+    }
+
+    fn enable_forwarding(&self) -> Result<(), VesselError> {
+        let path = "/proc/sys/net/ipv4/ip_forward";
+        match fs::write(path, b"1\n") {
+            Ok(()) => Ok(()),
+            Err(error) => Err(VesselError::Network(format!(
+                "cannot enable IPv4 forwarding ({path}): {error}"
+            ))),
+        }
+    }
+
+    fn default_interface(&self) -> Result<String, VesselError> {
+        let text = self.command_stdout("ip", &["route", "show", "default"])?;
+        for line in text.lines() {
+            if let Some(index) = line.find(" dev ") {
+                let rest = &line[index + 5..];
+                if let Some(name) = rest.split_whitespace().next() {
+                    return Ok(name.to_string());
+                }
+            }
+        }
+        Err(VesselError::Network(
+            "no default route; cannot configure bridge NAT".into(),
+        ))
+    }
+
+    fn table_exists(&self) -> Result<bool, VesselError> {
+        let output = Command::new("nft")
+            .args(["list", "table", "ip", "vessel"])
+            .output()
+            .map_err(|error| VesselError::Network(format!("cannot run nft: {error}")))?;
+        Ok(output.status.success())
+    }
+
+    fn chain_exists(&self, name: &str) -> Result<bool, VesselError> {
+        let output = Command::new("nft")
+            .args(["list", "chain", "ip", "vessel", name])
+            .output()
+            .map_err(|error| VesselError::Network(format!("cannot run nft: {error}")))?;
+        Ok(output.status.success())
+    }
+
+    fn nft_nat(&self, subnet: &str, outbound: &str) -> Result<(), VesselError> {
+        if !self.table_exists()? {
+            self.command("nft", &["add", "table", "ip", "vessel"])?;
+        }
+        if !self.chain_exists("postrouting")? {
+            self.command(
+                "nft",
+                &[
+                    "add",
+                    "chain",
+                    "ip",
+                    "vessel",
+                    "postrouting",
+                    "{ type nat hook postrouting priority 100 ; }",
+                ],
+            )?;
+        }
+        let listing = self.command_stdout("nft", &["list", "chain", "ip", "vessel", "postrouting"])?;
+        let needle = format!("ip saddr {subnet} oifname \"{outbound}\" masquerade");
+        if listing.lines().any(|line| line.contains(&needle)) {
+            return Ok(());
+        }
+        self.command(
+            "nft",
+            &[
+                "add",
+                "rule",
+                "ip",
+                "vessel",
+                "postrouting",
+                "ip",
+                "saddr",
+                subnet,
+                "oifname",
+                &format!("\"{outbound}\""),
+                "masquerade",
+            ],
+        )
+    }
+
+    fn remove_nat(&self, subnet: &str, outbound: &str) {
+        let listing = match self.command_stdout(
+            "nft",
+            &["-a", "list", "chain", "ip", "vessel", "postrouting"],
+        ) {
+            Ok(text) => text,
+            Err(_) => return,
+        };
+        let needle = format!("ip saddr {subnet} oifname \"{outbound}\" masquerade");
+        for line in listing.lines() {
+            if !line.contains(&needle) {
+                continue;
+            }
+            let Some(handle) = line
+                .split("handle ")
+                .nth(1)
+                .and_then(|rest| rest.split_whitespace().next())
+            else {
+                continue;
+            };
+            let _ = self.command(
+                "nft",
+                &[
+                    "delete",
+                    "rule",
+                    "ip",
+                    "vessel",
+                    "postrouting",
+                    "handle",
+                    handle,
+                ],
+            );
+        }
+        let _ = Command::new("iptables")
+            .args([
+                "-t",
+                "nat",
+                "-D",
+                "POSTROUTING",
+                "-s",
+                subnet,
+                "-o",
+                outbound,
+                "-j",
+                "MASQUERADE",
+            ])
+            .output();
+    }
+
+    fn iptables_nat(&self, subnet: &str, outbound: &str) -> Result<(), VesselError> {
+        self.command(
+            "iptables",
+            &[
+                "-t",
+                "nat",
+                "-C",
+                "POSTROUTING",
+                "-s",
+                subnet,
+                "-o",
+                outbound,
+                "-j",
+                "MASQUERADE",
+            ],
+        )
+        .or_else(|_| {
+            self.command(
+                "iptables",
+                &[
+                    "-t",
+                    "nat",
+                    "-A",
+                    "POSTROUTING",
+                    "-s",
+                    subnet,
+                    "-o",
+                    outbound,
+                    "-j",
+                    "MASQUERADE",
+                ],
+            )
+        })
+    }
+}
+
 pub const DEFAULT_BRIDGE: &str = "vessel0";
 pub const DEFAULT_SUBNET: &str = "10.89.0.0/16";
 const STATE_VERSION: u32 = 1;
@@ -98,22 +360,51 @@ pub struct NetworkInfo {
 }
 
 /// Host-side bridge controller. Create one with [`BridgeNetwork::open`].
-#[derive(Debug, Clone)]
 pub struct BridgeNetwork {
     state_path: PathBuf,
     lock_path: PathBuf,
     state: NetworkState,
+    #[allow(dead_code)]
+    netlink: Box<dyn NetlinkOps>,
 }
 
 impl BridgeNetwork {
     pub fn open() -> Result<Self, VesselError> {
-        Self::open_at(paths::network_state_path())
+        Self::open_with_netlink(paths::network_state_path(), Box::new(CommandNetlinkOps))
+    }
+
+    pub fn open_with_netlink(
+        state_path: PathBuf,
+        netlink: Box<dyn NetlinkOps>,
+    ) -> Result<Self, VesselError> {
+        let directory = state_path.parent().unwrap_or(Path::new("."));
+        fs::create_dir_all(directory).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot create network directory {}: {error}",
+                directory.display()
+            ))
+        })?;
+        let lock_path = state_path.with_extension("lock");
+        let state = read_state(&state_path)?;
+        Ok(BridgeNetwork {
+            state_path,
+            lock_path,
+            state,
+            netlink,
+        })
     }
 
     /// Opens the default bridge (`None`) or a user-defined network.
     pub fn open_named(name: Option<&str>) -> Result<Self, VesselError> {
+        Self::open_named_with_netlink(name, Box::new(CommandNetlinkOps))
+    }
+
+    pub fn open_named_with_netlink(
+        name: Option<&str>,
+        netlink: Box<dyn NetlinkOps>,
+    ) -> Result<Self, VesselError> {
         match name {
-            None => Self::open(),
+            None => Self::open_with_netlink(paths::network_state_path(), netlink),
             Some(name) => {
                 let name = validate_network_name(name)?;
                 let state_path = paths::user_network_path(&name);
@@ -122,7 +413,7 @@ impl BridgeNetwork {
                         "network {name} does not exist"
                     )));
                 }
-                Self::open_at(state_path)
+Self::open_with_netlink(state_path, netlink)
             }
         }
     }
@@ -133,6 +424,15 @@ impl BridgeNetwork {
         name: &str,
         subnet: &str,
         gateway: Option<&str>,
+    ) -> Result<Self, VesselError> {
+        Self::create_named_with_netlink(name, subnet, gateway, Box::new(CommandNetlinkOps))
+    }
+
+    pub fn create_named_with_netlink(
+        name: &str,
+        subnet: &str,
+        gateway: Option<&str>,
+        netlink: Box<dyn NetlinkOps>,
     ) -> Result<Self, VesselError> {
         let name = validate_network_name(name)?;
         let state_path = paths::user_network_path(&name);
@@ -163,29 +463,12 @@ impl BridgeNetwork {
             })?;
         }
         write_state(&state_path, &state)?;
-        let network = Self::open_at(state_path.clone())?;
+        let network = Self::open_with_netlink(state_path.clone(), netlink)?;
         if let Err(error) = network.ensure() {
             let _ = fs::remove_file(&state_path);
             return Err(error);
         }
         Ok(network)
-    }
-
-    pub fn open_at(state_path: PathBuf) -> Result<Self, VesselError> {
-        let directory = state_path.parent().unwrap_or(Path::new("."));
-        fs::create_dir_all(directory).map_err(|error| {
-            VesselError::Filesystem(format!(
-                "cannot create network directory {}: {error}",
-                directory.display()
-            ))
-        })?;
-        let lock_path = state_path.with_extension("lock");
-        let state = read_state(&state_path)?;
-        Ok(BridgeNetwork {
-            state_path,
-            lock_path,
-            state,
-        })
     }
 
     pub fn state(&self) -> &NetworkState {
@@ -200,15 +483,15 @@ impl BridgeNetwork {
     /// call on every start; it verifies each piece first.
     pub fn ensure(&self) -> Result<(), VesselError> {
         let name = self.state.name.clone();
-        if !interface_exists(&name)? {
-            command("ip", &["link", "add", "name", &name, "type", "bridge"])?;
+        if !self.netlink.interface_exists(&name)? {
+            self.netlink.command("ip", &["link", "add", "name", &name, "type", "bridge"])?;
         }
         let address = format!("{}/{}", self.state.gateway, self.state.prefix);
-        if !interface_has_address(&name, &self.state.gateway)? {
-            command("ip", &["addr", "add", &address, "dev", &name])?;
+        if !self.netlink.interface_has_address(&name, &self.state.gateway)? {
+            self.netlink.command("ip", &["addr", "add", &address, "dev", &name])?;
         }
-        command("ip", &["link", "set", &name, "up"])?;
-        enable_forwarding()?;
+        self.netlink.command("ip", &["link", "set", &name, "up"])?;
+        self.netlink.enable_forwarding()?;
         self.ensure_nat()?;
         Ok(())
     }
@@ -219,14 +502,14 @@ impl BridgeNetwork {
     }
 
     fn ensure_nat(&self) -> Result<(), VesselError> {
-        let outbound = default_interface()?;
+        let outbound = self.netlink.default_interface()?;
         let subnet = self.state.subnet.clone();
         // Prefer nftables; fall back to iptables when nft is unavailable.
-        match nft_nat(&subnet, &outbound) {
+        match self.netlink.nft_nat(&subnet, &outbound) {
             Ok(()) => {}
             Err(nft_error) => {
                 tracing::warn!(%nft_error, "nftables NAT setup failed; trying iptables");
-                iptables_nat(&subnet, &outbound)?;
+                self.netlink.iptables_nat(&subnet, &outbound)?;
             }
         }
         self.apply_nat_rules()
@@ -255,7 +538,7 @@ impl BridgeNetwork {
                 // A restart gets the same address, but the old veth disappeared
                 // with the previous network namespace. Recreate the pair when
                 // the host interface is gone.
-                if !interface_exists(&allocation.host_if)? {
+                if !self.netlink.interface_exists(&allocation.host_if)? {
                     let address = allocation.address.parse::<Ipv4Addr>().map_err(|error| {
                         VesselError::Filesystem(format!(
                             "stored container address {:?} is invalid: {error}",
@@ -316,7 +599,7 @@ impl BridgeNetwork {
         netns_pid: i32,
     ) -> Result<(), VesselError> {
         let result = (|| -> Result<(), VesselError> {
-            command(
+            self.netlink.command(
                 "ip",
                 &[
                     "link",
@@ -329,13 +612,13 @@ impl BridgeNetwork {
                     container_if,
                 ],
             )?;
-            command("ip", &["link", "set", host_if, "master", &self.state.name])?;
-            command("ip", &["link", "set", host_if, "up"])?;
-            command(
+            self.netlink.command("ip", &["link", "set", host_if, "master", &self.state.name])?;
+            self.netlink.command("ip", &["link", "set", host_if, "up"])?;
+            self.netlink.command(
                 "ip",
                 &["link", "set", container_if, "netns", &netns_pid.to_string()],
             )?;
-            nsenter(
+            self.netlink.nsenter(
                 netns_pid,
                 &[
                     "addr",
@@ -345,12 +628,12 @@ impl BridgeNetwork {
                     container_if,
                 ],
             )?;
-            nsenter(netns_pid, &["link", "set", container_if, "up"])?;
-            nsenter(netns_pid, &["route", "add", "default", "via", gateway])?;
+            self.netlink.nsenter(netns_pid, &["link", "set", container_if, "up"])?;
+            self.netlink.nsenter(netns_pid, &["route", "add", "default", "via", gateway])?;
             Ok(())
         })();
         if let Err(error) = result {
-            let _ = command("ip", &["link", "del", host_if]);
+            let _ = self.netlink.command("ip", &["link", "del", host_if]);
             return Err(error);
         }
         Ok(())
@@ -365,7 +648,7 @@ impl BridgeNetwork {
         let Some(allocation) = self.state.allocations.remove(id) else {
             return Ok(());
         };
-        let _ = command("ip", &["link", "del", &allocation.host_if]);
+        let _ = self.netlink.command("ip", &["link", "del", &allocation.host_if]);
         self.save()?;
         self.apply_nat_rules()
     }
@@ -377,16 +660,16 @@ impl BridgeNetwork {
     }
 
     fn apply_nat_rules(&self) -> Result<(), VesselError> {
-        if !table_exists()? {
+        if !self.netlink.table_exists()? {
             if self.state.allocations.is_empty() {
                 return Ok(());
             }
-            command("nft", &["add", "table", "ip", "vessel"])?;
+            self.netlink.command("nft", &["add", "table", "ip", "vessel"])?;
         }
         self.ensure_chain("prerouting", "prerouting", -100)?;
         self.ensure_chain("output", "output", -100)?;
-        let _ = command("nft", &["flush", "chain", "ip", "vessel", "prerouting"]);
-        let _ = command("nft", &["flush", "chain", "ip", "vessel", "output"]);
+        let _ = self.netlink.command("nft", &["flush", "chain", "ip", "vessel", "prerouting"]);
+        let _ = self.netlink.command("nft", &["flush", "chain", "ip", "vessel", "output"]);
         for allocation in self.state.allocations.values() {
             for port in &allocation.ports {
                 self.add_dnat("prerouting", allocation, port, false)?;
@@ -397,8 +680,8 @@ impl BridgeNetwork {
     }
 
     fn ensure_chain(&self, name: &str, hook: &str, priority: i32) -> Result<(), VesselError> {
-        if !chain_exists(name)? {
-            command(
+        if !self.netlink.chain_exists(name)? {
+            self.netlink.command(
                 "nft",
                 &[
                     "add",
@@ -442,7 +725,7 @@ impl BridgeNetwork {
             _ => {}
         }
         rule.extend(["dnat", "to", &target]);
-        if let Err(error) = command("nft", &rule) {
+        if let Err(error) = self.netlink.command("nft", &rule) {
             tracing::warn!(%error, "cannot add published-port DNAT rule");
         }
         Ok(())
@@ -565,10 +848,11 @@ pub fn remove_network(name: &str) -> Result<(), VesselError> {
             state.allocations.len()
         )));
     }
-    if let Ok(outbound) = default_interface() {
-        remove_nat(&state.subnet, &outbound);
+    let netlink = CommandNetlinkOps;
+    if let Ok(outbound) = netlink.default_interface() {
+        netlink.remove_nat(&state.subnet, &outbound);
     }
-    let _ = command("ip", &["link", "del", &state.name]);
+    let _ = netlink.command("ip", &["link", "del", &state.name]);
     let _ = fs::remove_file(paths::network_hosts_path(&name));
     fs::remove_file(&path).map_err(|error| {
         VesselError::Filesystem(format!(
@@ -664,6 +948,7 @@ fn bridge_name(name: &str) -> String {
 /// dropped, their veth is deleted if it still exists, and the NAT rules are
 /// rebuilt from what remains. Used at daemon startup (roadmap 7.7).
 pub fn reconcile(live: &std::collections::BTreeSet<String>) -> Result<(), VesselError> {
+    let netlink = CommandNetlinkOps;
     for path in state_paths() {
         if !path.exists() {
             continue;
@@ -673,7 +958,7 @@ pub fn reconcile(live: &std::collections::BTreeSet<String>) -> Result<(), Vessel
             .allocations
             .iter()
             .filter(|(id, allocation)| {
-                !live.contains(*id) || !interface_exists(&allocation.host_if).unwrap_or(false)
+                !live.contains(*id) || !netlink.interface_exists(&allocation.host_if).unwrap_or(false)
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -682,12 +967,12 @@ pub fn reconcile(live: &std::collections::BTreeSet<String>) -> Result<(), Vessel
         }
         for id in stale {
             if let Some(allocation) = state.allocations.remove(&id) {
-                let _ = command("ip", &["link", "del", &allocation.host_if]);
+                let _ = netlink.command("ip", &["link", "del", &allocation.host_if]);
                 tracing::warn!(id = %id, "reconciled a leaked container network allocation");
             }
         }
         write_state(&path, &state)?;
-        let network = BridgeNetwork::open_at(path.clone())?;
+        let network = BridgeNetwork::open_with_netlink(path.clone(), Box::new(CommandNetlinkOps))?;
         network.sync_rules()?;
         let network_name = if path == paths::network_state_path() {
             None
@@ -720,7 +1005,7 @@ fn state_paths() -> Vec<PathBuf> {
 /// Deletes a container-side interface from the host namespace by name. Used
 /// when a container died before the veth was moved.
 pub fn delete_interface(name: &str) -> Result<(), VesselError> {
-    command("ip", &["link", "del", name])
+    CommandNetlinkOps.command("ip", &["link", "del", name])
 }
 
 fn interface_name(prefix: &str, id: &str) -> String {
@@ -784,224 +1069,6 @@ fn write_state(path: &Path, state: &NetworkState) -> Result<(), VesselError> {
     Ok(())
 }
 
-fn command(program: &str, args: &[&str]) -> Result<(), VesselError> {
-    let output = Command::new(program).args(args).output().map_err(|error| {
-        VesselError::Network(format!("cannot run {program} {}: {error}", args.join(" ")))
-    })?;
-    if output.status.success() {
-        return Ok(());
-    }
-    Err(VesselError::Network(format!(
-        "{program} {} failed: {}",
-        args.join(" "),
-        String::from_utf8_lossy(&output.stderr).trim()
-    )))
-}
-
-fn command_stdout(program: &str, args: &[&str]) -> Result<String, VesselError> {
-    let output = Command::new(program).args(args).output().map_err(|error| {
-        VesselError::Network(format!("cannot run {program} {}: {error}", args.join(" ")))
-    })?;
-    if !output.status.success() {
-        return Err(VesselError::Network(format!(
-            "{program} {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-fn nsenter(pid: i32, args: &[&str]) -> Result<(), VesselError> {
-    let pid = pid.to_string();
-    let mut full = vec!["--target", &pid, "--net", "ip"];
-    full.extend_from_slice(args);
-    command("nsenter", &full)
-}
-
-fn interface_exists(name: &str) -> Result<bool, VesselError> {
-    let output = Command::new("ip")
-        .args(["link", "show", name])
-        .output()
-        .map_err(|error| VesselError::Network(format!("cannot run ip: {error}")))?;
-    Ok(output.status.success())
-}
-
-fn interface_has_address(name: &str, address: &str) -> Result<bool, VesselError> {
-    let text = command_stdout("ip", &["-4", "addr", "show", "dev", name])?;
-    Ok(text.lines().any(|line| {
-        line.split_whitespace()
-            .any(|token| token == address || token.starts_with(&format!("{address}/")))
-    }))
-}
-
-fn enable_forwarding() -> Result<(), VesselError> {
-    let path = "/proc/sys/net/ipv4/ip_forward";
-    match fs::write(path, b"1\n") {
-        Ok(()) => Ok(()),
-        Err(error) => Err(VesselError::Network(format!(
-            "cannot enable IPv4 forwarding ({path}): {error}"
-        ))),
-    }
-}
-
-fn default_interface() -> Result<String, VesselError> {
-    let text = command_stdout("ip", &["route", "show", "default"])?;
-    for line in text.lines() {
-        if let Some(index) = line.find(" dev ") {
-            let rest = &line[index + 5..];
-            if let Some(name) = rest.split_whitespace().next() {
-                return Ok(name.to_string());
-            }
-        }
-    }
-    Err(VesselError::Network(
-        "no default route; cannot configure bridge NAT".into(),
-    ))
-}
-
-fn table_exists() -> Result<bool, VesselError> {
-    let output = Command::new("nft")
-        .args(["list", "table", "ip", "vessel"])
-        .output()
-        .map_err(|error| VesselError::Network(format!("cannot run nft: {error}")))?;
-    Ok(output.status.success())
-}
-
-fn chain_exists(name: &str) -> Result<bool, VesselError> {
-    let output = Command::new("nft")
-        .args(["list", "chain", "ip", "vessel", name])
-        .output()
-        .map_err(|error| VesselError::Network(format!("cannot run nft: {error}")))?;
-    Ok(output.status.success())
-}
-
-fn nft_nat(subnet: &str, outbound: &str) -> Result<(), VesselError> {
-    if !table_exists()? {
-        command("nft", &["add", "table", "ip", "vessel"])?;
-    }
-    if !chain_exists("postrouting")? {
-        command(
-            "nft",
-            &[
-                "add",
-                "chain",
-                "ip",
-                "vessel",
-                "postrouting",
-                "{ type nat hook postrouting priority 100 ; }",
-            ],
-        )?;
-    }
-    let listing = command_stdout("nft", &["list", "chain", "ip", "vessel", "postrouting"])?;
-    let needle = format!("ip saddr {subnet} oifname \"{outbound}\" masquerade");
-    if listing.lines().any(|line| line.contains(&needle)) {
-        return Ok(());
-    }
-    command(
-        "nft",
-        &[
-            "add",
-            "rule",
-            "ip",
-            "vessel",
-            "postrouting",
-            "ip",
-            "saddr",
-            subnet,
-            "oifname",
-            &format!("\"{outbound}\""),
-            "masquerade",
-        ],
-    )
-}
-
-/// Removes the masquerade rule for one subnet. Best effort: a missing table or
-/// rule is not an error because the network may never have had NAT.
-fn remove_nat(subnet: &str, outbound: &str) {
-    let listing = match command_stdout(
-        "nft",
-        &["-a", "list", "chain", "ip", "vessel", "postrouting"],
-    ) {
-        Ok(text) => text,
-        Err(_) => return,
-    };
-    let needle = format!("ip saddr {subnet} oifname \"{outbound}\" masquerade");
-    for line in listing.lines() {
-        if !line.contains(&needle) {
-            continue;
-        }
-        let Some(handle) = line
-            .split("handle ")
-            .nth(1)
-            .and_then(|rest| rest.split_whitespace().next())
-        else {
-            continue;
-        };
-        let _ = command(
-            "nft",
-            &[
-                "delete",
-                "rule",
-                "ip",
-                "vessel",
-                "postrouting",
-                "handle",
-                handle,
-            ],
-        );
-    }
-    let _ = Command::new("iptables")
-        .args([
-            "-t",
-            "nat",
-            "-D",
-            "POSTROUTING",
-            "-s",
-            subnet,
-            "-o",
-            outbound,
-            "-j",
-            "MASQUERADE",
-        ])
-        .output();
-}
-
-fn iptables_nat(subnet: &str, outbound: &str) -> Result<(), VesselError> {
-    command(
-        "iptables",
-        &[
-            "-t",
-            "nat",
-            "-C",
-            "POSTROUTING",
-            "-s",
-            subnet,
-            "-o",
-            outbound,
-            "-j",
-            "MASQUERADE",
-        ],
-    )
-    .or_else(|_| {
-        command(
-            "iptables",
-            &[
-                "-t",
-                "nat",
-                "-A",
-                "POSTROUTING",
-                "-s",
-                subnet,
-                "-o",
-                outbound,
-                "-j",
-                "MASQUERADE",
-            ],
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1019,7 +1086,7 @@ mod tests {
         let directory = std::env::temp_dir().join(format!("vessel-net-{}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);
         let path = directory.join("network.json");
-        let mut network = BridgeNetwork::open_at(path.clone()).expect("open");
+        let mut network = BridgeNetwork::open_with_netlink(path.clone(), Box::new(CommandNetlinkOps)).expect("open");
         let (first, _) = network.state.allocate("a").expect("allocate");
         let (second, _) = network.state.allocate("b").expect("allocate");
         assert_eq!(first, Ipv4Addr::new(10, 89, 0, 2));
