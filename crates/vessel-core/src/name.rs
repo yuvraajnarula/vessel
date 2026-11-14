@@ -123,6 +123,32 @@ pub fn validate_hostname(hostname: &str) -> Result<(), VesselError> {
     Ok(())
 }
 
+/// Named volumes are stored as `<data-root>/volumes/<name>/_data`, so the name
+/// must be a single safe path component.
+pub fn validate_volume_name(name: &str) -> Result<(), VesselError> {
+    let invalid = |reason: &str| {
+        Err(VesselError::InvalidArgument(format!(
+            "volume name {name:?} {reason}"
+        )))
+    };
+    if name.is_empty() {
+        return invalid("is empty");
+    }
+    if name.len() > 255 {
+        return invalid("is longer than 255 bytes");
+    }
+    if name == "." || name == ".." {
+        return invalid("is not allowed");
+    }
+    if name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return invalid("contains a forbidden character");
+    }
+    if name.chars().any(|c| c.is_ascii_control()) {
+        return invalid("contains control characters");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,5 +233,19 @@ mod tests {
         assert!(validate_hostname("has/slash").is_err());
         assert!(validate_hostname("has space").is_err());
         assert!(validate_hostname(&"a".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn accepts_valid_volume_names() {
+        for name in ["data", "my-volume", "vol_1", "A.B"] {
+            assert!(validate_volume_name(name).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn rejects_unsafe_volume_names() {
+        for name in ["", ".", "..", "a/b", "a\\b"] {
+            assert!(validate_volume_name(name).is_err(), "{name:?}");
+        }
     }
 }

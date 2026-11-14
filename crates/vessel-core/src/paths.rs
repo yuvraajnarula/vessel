@@ -251,3 +251,15 @@ fn canonical_rootfs(rootfs: &Path, base: &Path, image: &str) -> Result<PathBuf, 
     }
     Ok(canonical)
 }
+
+pub fn volumes_dir() -> PathBuf {
+    data_root().join("volumes")
+}
+
+pub fn volume_dir(name: &str) -> PathBuf {
+    volumes_dir().join(name)
+}
+
+pub fn volume_data_dir(name: &str) -> PathBuf {
+    volume_dir(name).join("_data")
+}

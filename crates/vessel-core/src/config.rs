@@ -319,14 +319,66 @@ pub enum NetworkMode {
     Container(String),
 }
 
-/// A host directory or file bind-mounted into the container.
+/// Mount requested for a container.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BindMount {
-    pub source: PathBuf,
-    pub destination: PathBuf,
-    #[serde(default)]
-    pub read_only: bool,
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Mount {
+    /// Bind-mount a host path or a named volume.
+    Bind {
+        /// Host path for a bind mount, or the volume name for a named volume.
+        source: String,
+        destination: PathBuf,
+        #[serde(default)]
+        read_only: bool,
+        /// Named volumes live under the data root and are not subject to host
+        /// bind-mount policy checks.
+        #[serde(default)]
+        named: bool,
+    },
+    /// Mount a tmpfs at `destination`.
+    Tmpfs {
+        destination: PathBuf,
+        /// Mount options such as `size=64m,mode=1777`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        options: Option<String>,
+    },
 }
+
+impl Mount {
+    pub fn bind(source: impl Into<String>, destination: PathBuf, read_only: bool) -> Self {
+        Mount::Bind {
+            source: source.into(),
+            destination,
+            read_only,
+            named: false,
+        }
+    }
+
+    pub fn named_volume(name: impl Into<String>, destination: PathBuf, read_only: bool) -> Self {
+        Mount::Bind {
+            source: name.into(),
+            destination,
+            read_only,
+            named: true,
+        }
+    }
+
+    pub fn tmpfs(destination: PathBuf, options: Option<String>) -> Self {
+        Mount::Tmpfs {
+            destination,
+            options,
+        }
+    }
+
+    pub fn destination(&self) -> &PathBuf {
+        match self {
+            Mount::Bind { destination, .. } | Mount::Tmpfs { destination, .. } => destination,
+        }
+    }
+}
+
+/// Backwards-compatible alias; prefer [`Mount`].
+pub type BindMount = Mount;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -387,7 +439,7 @@ pub struct ContainerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_name: Option<String>,
     #[serde(default)]
-    pub mounts: Vec<BindMount>,
+    pub mounts: Vec<Mount>,
     /// Ports published to the host.
     #[serde(default)]
     pub ports: Vec<PortMapping>,

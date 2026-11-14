@@ -13,8 +13,8 @@ pub mod time;
 pub mod units;
 
 pub use config::{
-    CgroupLimits, Container, ContainerConfig, ContainerSecurity, ContainerState, ContainerStatus,
-    RestartMode, RestartPolicy, SeccompPolicy,
+    BindMount, CgroupLimits, Container, ContainerConfig, ContainerSecurity, ContainerState,
+    ContainerStatus, Mount, RestartMode, RestartPolicy, SeccompPolicy,
 };
 pub use error::{code_from_wire, VesselError};
 pub use events::{Event, EventLog};
