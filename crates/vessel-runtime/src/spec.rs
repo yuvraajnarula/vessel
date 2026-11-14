@@ -122,6 +122,10 @@ pub struct ContainerSpec {
     /// veth before the payload runs. Only the engine sets this; the OCI
     /// runtime configures networking itself.
     pub netns_gate: bool,
+    /// For `container:<id>` network mode: the path to the target container's
+    /// network namespace (e.g., /proc/<pid>/ns/net). If set, the setup child
+    /// will join this namespace instead of creating a new one.
+    pub netns_target: Option<PathBuf>,
     /// OCI `linux.rootfsPropagation`. `None` uses Vessel's private default.
     pub rootfs_propagation: Option<MsFlags>,
     /// Mount a per-container OverlayFS at `rootfs` in the child mount
