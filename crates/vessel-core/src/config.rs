@@ -308,13 +308,15 @@ impl RestartPolicy {
 /// Network setup for a container. `bridge` and `none` both currently get an
 /// empty network namespace; phase 7 adds the bridge itself. `host` shares the
 /// host network namespace and is denied by the daemon's default policy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// `container:<id>` joins the network namespace of an existing container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum NetworkMode {
     #[default]
     Bridge,
     Host,
     None,
+    Container(String),
 }
 
 /// A host directory or file bind-mounted into the container.
