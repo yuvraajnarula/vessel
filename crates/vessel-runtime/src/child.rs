@@ -144,6 +144,18 @@ pub fn run(
             );
         }
     }
+
+    // If netns_target is set, join the target container's network namespace
+    // instead of creating a new one. This is used for `container:<id>` network mode.
+    if let Some(ref target) = spec.netns_target {
+        if let Err(error) = join_netns(target) {
+            fail(
+                &error_pipe,
+                &VesselError::Network(format!("cannot join network namespace {}: {error}", target.display())),
+            );
+        }
+    }
+
     if spec.set_hostname {
         if let Err(error) = sethostname(&spec.hostname) {
             fail(
@@ -152,6 +164,8 @@ pub fn run(
             );
         }
     }
+    // Only bring up loopback if we created a new network namespace (CLONE_NEWNET).
+    // When joining an existing namespace, the loopback is already configured.
     if spec.namespace_flags & libc::CLONE_NEWNET != 0 {
         if let Err(error) = bring_up_loopback() {
             fail(
@@ -1354,6 +1368,20 @@ fn join_cgroup(path: &Path) -> std::io::Result<()> {
         Err(error) => return Err(error),
     };
     file.write_all(b"0\n")
+}
+
+/// Joins an existing network namespace by opening its ns file and calling setns.
+/// Used for `container:<id>` network mode.
+fn join_netns(path: &Path) -> std::io::Result<()> {
+    let ns_file = File::open(path)?;
+    // SAFETY: setns takes an fd and a flag. CLONE_NEWNET (0x4000000) tells
+    // the kernel to join the network namespace.
+    let result = unsafe { libc::setns(ns_file.as_raw_fd(), libc::CLONE_NEWNET) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 fn set_dumpable_false() -> std::io::Result<()> {
