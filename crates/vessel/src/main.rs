@@ -326,6 +326,15 @@ fn parse_network(value: &str) -> Result<(NetworkMode, Option<String>)> {
         "bridge" | "default" => Ok((NetworkMode::Bridge, None)),
         "host" => Ok((NetworkMode::Host, None)),
         "none" => Ok((NetworkMode::None, None)),
+        other if other.starts_with("container:") => {
+            let id = other.strip_prefix("container:").unwrap_or_default();
+            if id.is_empty() {
+                return Err(VesselError::InvalidArgument(
+                    "container network mode requires an ID: container:<id>".into(),
+                ).into());
+            }
+            Ok((NetworkMode::Container(id.to_string()), None))
+        }
         other => Ok((NetworkMode::Bridge, Some(other.to_string()))),
     }
 }
