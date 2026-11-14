@@ -1389,6 +1389,20 @@ fn check_policy(options: &RunOptions) -> Result<(), VesselError> {
         ));
     }
 
+    // Container networking joins another container's network namespace.
+    // The target container must exist and be running.
+    if let vessel_core::config::NetworkMode::Container(target_id) = &options.network {
+        let engine = Engine::open_default();
+        let target = engine.inspect(target_id)?;
+        if target.state.status != ContainerStatus::Running {
+            return Err(VesselError::InvalidArgument(format!(
+                "target container {} is not running",
+                target.name
+            )));
+        }
+        // TODO: Add policy check for whether the caller can join this container's netns
+    }
+
     // Bind mounts can rewrite the host's own configuration. Refuse the paths
     // that would let a container escape its sandbox until an explicit grant.
     let allow_sensitive = std::env::var("VESSEL_ALLOW_SENSITIVE_MOUNTS").as_deref() == Ok("1");
