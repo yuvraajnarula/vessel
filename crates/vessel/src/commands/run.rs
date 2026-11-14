@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 use anyhow::{bail, Result};
 
 use vessel_core::config::{
-    BindMount, CgroupLimits, ContainerSecurity, NetworkMode, PortMapping, RestartMode,
-    RestartPolicy,
+    CgroupLimits, ContainerSecurity, Mount, NetworkMode, PortMapping, RestartMode, RestartPolicy,
 };
 use vessel_engine::{Engine, RunOptions};
 
@@ -30,7 +29,7 @@ pub fn execute(
     tty: bool,
     network: NetworkMode,
     network_name: Option<String>,
-    mounts: Vec<BindMount>,
+    mounts: Vec<Mount>,
     ports: Vec<PortMapping>,
     labels: BTreeMap<String, String>,
     json_output: bool,

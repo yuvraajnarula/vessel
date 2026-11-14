@@ -9,8 +9,8 @@ use tracing_subscriber::EnvFilter;
 
 use vessel_core::caps;
 use vessel_core::config::{
-    BindMount, CgroupLimits, ContainerSecurity, NetworkMode, PortMapping, PortProtocol,
-    RestartPolicy, SeccompPolicy,
+    CgroupLimits, ContainerSecurity, Mount, NetworkMode, PortMapping, PortProtocol, RestartPolicy,
+    SeccompPolicy,
 };
 use vessel_core::error::{VesselError, E_INTERNAL};
 use vessel_core::units::{parse_cpus, parse_memory_swap, parse_size};
@@ -64,6 +64,8 @@ fn dispatch(cli: Cli) -> Result<i32> {
             tty,
             network,
             volume,
+            mount,
+            tmpfs,
             publish,
             label,
             restart,
@@ -103,7 +105,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
             )?;
             let restart = RestartPolicy::parse(&restart)?;
             let (network, network_name) = parse_network(&network)?;
-            let mounts = parse_volumes(&volume)?;
+            let mounts = parse_mounts(&volume, &mount, &tmpfs)?;
             let ports = parse_ports(&publish)?;
             let labels = vessel_core::labels::parse_all(&label)?;
             Ok(commands::run::execute(
@@ -247,6 +249,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
             DaemonCommands::Status => commands::daemon_cmds::daemon_status(json),
         },
         Commands::Network { command } => commands::network::execute(command, json),
+        Commands::Volume { command } => commands::volume::execute(command, json),
         Commands::Pull { image, platform } => {
             commands::pull::execute(&image, platform.as_deref(), json)?;
             Ok(0)
@@ -331,7 +334,8 @@ fn parse_network(value: &str) -> Result<(NetworkMode, Option<String>)> {
             if id.is_empty() {
                 return Err(VesselError::InvalidArgument(
                     "container network mode requires an ID: container:<id>".into(),
-                ).into());
+                )
+                .into());
             }
             Ok((NetworkMode::Container(id.to_string()), None))
         }
@@ -339,35 +343,147 @@ fn parse_network(value: &str) -> Result<(NetworkMode, Option<String>)> {
     }
 }
 
-/// Parses `SOURCE:DEST[:ro]`. Sources must exist now; the daemon applies the
-/// admission policy, so this only rejects malformed input.
-fn parse_volumes(values: &[String]) -> Result<Vec<BindMount>> {
+/// Parses `-v/--volume`, `--mount`, and `--tmpfs` into container mounts.
+fn parse_mounts(
+    volumes: &[String],
+    mount_specs: &[String],
+    tmpfs: &[String],
+) -> Result<Vec<Mount>> {
     let mut mounts = Vec::new();
-    for value in values {
-        let mut parts = value.splitn(3, ':');
-        let source = parts.next().unwrap_or_default();
-        let destination = parts.next().unwrap_or_default();
-        let options = parts.next().unwrap_or_default();
-        if source.is_empty() || destination.is_empty() {
-            return Err(VesselError::InvalidArgument(format!(
-                "volume {value:?} must be SOURCE:DEST[:ro]"
-            ))
-            .into());
-        }
-        if !destination.starts_with('/') {
-            return Err(VesselError::InvalidArgument(format!(
-                "volume destination {destination:?} must be absolute"
-            ))
-            .into());
-        }
-        let read_only = options.split(',').any(|option| option.trim() == "ro");
-        mounts.push(BindMount {
-            source: PathBuf::from(source),
-            destination: PathBuf::from(destination),
-            read_only,
-        });
+    for value in volumes {
+        mounts.push(parse_volume_spec(value)?);
+    }
+    for value in mount_specs {
+        mounts.push(parse_mount_spec(value)?);
+    }
+    for value in tmpfs {
+        mounts.push(parse_tmpfs_spec(value)?);
     }
     Ok(mounts)
+}
+
+fn parse_volume_spec(value: &str) -> Result<Mount> {
+    let mut parts = value.splitn(3, ':');
+    let source = parts.next().unwrap_or_default();
+    let destination = parts.next().unwrap_or_default();
+    let options = parts.next().unwrap_or_default();
+    if source.is_empty() || destination.is_empty() {
+        return Err(VesselError::InvalidArgument(format!(
+            "volume {value:?} must be SOURCE:DEST[:ro]"
+        ))
+        .into());
+    }
+    if !destination.starts_with('/') {
+        return Err(VesselError::InvalidArgument(format!(
+            "mount destination {destination:?} must be absolute"
+        ))
+        .into());
+    }
+    let read_only = options
+        .split(',')
+        .any(|option| matches!(option.trim(), "ro" | "readonly"));
+    let dest = PathBuf::from(destination);
+    if source.starts_with('/') || source.starts_with('.') {
+        return Ok(Mount::bind(source.to_string(), dest, read_only));
+    }
+    vessel_core::name::validate_volume_name(source)?;
+    Ok(Mount::named_volume(source.to_string(), dest, read_only))
+}
+
+fn parse_mount_spec(value: &str) -> Result<Mount> {
+    let mut kind: Option<String> = None;
+    let mut source: Option<String> = None;
+    let mut target: Option<String> = None;
+    let mut read_only = false;
+    let mut tmpfs_opts: Vec<String> = Vec::new();
+    for part in value.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if let Some((key, val)) = part.split_once('=') {
+            match key {
+                "type" => kind = Some(val.to_string()),
+                "source" | "src" => source = Some(val.to_string()),
+                "target" | "destination" | "dst" => target = Some(val.to_string()),
+                "readonly" => read_only = val == "true" || val == "1",
+                "ro" => {
+                    if val == "true" || val == "1" {
+                        read_only = true;
+                    }
+                }
+                "bind-propagation" => {}
+                "tmpfs-size" => tmpfs_opts.push(format!("size={val}")),
+                "tmpfs-mode" => tmpfs_opts.push(format!("mode={val}")),
+                _ if key.starts_with("tmpfs-") => tmpfs_opts.push(format!("{}={val}", &key[6..])),
+                _ => {
+                    if kind.as_deref() == Some("tmpfs") {
+                        tmpfs_opts.push(part.to_string());
+                    }
+                }
+            }
+        } else if part == "readonly" || part == "ro" {
+            read_only = true;
+        }
+    }
+    let kind = kind.unwrap_or_else(|| {
+        if source.is_some() {
+            "bind".to_string()
+        } else {
+            "tmpfs".to_string()
+        }
+    });
+    let target = target.ok_or_else(|| {
+        VesselError::InvalidArgument(format!("mount {value:?} requires target=..."))
+    })?;
+    if !target.starts_with('/') {
+        return Err(VesselError::InvalidArgument(format!(
+            "mount target {target:?} must be absolute"
+        ))
+        .into());
+    }
+    let dest = PathBuf::from(target);
+    match kind.as_str() {
+        "bind" => {
+            let source = source.ok_or_else(|| {
+                VesselError::InvalidArgument(format!("bind mount {value:?} requires source=..."))
+            })?;
+            Ok(Mount::bind(source, dest, read_only))
+        }
+        "volume" => {
+            let source = source.ok_or_else(|| {
+                VesselError::InvalidArgument(format!("volume mount {value:?} requires source=..."))
+            })?;
+            vessel_core::name::validate_volume_name(&source)?;
+            Ok(Mount::named_volume(source, dest, read_only))
+        }
+        "tmpfs" => {
+            let options = if tmpfs_opts.is_empty() {
+                None
+            } else {
+                Some(tmpfs_opts.join(","))
+            };
+            Ok(Mount::tmpfs(dest, options))
+        }
+        other => Err(VesselError::InvalidArgument(format!(
+            "unsupported mount type {other:?} in {value:?}"
+        ))
+        .into()),
+    }
+}
+
+fn parse_tmpfs_spec(value: &str) -> Result<Mount> {
+    let (target, options) = match value.split_once(':') {
+        Some((target, opts)) if !opts.is_empty() => (target, Some(opts.to_string())),
+        _ => (value, None),
+    };
+    if target.is_empty() || !target.starts_with('/') {
+        return Err(VesselError::InvalidArgument(format!(
+            "tmpfs mount target {target:?} must be an absolute path"
+        ))
+        .into());
+    }
+    Ok(Mount::tmpfs(PathBuf::from(target), options))
 }
 
 fn parse_ports(values: &[String]) -> Result<Vec<PortMapping>> {

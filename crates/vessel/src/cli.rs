@@ -56,9 +56,17 @@ pub enum Commands {
         #[arg(long, default_value = "bridge", value_name = "NETWORK")]
         network: String,
 
-        /// Bind-mount a host path: `SOURCE:DEST[:ro]` (repeatable).
+        /// Bind-mount a host path or named volume: `SOURCE:DEST[:ro]` (repeatable).
         #[arg(short = 'v', long = "volume", value_name = "SOURCE:DEST[:ro]", action = clap::ArgAction::Append)]
         volume: Vec<String>,
+
+        /// Mount: type=bind|volume|tmpfs,target=/ctr[,source=...][,readonly|ro][,tmpfs-size=...][,tmpfs-mode=...].
+        #[arg(long = "mount", value_name = "KEY=VALUE,...", action = clap::ArgAction::Append)]
+        mount: Vec<String>,
+
+        /// Mount a tmpfs at TARGET, optionally with options: `TARGET[:OPTIONS]`.
+        #[arg(long = "tmpfs", value_name = "TARGET[:OPTIONS]", action = clap::ArgAction::Append)]
+        tmpfs: Vec<String>,
 
         /// Publish a container port: `[ip:]host:container[/proto]` (repeatable).
         #[arg(short = 'p', long = "publish", value_name = "IP:HOST:CONTAINER/PROTO", action = clap::ArgAction::Append)]
@@ -359,8 +367,35 @@ pub enum Commands {
         #[command(subcommand)]
         command: NetworkCommands,
     },
+    /// Manage named volumes.
+    Volume {
+        #[command(subcommand)]
+        command: VolumeCommands,
+    },
     /// Check whether this host can run Vessel containers.
     Doctor,
+}
+
+#[derive(Subcommand)]
+pub enum VolumeCommands {
+    /// Create a named volume.
+    Create {
+        /// Volume name.
+        name: String,
+    },
+    /// List volumes.
+    Ls,
+    /// Remove one or more volumes.
+    Rm {
+        /// Volume names.
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+    /// Display detailed information about a volume.
+    Inspect {
+        /// Volume name.
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
