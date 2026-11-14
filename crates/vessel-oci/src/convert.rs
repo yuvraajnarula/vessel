@@ -226,6 +226,7 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         cgroup_path: None,
         namespace_flags,
         netns_gate: false,
+        netns_target: None,
         rootfs_propagation,
         overlay: None,
         mounts: MountPlan::Oci(mount_specs),
