@@ -25,6 +25,7 @@ use nix::unistd::{chdir, fork, getpid, getppid, sethostname, ForkResult, Pid};
 use std::os::unix::process::CommandExt;
 
 use vessel_core::error::{code_from_wire, VesselError, E_RUNTIME_SETUP};
+use vessel_core::units::parse_size;
 
 use crate::hooks;
 use crate::security;
@@ -551,7 +552,7 @@ fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
 
     match &spec.mounts {
         MountPlan::Vessel => {
-            if let Err(error) = setup_vessel_mounts(&old_root, spec.read_only_rootfs) {
+            if let Err(error) = setup_vessel_mounts(spec, &old_root) {
                 return Err(error);
             }
         }
@@ -592,7 +593,8 @@ fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
     Ok(())
 }
 
-fn setup_vessel_mounts(old_root: &str, read_only_rootfs: bool) -> Result<(), VesselError> {
+fn setup_vessel_mounts(spec: &ContainerSpec, old_root: &str) -> Result<(), VesselError> {
+    let read_only_rootfs = spec.read_only_rootfs;
     // An OverlayFS root starts with an empty upper layer, and hand-extracted
     // rootfs images may be missing the standard mount targets. Create them
     // before mounting; this also replaces the old pre-fork mutation of the
@@ -606,8 +608,25 @@ fn setup_vessel_mounts(old_root: &str, read_only_rootfs: bool) -> Result<(), Ves
 
     // Copy the host resolver configuration into this container's upper layer
     // instead of writing into the shared image. The old root is still mounted
-    // at `old_root`, so the host file remains reachable.
-    if let Ok(contents) = fs::read(format!("{old_root}/etc/resolv.conf")) {
+    // at `old_root`, so the image file remains reachable. When --dns/--dns-opt
+    // /--dns-search are given, generate /etc/resolv.conf from them instead.
+    let resolv_content =
+        if spec.dns.is_empty() && spec.dns_opts.is_empty() && spec.dns_search.is_empty() {
+            fs::read(format!("{old_root}/etc/resolv.conf")).ok()
+        } else {
+            let mut content = String::new();
+            for server in &spec.dns {
+                content.push_str(&format!("nameserver {server}\n"));
+            }
+            if !spec.dns_search.is_empty() {
+                content.push_str(&format!("search {}\n", spec.dns_search.join(" ")));
+            }
+            if !spec.dns_opts.is_empty() {
+                content.push_str(&format!("options {}\n", spec.dns_opts.join(" ")));
+            }
+            Some(content.into_bytes())
+        };
+    if let Some(contents) = resolv_content {
         let target = Path::new("/etc/resolv.conf");
         if target.symlink_metadata().is_ok() {
             let _ = fs::remove_file(target);
@@ -686,6 +705,18 @@ fn setup_vessel_mounts(old_root: &str, read_only_rootfs: bool) -> Result<(), Ves
         )
     );
 
+    let shm_options = match &spec.shm_size {
+        Some(size) => match parse_size(size) {
+            Ok(bytes) => format!("mode=1777,size={bytes}"),
+            Err(error) => {
+                return Err(VesselError::InvalidArgument(format!(
+                    "invalid --shm-size {size:?}: {error}"
+                )))
+            }
+        },
+        None => "mode=1777,size=65536k".to_string(),
+    };
+
     fs_try!(
         "mount /dev/shm",
         mount(
@@ -693,7 +724,7 @@ fn setup_vessel_mounts(old_root: &str, read_only_rootfs: bool) -> Result<(), Ves
             "/dev/shm",
             Some("tmpfs"),
             MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC,
-            Some("mode=1777,size=65536k"),
+            Some(shm_options.as_str()),
         )
     );
 

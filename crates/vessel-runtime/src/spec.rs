@@ -149,6 +149,16 @@ pub struct ContainerSpec {
     pub rlimits: Vec<RlimitSpec>,
     pub oom_score_adj: Option<i32>,
     pub sysctls: Vec<(String, String)>,
+    /// Size of the `/dev/shm` tmpfs, for example `64m`.
+    pub shm_size: Option<String>,
+    /// Extra `/etc/hosts` entries: (hostname, ip).
+    pub add_hosts: Vec<(String, String)>,
+    /// DNS servers.
+    pub dns: Vec<String>,
+    /// DNS resolver options.
+    pub dns_opts: Vec<String>,
+    /// DNS search domains.
+    pub dns_search: Vec<String>,
     /// OCI `create` waits here for `start` before executing the payload.
     pub pause_fifo: Option<PathBuf>,
     /// OCI `createRuntime` hooks run while the init stub waits on this gate,
