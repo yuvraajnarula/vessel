@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use vessel_core::caps;
 use vessel_core::config::{
     CgroupLimits, Container, ContainerConfig, ContainerSecurity, ContainerState, ContainerStatus,
-    Mount, NetworkMode, PortMapping, RestartPolicy, SeccompPolicy,
+    Mount, NetworkMode, PortMapping, RestartPolicy, SeccompPolicy, UlimitSpec,
 };
 use vessel_core::error::VesselError;
 use vessel_core::name::{validate_container_name, validate_hostname};
@@ -43,8 +43,9 @@ use vessel_runtime::network::{self, Allocation, BridgeNetwork};
 use vessel_runtime::portproxy::Proxy;
 use vessel_runtime::seccomp::{self, CompiledSeccomp};
 use vessel_runtime::spec::{
-    CapabilitySpec, ContainerSpec, MountPlan, OverlayMount, UserSpec, DEFAULT_LANDLOCK_WRITABLE,
-    DEFAULT_MASKED_PATHS, DEFAULT_READONLY_PATHS, VESSEL_NAMESPACE_FLAGS,
+    CapabilitySpec, ContainerSpec, MountPlan, OverlayMount, RlimitSpec, UserSpec,
+    DEFAULT_LANDLOCK_WRITABLE, DEFAULT_MASKED_PATHS, DEFAULT_READONLY_PATHS,
+    VESSEL_NAMESPACE_FLAGS,
 };
 use vessel_runtime::{process, security, spawn, ChildHandle, Exit};
 
@@ -101,6 +102,34 @@ pub struct RunOptions {
     /// Suppresses the parent-death signal so a shim crash does not kill it.
     #[serde(default)]
     pub detach: bool,
+    /// Environment files loaded before `-e`/`--env` overrides.
+    #[serde(default)]
+    pub env_files: Vec<PathBuf>,
+    /// Whether to run an init process as PID 1. `None` means the default
+    /// (true: Vessel's init stub runs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init: Option<bool>,
+    /// Process resource limits from `--ulimit`.
+    #[serde(default)]
+    pub ulimits: Vec<UlimitSpec>,
+    /// Namespaced sysctls applied before `/proc/sys` is locked down.
+    #[serde(default)]
+    pub sysctls: Vec<(String, String)>,
+    /// Size of the `/dev/shm` tmpfs, for example `64m`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shm_size: Option<String>,
+    /// Extra `/etc/hosts` entries: (hostname, ip).
+    #[serde(default)]
+    pub add_hosts: Vec<(String, String)>,
+    /// DNS servers.
+    #[serde(default)]
+    pub dns: Vec<String>,
+    /// DNS resolver options.
+    #[serde(default)]
+    pub dns_opts: Vec<String>,
+    /// DNS search domains.
+    #[serde(default)]
+    pub dns_search: Vec<String>,
 }
 
 pub struct Engine {
@@ -326,7 +355,7 @@ impl Engine {
                     &options.command,
                     options.entrypoint.as_deref(),
                 );
-                let env = merged_env(&image.config, &options.env)?;
+                let env = resolve_env(&image.config, &options.env_files, &options.env)?;
                 let cwd = options
                     .working_dir
                     .clone()
@@ -351,7 +380,7 @@ impl Engine {
                     &options.command,
                     options.entrypoint.as_deref(),
                 );
-                let env = merged_env(&image_config, &options.env)?;
+                let env = resolve_env(&image_config, &options.env_files, &options.env)?;
                 let cwd = options
                     .working_dir
                     .clone()
@@ -386,12 +415,14 @@ impl Engine {
             command,
             image_digest,
             env,
+            env_files: options.env_files.clone(),
             working_dir: Some(cwd.display().to_string()),
             user: user
                 .as_ref()
                 .map(|user| format!("{}:{}", user.uid, user.gid)),
             hostname,
             no_init: options.no_init,
+            init: options.init,
             remove_on_exit: options.remove_on_exit,
             created_at: now_unix(),
             limits: options.limits.clone(),
@@ -403,6 +434,13 @@ impl Engine {
             mounts: options.mounts.clone(),
             ports: options.ports.clone(),
             labels: options.labels.clone(),
+            ulimits: options.ulimits.clone(),
+            sysctls: options.sysctls.clone(),
+            shm_size: options.shm_size.clone(),
+            add_hosts: options.add_hosts.clone(),
+            dns: options.dns.clone(),
+            dns_opts: options.dns_opts.clone(),
+            dns_search: options.dns_search.clone(),
             overlay_lowerdir,
         };
 
@@ -904,6 +942,32 @@ impl Engine {
     }
 }
 
+/// Resolves the container environment: image config, then `--env-file`
+/// entries, then `-e`/`--env` overrides (later entries win, matching Docker).
+fn resolve_env(
+    image_config: &ImageConfig,
+    env_files: &[PathBuf],
+    overrides: &[String],
+) -> Result<Vec<String>, VesselError> {
+    let mut config = image_config.clone();
+    for env_file in env_files {
+        let contents = fs::read_to_string(env_file).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot read env file {}: {error}",
+                env_file.display()
+            ))
+        })?;
+        for line in contents.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            config.env.push(line.to_string());
+        }
+    }
+    merged_env(&config, overrides)
+}
+
 /// Builds the runtime spec from a stored configuration. Shared by first start
 /// and in-place restart.
 /// Builds a ContainerSpec for a new container or a restart.
@@ -1005,10 +1069,38 @@ fn build_spec(
             }
         }
     }
-    if let Some(hosts) = hosts_file {
+    // Build /etc/hosts when networking provides one or --add-host is given. A
+    // container-local copy is written so --add-host entries never mutate a
+    // shared network hosts file.
+    let hosts_content = if hosts_file.is_none() && config.add_hosts.is_empty() {
+        None
+    } else {
+        let mut content = String::new();
+        if let Some(hosts) = &hosts_file {
+            if let Ok(contents) = fs::read_to_string(hosts) {
+                content.push_str(&contents);
+            }
+        } else {
+            content.push_str("# Generated by Vessel; do not edit.\n");
+            content.push_str("127.0.0.1\tlocalhost\n");
+            content.push_str("::1\tlocalhost\n");
+        }
+        for (hostname, ip) in &config.add_hosts {
+            content.push_str(&format!("{ip}\t{hostname}\n"));
+        }
+        let hosts_path = paths::container_dir(&config.id).join("hosts");
+        if let Err(error) = fs::write(&hosts_path, &content) {
+            return Err(VesselError::Filesystem(format!(
+                "cannot write /etc/hosts for {}: {error}",
+                config.id
+            )));
+        }
+        Some(hosts_path)
+    };
+    if let Some(hosts_path) = hosts_content {
         extra_mounts.push(parse_mount(
             Path::new("/etc/hosts"),
-            Some(hosts),
+            Some(hosts_path.as_path()),
             Some("bind"),
             &["bind".to_string(), "ro".to_string()],
         )?);
@@ -1031,7 +1123,7 @@ fn build_spec(
         default_env: true,
         cwd: PathBuf::from(config.working_dir.as_deref().unwrap_or("/")),
         user: parse_user_spec(config.user.as_deref())?,
-        no_init: config.no_init,
+        no_init: config.init.map(|init| !init).unwrap_or(config.no_init),
         cgroup_path: cgroup_path.map(Path::to_path_buf),
         namespace_flags,
         netns_gate: config.network == NetworkMode::Bridge,
@@ -1049,9 +1141,14 @@ fn build_spec(
         seccomp: compiled_seccomp,
         read_only_rootfs: security.read_only_rootfs,
         landlock_writable,
-        rlimits: Vec::new(),
+        rlimits: build_rlimits(&config.ulimits)?,
         oom_score_adj: None,
-        sysctls: Vec::new(),
+        sysctls: config.sysctls.clone(),
+        shm_size: config.shm_size.clone(),
+        add_hosts: config.add_hosts.clone(),
+        dns: config.dns.clone(),
+        dns_opts: config.dns_opts.clone(),
+        dns_search: config.dns_search.clone(),
         pause_fifo: None,
         create_gate: None,
         detach,
@@ -1079,6 +1176,50 @@ fn validate_ports(ports: &[PortMapping]) -> Result<(), VesselError> {
         }
     }
     Ok(())
+}
+
+/// Converts `--ulimit` specs into the `RlimitSpec`s the runtime applies.
+fn build_rlimits(ulimits: &[UlimitSpec]) -> Result<Vec<RlimitSpec>, VesselError> {
+    let mut out = Vec::new();
+    for spec in ulimits {
+        let resource = ulimit_name_to_resource(&spec.name)?;
+        let soft = spec.soft.unwrap_or(spec.hard.unwrap_or(0));
+        let hard = spec.hard.unwrap_or(soft);
+        out.push(RlimitSpec {
+            resource,
+            soft,
+            hard,
+        });
+    }
+    Ok(out)
+}
+
+/// Maps a `--ulimit` name to a libc resource constant.
+fn ulimit_name_to_resource(name: &str) -> Result<libc::c_int, VesselError> {
+    let resource = match name.to_ascii_lowercase().as_str() {
+        "as" => libc::RLIMIT_AS,
+        "core" => libc::RLIMIT_CORE,
+        "cpu" => libc::RLIMIT_CPU,
+        "data" => libc::RLIMIT_DATA,
+        "fsize" => libc::RLIMIT_FSIZE,
+        "locks" => libc::RLIMIT_LOCKS,
+        "memlock" => libc::RLIMIT_MEMLOCK,
+        "msgqueue" => libc::RLIMIT_MSGQUEUE,
+        "nice" => libc::RLIMIT_NICE,
+        "nofile" => libc::RLIMIT_NOFILE,
+        "nproc" => libc::RLIMIT_NPROC,
+        "rss" => libc::RLIMIT_RSS,
+        "rtprio" => libc::RLIMIT_RTPRIO,
+        "rttime" => libc::RLIMIT_RTTIME,
+        "sigpending" => libc::RLIMIT_SIGPENDING,
+        "stack" => libc::RLIMIT_STACK,
+        other => {
+            return Err(VesselError::InvalidArgument(format!(
+                "unknown ulimit name {other:?}"
+            )))
+        }
+    };
+    Ok(resource as libc::c_int)
 }
 
 fn start_proxies(
@@ -1370,6 +1511,15 @@ mod tests {
             mounts: Vec::new(),
             ports: Vec::new(),
             labels: BTreeMap::new(),
+            env_files: Vec::new(),
+            init: None,
+            ulimits: Vec::new(),
+            sysctls: Vec::new(),
+            shm_size: None,
+            add_hosts: Vec::new(),
+            dns: Vec::new(),
+            dns_opts: Vec::new(),
+            dns_search: Vec::new(),
             overlay_lowerdir: None,
         }
     }

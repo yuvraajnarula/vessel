@@ -389,6 +389,15 @@ mod tests {
             mounts: Vec::new(),
             ports: Vec::new(),
             labels: std::collections::BTreeMap::new(),
+            env_files: Vec::new(),
+            init: None,
+            ulimits: Vec::new(),
+            sysctls: Vec::new(),
+            shm_size: None,
+            add_hosts: Vec::new(),
+            dns: Vec::new(),
+            dns_opts: Vec::new(),
+            dns_search: Vec::new(),
             overlay_lowerdir: None,
         }
     }
