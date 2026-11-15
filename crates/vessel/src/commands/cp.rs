@@ -10,6 +10,8 @@ use tar::{Archive, Builder, EntryType, Header};
 use walkdir::WalkDir;
 
 use vessel_core::paths;
+use vessel_core::policy::{PolicyEngine, Principal};
+use vessel_engine::PolicyEngine as EnginePolicyEngine;
 
 use crate::client::Client;
 
@@ -27,6 +29,30 @@ pub fn execute(
     // Resolve container
     let container = resolve_container(&container_id)?;
     let merged_path = paths::overlay_merged(&container.id);
+
+    // Policy check
+    let engine = EnginePolicyEngine::global();
+    let principal = Principal {
+        uid: nix::unistd::Uid::current().as_raw(),
+        gid: nix::unistd::Gid::current().as_raw(),
+        profile: engine.config.resolve_profile(
+            nix::unistd::Uid::current().as_raw(),
+            nix::unistd::Gid::current().as_raw(),
+        ).to_string(),
+        on_behalf_of: None,
+    };
+    let decision = engine.check_cp(&principal, container.config.creator_uid);
+    if let vessel_engine::policy::PolicyDecision::Deny { rule } = decision {
+        engine.audit(&principal, "cp".to_string(), serde_json::json!({
+            "container": &container_id,
+            "to_container": to_container,
+        }), &decision);
+        bail!("policy denied: {}", rule);
+    }
+    engine.audit(&principal, "cp".to_string(), serde_json::json!({
+        "container": &container_id,
+        "to_container": to_container,
+    }), &decision);
 
     if to_container {
         // Host -> Container

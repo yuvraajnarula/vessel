@@ -25,8 +25,9 @@ use tokio::time::sleep;
 
 use vessel_core::config::{Container, ContainerStatus, RestartMode};
 use vessel_core::error::{code_from_wire, VesselError};
+use vessel_core::policy::Principal;
 use vessel_core::{events::EventLog, id, paths};
-use vessel_engine::{Engine, RunOptions};
+use vessel_engine::{Engine, PolicyEngine, PolicyDecision, RunOptions};
 
 pub mod http;
 
@@ -268,8 +269,9 @@ fn signal_stream() -> Result<tokio::sync::mpsc::UnboundedReceiver<&'static str>>
 async fn serve(mut stream: UnixStream, state: Arc<DaemonState>) {
     state.connections.fetch_add(1, Ordering::Relaxed);
     state.touch();
-    let peer = stream
-        .peer_cred()
+    let peer_cred = stream.peer_cred().ok();
+    let peer = peer_cred
+        .as_ref()
         .map(|cred| {
             format!(
                 "uid={} gid={} pid={}",
@@ -278,7 +280,7 @@ async fn serve(mut stream: UnixStream, state: Arc<DaemonState>) {
                 cred.pid().unwrap_or(0)
             )
         })
-        .unwrap_or_else(|_| "uid=?".into());
+        .unwrap_or_else(|| "uid=?".into());
 
     let request = match http::read_request(&mut stream).await {
         Ok(Some(request)) => request,
@@ -302,7 +304,17 @@ async fn serve(mut stream: UnixStream, state: Arc<DaemonState>) {
         "request"
     );
 
-    if let Err(error) = route(&mut stream, &request, &state).await {
+    // Build principal from SO_PEERCRED
+    let principal = peer_cred.map(|cred| {
+        vessel_core::policy::Principal {
+            uid: cred.uid(),
+            gid: cred.gid(),
+            profile: vessel_core::policy::PolicyEngine::global().config.resolve_profile(cred.uid(), cred.gid()).to_string(),
+            on_behalf_of: None,
+        }
+    });
+
+    if let Err(error) = route(&mut stream, &request, &state, principal).await {
         let _ = http::send_error(&mut stream, &error).await;
     }
     let _ = stream.shutdown().await;
@@ -313,6 +325,7 @@ async fn route(
     stream: &mut UnixStream,
     request: &http::Request,
     state: &Arc<DaemonState>,
+    principal: Option<vessel_core::policy::Principal>,
 ) -> Result<(), VesselError> {
     let segments: Vec<&str> = request
         .path
@@ -386,9 +399,11 @@ async fn route(
                 .map_err(VesselError::Io)
         }
         ("POST", ["v1", "containers"]) => {
-            let options: RunOptions = serde_json::from_slice(&request.body).map_err(|error| {
+            let mut options: RunOptions = serde_json::from_slice(&request.body).map_err(|error| {
                 VesselError::InvalidArgument(format!("invalid create request: {error}"))
             })?;
+            // Set principal from peer credentials
+            options.principal = principal;
             check_policy(&options)?;
             let container = redacted_container(create_container(state, options).await?);
             http::send_json(stream, 201, &container)
@@ -419,7 +434,7 @@ async fn route(
                 .map_err(VesselError::Io)
         }
         ("POST", ["v1", "containers", selector, action]) => {
-            handle_action(stream, request, selector, action).await
+            handle_action(stream, request, selector, action, principal).await
         }
         ("GET", ["v1", "containers", selector, "logs"]) => {
             stream_logs(stream, request, selector).await
@@ -463,6 +478,7 @@ async fn handle_action(
     request: &http::Request,
     selector: &str,
     action: &str,
+    principal: Option<vessel_core::policy::Principal>,
 ) -> Result<(), VesselError> {
     let engine = Engine::open_default();
     match action {
@@ -513,6 +529,22 @@ async fn handle_action(
         }
         "exec" | "attach" | "resize" => {
             let container = engine.inspect(selector)?;
+
+            // Policy check for exec/attach
+            if let Some(ref principal) = principal {
+                let policy_engine = PolicyEngine::global();
+                let decision = policy_engine.check_exec(principal, container.config.creator_uid);
+                policy_engine.audit(principal, action.to_string(), serde_json::json!({
+                    "container": selector,
+                }), &decision);
+                if let PolicyDecision::Deny { rule } = decision {
+                    return Err(VesselError::PolicyDenied(format!(
+                        "policy denied: {}",
+                        rule
+                    )));
+                }
+            }
+
             if container.state.status != ContainerStatus::Running {
                 return Err(VesselError::ContainerNotRunning(container.name));
             }

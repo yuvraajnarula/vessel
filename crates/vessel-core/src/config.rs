@@ -563,6 +563,12 @@ pub struct ContainerConfig {
     /// Agent/user metadata, filterable in `ps`, `events` and `logs`.
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
+    /// UID of the principal who created this container (for ownership scoping).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_uid: Option<u32>,
+    /// GID of the principal who created this container (for ownership scoping).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creator_gid: Option<u32>,
     /// Read-only lower layer for a storage-backed image. `None` means the
     /// legacy hand-extracted rootfs is used directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]

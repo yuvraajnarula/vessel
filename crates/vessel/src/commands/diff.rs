@@ -4,11 +4,13 @@ use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use vessel_core::paths;
+use vessel_core::policy::{PolicyEngine, Principal};
+use vessel_engine::PolicyEngine as EnginePolicyEngine;
 
 use crate::client::Client;
 
@@ -35,6 +37,28 @@ pub struct Change {
 pub fn execute(container_selector: &str, json_output: bool) -> Result<i32> {
     // Resolve container
     let container = resolve_container(container_selector)?;
+
+    // Policy check
+    let engine = EnginePolicyEngine::global();
+    let principal = Principal {
+        uid: nix::unistd::Uid::current().as_raw(),
+        gid: nix::unistd::Gid::current().as_raw(),
+        profile: engine.config.resolve_profile(
+            nix::unistd::Uid::current().as_raw(),
+            nix::unistd::Gid::current().as_raw(),
+        ).to_string(),
+        on_behalf_of: None,
+    };
+    let decision = engine.check_diff(&principal, container.config.creator_uid);
+    if let vessel_engine::policy::PolicyDecision::Deny { rule } = decision {
+        engine.audit(&principal, "diff".to_string(), serde_json::json!({
+            "container": container_selector,
+        }), &decision);
+        bail!("policy denied: {}", rule);
+    }
+    engine.audit(&principal, "diff".to_string(), serde_json::json!({
+        "container": container_selector,
+    }), &decision);
 
     // Get the overlay directories
     let upper_dir = paths::overlay_upper(&container.id);

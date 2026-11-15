@@ -41,6 +41,7 @@ use vessel_core::error::VesselError;
 use vessel_core::events::EventLog;
 use vessel_core::name::{validate_container_name, validate_hostname};
 use vessel_core::paths;
+use vessel_core::policy::{PolicyEngine, Principal};
 use vessel_core::time::now_unix;
 use vessel_core::{id, name};
 use vessel_image::pull::{effective_command, merged_env};
@@ -107,6 +108,9 @@ pub struct RunOptions {
     /// Metadata attached to the container and filterable by the API.
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
+    /// The principal making the request (for policy enforcement).
+    #[serde(skip)]
+    pub principal: Option<Principal>,
     /// The container must outlive the process that created it (daemon mode).
     /// Suppresses the parent-death signal so a shim crash does not kill it.
     #[serde(default)]
@@ -466,7 +470,39 @@ impl Engine {
             dns_search: options.dns_search.clone(),
             health: options.health.clone(),
             overlay_lowerdir,
+            creator_uid: options.principal.as_ref().map(|p| p.uid),
+            creator_gid: options.principal.as_ref().map(|p| p.gid),
         };
+
+        // Policy enforcement
+        let policy_engine = PolicyEngine::global();
+        if let Some(ref principal) = options.principal {
+            let decision = policy_engine.check_create(
+                principal,
+                &options.security,
+                &options.network,
+                &options.mounts,
+                &options.limits,
+                &options.image,
+            );
+            policy_engine.audit(
+                principal,
+                "create".to_string(),
+                serde_json::json!({
+                    "image": &options.image,
+                    "name": &options.name,
+                    "network": &options.network,
+                    "mounts": &options.mounts,
+                }),
+                &decision,
+            );
+            if let PolicyDecision::Deny { rule } = decision {
+                return Err(VesselError::PolicyDenied(format!(
+                    "policy denied: {}",
+                    rule
+                )));
+            }
+        }
 
         if let Err(error) = self.store.create(&config, &ContainerState::created()) {
             let _ = fs::remove_dir_all(paths::overlay_dir(&id));

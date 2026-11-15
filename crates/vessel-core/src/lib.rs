@@ -8,6 +8,7 @@ pub mod id;
 pub mod labels;
 pub mod name;
 pub mod paths;
+pub mod policy;
 pub mod redact;
 pub mod time;
 pub mod units;
@@ -18,3 +19,4 @@ pub use config::{
 };
 pub use error::{code_from_wire, VesselError};
 pub use events::{Event, EventLog};
+pub use policy::{AuditEntry, PolicyConfig, Principal, Profile};

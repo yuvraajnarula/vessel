@@ -10,6 +10,7 @@ use vessel_core::config::{
     CgroupLimits, ContainerSecurity, HealthConfig, Mount, NetworkMode, PortMapping, RestartMode,
     RestartPolicy, UlimitSpec,
 };
+use vessel_core::policy::Principal;
 use vessel_core::units::parse_duration;
 use vessel_engine::{Engine, RunOptions};
 
@@ -61,6 +62,18 @@ pub fn execute(
     } else {
         None
     };
+
+    // Create principal from current process credentials
+    let principal = Principal {
+        uid: nix::unistd::Uid::current().as_raw(),
+        gid: nix::unistd::Gid::current().as_raw(),
+        profile: vessel_core::policy::PolicyEngine::global().config.resolve_profile(
+            nix::unistd::Uid::current().as_raw(),
+            nix::unistd::Gid::current().as_raw(),
+        ).to_string(),
+        on_behalf_of: None,
+    };
+
     let options = RunOptions {
         image: image.to_string(),
         name,
@@ -92,6 +105,7 @@ pub fn execute(
         dns_opts,
         dns_search,
         health,
+        principal: Some(principal),
     };
 
     if detach {

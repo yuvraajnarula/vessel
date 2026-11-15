@@ -485,6 +485,11 @@ pub enum Commands {
     },
     /// Check whether this host can run Vessel containers.
     Doctor,
+    /// Inspect and check security policy.
+    Policy {
+        #[command(subcommand)]
+        command: PolicyCommands,
+    },
 }
 
 #[derive(Subcommand)]
@@ -544,6 +549,36 @@ pub enum DaemonCommands {
     Stop,
     /// Report whether the daemon is running.
     Status,
+}
+
+#[derive(Subcommand)]
+pub enum PolicyCommands {
+    /// Show the effective policy for the current user.
+    Show {
+        /// Output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check if an operation would be allowed by policy (dry run).
+    Check {
+        /// UID to check as (requires admin).
+        #[arg(long = "as-uid")]
+        as_uid: Option<u32>,
+        /// Operation to check: create, exec, cp, commit, diff, network, volume.
+        operation: String,
+        /// Arguments for the operation (as key=value pairs).
+        #[arg(value_name = "KEY=VALUE")]
+        args: Vec<String>,
+    },
+    /// Show recent audit log entries.
+    Audit {
+        /// Number of entries to show.
+        #[arg(short = 'n', long, default_value = "10")]
+        limit: usize,
+        /// Output as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]

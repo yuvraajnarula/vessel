@@ -347,6 +347,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
         } else {
             1
         }),
+        Commands::Policy { command } => commands::policy::execute(command, json),
         Commands::Image(cmd) => match cmd {
             ImageCommands::Ls { digests } => {
                 commands::image::list(digests, json)?;

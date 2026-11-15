@@ -9,6 +9,7 @@ pub mod image;
 pub mod inspect;
 pub mod network;
 pub mod observe;
+pub mod policy;
 pub mod ps;
 pub mod pull;
 pub mod rm;
