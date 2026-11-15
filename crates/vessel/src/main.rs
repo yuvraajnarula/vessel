@@ -10,10 +10,11 @@ use tracing_subscriber::EnvFilter;
 use vessel_core::caps;
 use vessel_core::config::{
     CgroupLimits, ContainerSecurity, Mount, NetworkMode, PortMapping, PortProtocol, RestartPolicy,
-    SeccompPolicy,
+    SeccompPolicy, UlimitSpec,
 };
 use vessel_core::error::{VesselError, E_INTERNAL};
 use vessel_core::units::{parse_cpus, parse_memory_swap, parse_size};
+use vessel_runtime::security::validate_sysctls;
 
 mod cli;
 mod client;
@@ -59,6 +60,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
             name,
             hostname,
             no_init,
+            init,
             remove,
             detach,
             tty,
@@ -70,6 +72,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
             label,
             restart,
             env,
+            env_files,
             workdir,
             user,
             entrypoint,
@@ -85,6 +88,13 @@ fn dispatch(cli: Cli) -> Result<i32> {
             landlock,
             privileged,
             time_namespace,
+            ulimits,
+            sysctls,
+            shm_size,
+            add_hosts,
+            dns,
+            dns_opts,
+            dns_search,
             command,
         } => {
             let limits = parse_limits(
@@ -108,13 +118,25 @@ fn dispatch(cli: Cli) -> Result<i32> {
             let mounts = parse_mounts(&volume, &mount, &tmpfs)?;
             let ports = parse_ports(&publish)?;
             let labels = vessel_core::labels::parse_all(&label)?;
+            let parsed_ulimits = parse_ulimits(&ulimits)?;
+            let parsed_add_hosts = parse_add_hosts(&add_hosts)?;
+            let parsed_sysctls = parse_sysctls(&sysctls)?;
+            validate_sysctls(&parsed_sysctls)?;
+            let init = if no_init {
+                Some(false)
+            } else if init {
+                Some(true)
+            } else {
+                None
+            };
             Ok(commands::run::execute(
                 &image,
                 name,
                 hostname,
-                no_init,
+                init,
                 remove,
                 &env,
+                &env_files,
                 workdir,
                 user,
                 entrypoint,
@@ -129,6 +151,13 @@ fn dispatch(cli: Cli) -> Result<i32> {
                 mounts,
                 ports,
                 labels,
+                parsed_ulimits,
+                parsed_sysctls,
+                shm_size.as_deref().map(str::to_owned),
+                parsed_add_hosts,
+                dns,
+                dns_opts,
+                dns_search,
                 json,
             )?)
         }
@@ -598,6 +627,95 @@ fn parse_security(
         privileged,
         time_namespace,
     })
+}
+
+/// Parses `--ulimit NAME=SOFT:HARD` or `--ulimit NAME=VALUE` into specs.
+fn parse_ulimits(values: &[String]) -> Result<Vec<UlimitSpec>> {
+    let mut out = Vec::new();
+    for value in values {
+        let Some((name, spec)) = value.split_once('=') else {
+            return Err(VesselError::InvalidArgument(format!(
+                "ulimit {value:?} must be NAME=SOFT:HARD or NAME=VALUE"
+            ))
+            .into());
+        };
+        if name.is_empty() {
+            return Err(VesselError::InvalidArgument(format!(
+                "ulimit {value:?} has an empty name"
+            ))
+            .into());
+        }
+        let (soft, hard) = match spec.split_once(':') {
+            Some((soft, hard)) => (
+                Some(parse_ulimit_value(soft, value)?),
+                Some(parse_ulimit_value(hard, value)?),
+            ),
+            None => {
+                let v = parse_ulimit_value(spec, value)?;
+                (Some(v), Some(v))
+            }
+        };
+        out.push(UlimitSpec {
+            name: name.to_string(),
+            soft,
+            hard,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_ulimit_value(text: &str, value: &str) -> Result<u64> {
+    match text.parse::<u64>() {
+        Ok(v) => Ok(v),
+        Err(_) => Err(VesselError::InvalidArgument(format!(
+            "ulimit {value:?} has invalid limit {text:?}"
+        ))
+        .into()),
+    }
+}
+
+/// Parses `--sysctl KEY=VALUE` into `(key, value)` pairs.
+fn parse_sysctls(values: &[String]) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for value in values {
+        let Some((key, val)) = value.split_once('=') else {
+            return Err(VesselError::InvalidArgument(format!(
+                "sysctl {value:?} must be KEY=VALUE"
+            ))
+            .into());
+        };
+        if key.is_empty() {
+            return Err(
+                VesselError::InvalidArgument(format!("sysctl {value:?} has an empty key")).into(),
+            );
+        }
+        out.push((key.to_string(), val.to_string()));
+    }
+    Ok(out)
+}
+
+/// Parses `--add-host HOSTNAME:IP` into `(hostname, ip)` pairs.
+fn parse_add_hosts(values: &[String]) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for value in values {
+        let Some((hostname, ip)) = value.split_once(':') else {
+            return Err(VesselError::InvalidArgument(format!(
+                "add-host {value:?} must be HOSTNAME:IP"
+            ))
+            .into());
+        };
+        if hostname.is_empty() {
+            return Err(VesselError::InvalidArgument(format!(
+                "add-host {value:?} has an empty hostname"
+            ))
+            .into());
+        }
+        ip.parse::<std::net::IpAddr>().map_err(|_| {
+            VesselError::InvalidArgument(format!("add-host {value:?} has an invalid IP {ip:?}"))
+        })?;
+        out.push((hostname.to_string(), ip.to_string()));
+    }
+    Ok(out)
 }
 
 fn error_info(error: &anyhow::Error) -> (&'static str, i32) {

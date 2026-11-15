@@ -1,4 +1,5 @@
 use clap::{Parser, Subcommand};
+use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
@@ -39,6 +40,11 @@ pub enum Commands {
         /// Make the payload PID 1 instead of running the Vessel init stub.
         #[arg(long = "no-init")]
         no_init: bool,
+
+        /// Run an init process inside the container that forwards signals and
+        /// reaps children. Enabled by default; `--no-init` disables it.
+        #[arg(long)]
+        init: bool,
 
         /// Remove the container record when it exits.
         #[arg(long = "rm")]
@@ -85,6 +91,11 @@ pub enum Commands {
         /// value; `-e KEY=VALUE` overrides the image value.
         #[arg(short = 'e', long = "env", value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
         env: Vec<String>,
+
+        /// Read environment variables from a file (repeatable). Each line is
+        /// `KEY=VALUE`; `-e`/`--env` overrides take precedence.
+        #[arg(long = "env-file", value_name = "FILE", action = clap::ArgAction::Append)]
+        env_files: Vec<PathBuf>,
 
         /// Working directory inside the container.
         #[arg(short = 'w', long = "workdir", value_name = "DIR")]
@@ -148,6 +159,35 @@ pub enum Commands {
         /// Give the container a private time namespace.
         #[arg(long = "time-namespace")]
         time_namespace: bool,
+
+        /// Set a process resource limit: `name=soft:hard` or `name=value`
+        /// (repeatable).
+        #[arg(long = "ulimit", value_name = "ULIMIT", action = clap::ArgAction::Append)]
+        ulimits: Vec<String>,
+
+        /// Set a namespaced sysctl: `key=value` (repeatable).
+        #[arg(long = "sysctl", value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
+        sysctls: Vec<String>,
+
+        /// Size of `/dev/shm`, for example `64m`.
+        #[arg(long = "shm-size", value_name = "SIZE")]
+        shm_size: Option<String>,
+
+        /// Add a host-to-IP mapping to `/etc/hosts`: `hostname:ip` (repeatable).
+        #[arg(long = "add-host", value_name = "HOSTNAME:IP", action = clap::ArgAction::Append)]
+        add_hosts: Vec<String>,
+
+        /// Set custom DNS servers (repeatable).
+        #[arg(long = "dns", value_name = "SERVER", action = clap::ArgAction::Append)]
+        dns: Vec<String>,
+
+        /// Set DNS resolver options (repeatable).
+        #[arg(long = "dns-opt", value_name = "OPT", action = clap::ArgAction::Append)]
+        dns_opts: Vec<String>,
+
+        /// Set DNS search domains (repeatable).
+        #[arg(long = "dns-search", value_name = "DOMAIN", action = clap::ArgAction::Append)]
+        dns_search: Vec<String>,
 
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
