@@ -400,6 +400,17 @@ pub struct PortMapping {
     pub protocol: PortProtocol,
 }
 
+/// A process resource limit from `--ulimit`, for example `nofile=1024:2048`.
+/// When only one value is given it applies to both the soft and hard limit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UlimitSpec {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hard: Option<u64>,
+}
+
 /// Immutable configuration written once when the container is created.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContainerConfig {
@@ -443,6 +454,34 @@ pub struct ContainerConfig {
     /// Ports published to the host.
     #[serde(default)]
     pub ports: Vec<PortMapping>,
+    /// Environment files loaded before `-e`/`--env` overrides.
+    #[serde(default)]
+    pub env_files: Vec<PathBuf>,
+    /// Whether to run an init process as PID 1. `None` means the default
+    /// (true: Vessel's init stub runs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub init: Option<bool>,
+    /// Process resource limits from `--ulimit`.
+    #[serde(default)]
+    pub ulimits: Vec<UlimitSpec>,
+    /// Namespaced sysctls applied before `/proc/sys` is locked down.
+    #[serde(default)]
+    pub sysctls: Vec<(String, String)>,
+    /// Size of the `/dev/shm` tmpfs, for example `64m`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shm_size: Option<String>,
+    /// Extra `/etc/hosts` entries: (hostname, ip).
+    #[serde(default)]
+    pub add_hosts: Vec<(String, String)>,
+    /// DNS servers.
+    #[serde(default)]
+    pub dns: Vec<String>,
+    /// DNS resolver options.
+    #[serde(default)]
+    pub dns_opts: Vec<String>,
+    /// DNS search domains.
+    #[serde(default)]
+    pub dns_search: Vec<String>,
     /// Agent/user metadata, filterable in `ps`, `events` and `logs`.
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
