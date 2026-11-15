@@ -7,9 +7,10 @@ use std::path::PathBuf;
 use anyhow::{bail, Result};
 
 use vessel_core::config::{
-    CgroupLimits, ContainerSecurity, Mount, NetworkMode, PortMapping, RestartMode, RestartPolicy,
-    UlimitSpec,
+    CgroupLimits, ContainerSecurity, HealthConfig, Mount, NetworkMode, PortMapping, RestartMode,
+    RestartPolicy, UlimitSpec,
 };
+use vessel_core::units::parse_duration;
 use vessel_engine::{Engine, RunOptions};
 
 #[allow(clippy::too_many_arguments)]
@@ -42,8 +43,24 @@ pub fn execute(
     dns: Vec<String>,
     dns_opts: Vec<String>,
     dns_search: Vec<String>,
+    health_cmd: &[String],
+    health_interval: &str,
+    health_timeout: &str,
+    health_retries: u32,
+    health_start_period: &str,
     json_output: bool,
 ) -> Result<i32> {
+    let health = if !health_cmd.is_empty() {
+        Some(HealthConfig {
+            cmd: health_cmd.to_vec(),
+            interval: parse_duration(health_interval)?,
+            timeout: parse_duration(health_timeout)?,
+            retries: health_retries,
+            start_period: parse_duration(health_start_period)?,
+        })
+    } else {
+        None
+    };
     let options = RunOptions {
         image: image.to_string(),
         name,
@@ -74,6 +91,7 @@ pub fn execute(
         dns,
         dns_opts,
         dns_search,
+        health,
     };
 
     if detach {

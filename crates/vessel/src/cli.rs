@@ -189,6 +189,38 @@ pub enum Commands {
         #[arg(long = "dns-search", value_name = "DOMAIN", action = clap::ArgAction::Append)]
         dns_search: Vec<String>,
 
+        /// Health check command (repeatable). Exit 0 means healthy.
+        #[arg(long = "health-cmd", value_name = "CMD", action = clap::ArgAction::Append)]
+        health_cmd: Vec<String>,
+
+        /// Interval between health checks.
+        #[arg(
+            long = "health-interval",
+            value_name = "DURATION",
+            default_value = "30s"
+        )]
+        health_interval: String,
+
+        /// Timeout for a single health check.
+        #[arg(
+            long = "health-timeout",
+            value_name = "DURATION",
+            default_value = "30s"
+        )]
+        health_timeout: String,
+
+        /// Consecutive failures before the container is marked unhealthy.
+        #[arg(long = "health-retries", value_name = "N", default_value_t = 3)]
+        health_retries: u32,
+
+        /// Grace period after start before failures count toward retries.
+        #[arg(
+            long = "health-start-period",
+            value_name = "DURATION",
+            default_value = "0s"
+        )]
+        health_start_period: String,
+
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },

@@ -95,6 +95,11 @@ fn dispatch(cli: Cli) -> Result<i32> {
             dns,
             dns_opts,
             dns_search,
+            health_cmd,
+            health_interval,
+            health_timeout,
+            health_retries,
+            health_start_period,
             command,
         } => {
             let limits = parse_limits(
@@ -158,6 +163,11 @@ fn dispatch(cli: Cli) -> Result<i32> {
                 dns,
                 dns_opts,
                 dns_search,
+                &health_cmd,
+                &health_interval,
+                &health_timeout,
+                health_retries,
+                &health_start_period,
                 json,
             )?)
         }
