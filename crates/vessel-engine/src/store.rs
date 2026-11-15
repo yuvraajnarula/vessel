@@ -15,9 +15,10 @@ use nix::fcntl::{Flock, FlockArg};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use vessel_core::config::{Container, ContainerConfig, ContainerState};
+use vessel_core::config::{Container, ContainerConfig, ContainerState, HealthStatus};
 use vessel_core::error::VesselError;
 use vessel_core::id::is_full_id;
+use vessel_core::time::now_unix;
 
 const CONFIG_FILE: &str = "config.json";
 const STATE_FILE: &str = "state.json";
@@ -179,6 +180,47 @@ impl ContainerStore {
             VesselError::Filesystem(format!("cannot lock container {id}: {error}"))
         })?;
         write_json(&directory, STATE_FILE, state)
+    }
+
+    /// Updates only the health-related fields in `state.json`.
+    pub fn update_health(
+        &self,
+        id: &str,
+        health: HealthStatus,
+        check_count: Option<u64>,
+        consecutive_failures: Option<u32>,
+        last_exit_code: Option<i32>,
+        last_output: Option<String>,
+    ) -> Result<(), VesselError> {
+        if !is_full_id(id) {
+            return Err(VesselError::InvalidArgument(format!(
+                "invalid container id {id:?}"
+            )));
+        }
+        let directory = self.root.join(id);
+        if !directory.is_dir() {
+            return Err(VesselError::ContainerNotFound(id.to_string()));
+        }
+        let lock = open_lock(&directory.join(LOCK_FILE))?;
+        let _guard = Flock::lock(lock, FlockArg::LockExclusive).map_err(|(_, error)| {
+            VesselError::Filesystem(format!("cannot lock container {id}: {error}"))
+        })?;
+        let mut state: ContainerState = read_json(&directory, STATE_FILE)?;
+        state.health = Some(health);
+        if let Some(c) = check_count {
+            state.health_check_count = c;
+        }
+        if let Some(f) = consecutive_failures {
+            state.health_consecutive_failures = f;
+        }
+        state.health_last_check = Some(now_unix());
+        if let Some(e) = last_exit_code {
+            state.health_last_exit_code = Some(e);
+        }
+        if let Some(o) = last_output {
+            state.health_last_output = Some(o);
+        }
+        write_json(&directory, STATE_FILE, &state)
     }
 
     /// Deletes the container directory. The caller must stop it first.
@@ -398,6 +440,7 @@ mod tests {
             dns: Vec::new(),
             dns_opts: Vec::new(),
             dns_search: Vec::new(),
+            health: None,
             overlay_lowerdir: None,
         }
     }

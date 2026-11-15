@@ -16,20 +16,29 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::thread;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use nix::sys::signal::{kill, Signal};
+use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 
 use vessel_core::caps;
 use vessel_core::config::{
     CgroupLimits, Container, ContainerConfig, ContainerSecurity, ContainerState, ContainerStatus,
-    Mount, NetworkMode, PortMapping, RestartPolicy, SeccompPolicy, UlimitSpec,
+    HealthConfig, HealthStatus, Mount, NetworkMode, PortMapping, RestartPolicy, SeccompPolicy,
+    UlimitSpec,
 };
 use vessel_core::error::VesselError;
+use vessel_core::events::EventLog;
 use vessel_core::name::{validate_container_name, validate_hostname};
 use vessel_core::paths;
 use vessel_core::time::now_unix;
@@ -130,6 +139,9 @@ pub struct RunOptions {
     /// DNS search domains.
     #[serde(default)]
     pub dns_search: Vec<String>,
+    /// Health check configuration. `None` means no health check runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<HealthConfig>,
 }
 
 pub struct Engine {
@@ -157,6 +169,10 @@ pub struct Running {
     network: Option<Allocation>,
     proxies: Vec<Proxy>,
     finished: bool,
+    /// Signaled to stop the health check loop when the container exits.
+    health_stop: Arc<AtomicBool>,
+    /// The background health check loop, if a health check is configured.
+    health_handle: Option<thread::JoinHandle<()>>,
 }
 
 impl Running {
@@ -209,6 +225,13 @@ impl Running {
             ));
         }
         self.finished = true;
+
+        // Stop health check loop
+        self.health_stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.health_handle.take() {
+            let _ = handle.join();
+        }
+
         let oom_killed = self.cgroup.oom_killed().unwrap_or_else(|error| {
             tracing::warn!(id = %self.id, %error, "cannot read cgroup OOM events");
             false
@@ -441,6 +464,7 @@ impl Engine {
             dns: options.dns.clone(),
             dns_opts: options.dns_opts.clone(),
             dns_search: options.dns_search.clone(),
+            health: options.health.clone(),
             overlay_lowerdir,
         };
 
@@ -683,17 +707,23 @@ impl Engine {
             )));
         }
 
-        Ok(Running {
-            id: config.id.clone(),
-            config,
-            init_pid: Some(init_pid),
-            store: self.store.clone(),
-            handle,
-            cgroup,
-            state: running,
-            network,
-            proxies,
-            finished: false,
+        Ok({
+            let mut running = Running {
+                id: config.id.clone(),
+                config,
+                init_pid: Some(init_pid),
+                store: self.store.clone(),
+                handle,
+                cgroup,
+                state: running,
+                network,
+                proxies,
+                finished: false,
+                health_stop: Arc::new(AtomicBool::new(false)),
+                health_handle: None,
+            };
+            spawn_health_check_loop(&mut running);
+            running
         })
     }
 
@@ -1396,6 +1426,297 @@ fn lookup_passwd_name(rootfs: &Path, name: &str) -> Result<Option<(u32, u32)>, V
         .map(|entry| (entry.2, entry.3)))
 }
 
+/// Spawns the health check loop if a health check is configured.
+fn spawn_health_check_loop(running: &mut Running) {
+    let health = match &running.config.health {
+        Some(h) if !h.cmd.is_empty() => h.clone(),
+        _ => return,
+    };
+
+    let id = running.id.clone();
+    let store = running.store.clone();
+    let init_pid = running.init_pid;
+    let health_stop = running.health_stop.clone();
+
+    let handle = thread::spawn(move || {
+        let mut consecutive_failures = 0u32;
+        let mut check_count = 0u64;
+        let mut in_start_period = true;
+        let start_time = now_unix();
+        let start_period = health.start_period.as_secs();
+
+        // Initial state: starting
+        if let Err(e) = store.update_health(&id, HealthStatus::Starting, None, None, None, None) {
+            tracing::warn!(id = %id, %e, "failed to set initial health status");
+        }
+
+        loop {
+            if health_stop.load(Ordering::Relaxed) {
+                break;
+            }
+
+            // Check if we're past the start period
+            let elapsed = now_unix().saturating_sub(start_time);
+            if in_start_period && elapsed >= start_period {
+                in_start_period = false;
+                // Transition to healthy if we had any successful checks during start period
+                if check_count > 0 && consecutive_failures == 0 {
+                    if let Err(e) = store.update_health(
+                        &id,
+                        HealthStatus::Healthy,
+                        Some(check_count),
+                        Some(consecutive_failures),
+                        None,
+                        None,
+                    ) {
+                        tracing::warn!(id = %id, %e, "failed to update health status after start period");
+                    }
+                }
+            }
+
+            // Run the health check
+            let check_start = Instant::now();
+            let result = run_health_check(init_pid, &health);
+            let check_duration = check_start.elapsed();
+
+            check_count += 1;
+            let exit_code = result.as_ref().map(|r| r.exit_code).unwrap_or(-1);
+            let output = result.as_ref().ok().and_then(|r| {
+                let out = r.output.trim().to_string();
+                if out.is_empty() {
+                    None
+                } else {
+                    Some(out)
+                }
+            });
+
+            let is_healthy = result.map(|r| r.success).unwrap_or(false);
+
+            if is_healthy {
+                consecutive_failures = 0;
+            } else {
+                if !in_start_period {
+                    consecutive_failures += 1;
+                }
+            }
+
+            let new_status = if in_start_period {
+                HealthStatus::Starting
+            } else if consecutive_failures >= health.retries {
+                HealthStatus::Unhealthy
+            } else {
+                HealthStatus::Healthy
+            };
+
+            // Update state
+            if let Err(e) = store.update_health(
+                &id,
+                new_status,
+                Some(check_count),
+                Some(consecutive_failures),
+                Some(exit_code),
+                output.clone(),
+            ) {
+                tracing::warn!(id = %id, %e, "failed to update health status");
+            }
+
+            // Emit event
+            let mut attrs = BTreeMap::new();
+            attrs.insert("exit_code".to_string(), exit_code.to_string());
+            attrs.insert("output".to_string(), output.unwrap_or_default());
+            attrs.insert("check_count".to_string(), check_count.to_string());
+            attrs.insert(
+                "consecutive_failures".to_string(),
+                consecutive_failures.to_string(),
+            );
+
+            if let Err(e) = EventLog::open_default().append(
+                "health",
+                Some(&id),
+                Some(&id), // use container ID as name
+                attrs,
+            ) {
+                tracing::warn!(id = %id, %e, "failed to append health event");
+            }
+
+            // If unhealthy, stop checking
+            if new_status == HealthStatus::Unhealthy {
+                break;
+            }
+
+            // Sleep until next check
+            let sleep_duration = health.interval.saturating_sub(check_duration);
+            if sleep_duration > Duration::ZERO {
+                let mut slept = Duration::ZERO;
+                while slept < sleep_duration {
+                    if health_stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let chunk = sleep_duration
+                        .saturating_sub(slept)
+                        .min(Duration::from_secs(1));
+                    sleep(chunk);
+                    slept += chunk;
+                }
+            }
+        }
+    });
+
+    running.health_handle = Some(handle);
+}
+
+/// Runs a single health check in the container's namespaces.
+fn run_health_check(
+    init_pid: Option<i32>,
+    health: &HealthConfig,
+) -> Result<HealthCheckResult, VesselError> {
+    let pid =
+        init_pid.ok_or_else(|| VesselError::RuntimeSetup("container has no init PID".into()))?;
+
+    let (stdout_r, stdout_w) = nix::unistd::pipe()?;
+    let (stderr_r, stderr_w) = nix::unistd::pipe()?;
+
+    // SAFETY: fork is safe to call in this context as we immediately handle both
+    // parent and child branches, and the child either execs or exits.
+    let fork_result = unsafe { nix::unistd::fork() }
+        .map_err(|e| VesselError::RuntimeSetup(format!("fork failed: {e}")))?;
+    let child = match fork_result {
+        nix::unistd::ForkResult::Parent { child } => child,
+        nix::unistd::ForkResult::Child => {
+            // Child process - join namespaces and exec
+            nix::unistd::close(stdout_r.as_raw_fd()).ok();
+            nix::unistd::close(stderr_r.as_raw_fd()).ok();
+
+            // Join container namespaces
+            if let Err(e) = join_namespaces(pid) {
+                let msg = format!("namespace join failed: {e}");
+                let _ = nix::unistd::write(stdout_w, msg.as_bytes());
+                // SAFETY: _exit is safe to call in the child process to terminate immediately.
+                unsafe {
+                    libc::_exit(1);
+                }
+            }
+
+            // Redirect stdout/stderr
+            nix::unistd::dup2(stdout_w.as_raw_fd(), 1).ok();
+            nix::unistd::dup2(stderr_w.as_raw_fd(), 2).ok();
+            nix::unistd::close(stdout_w.as_raw_fd()).ok();
+            nix::unistd::close(stderr_w.as_raw_fd()).ok();
+
+            // Execute health command
+            let mut args: Vec<*const libc::c_char> = health
+                .cmd
+                .iter()
+                .map(|s| {
+                    std::ffi::CString::new(s.as_str()).unwrap().into_raw() as *const libc::c_char
+                })
+                .collect();
+            args.push(std::ptr::null());
+            let env: Vec<*const libc::c_char> = vec![std::ptr::null()];
+            // SAFETY: execvpe is safe to call with valid pointers; we only reach here if exec fails.
+            unsafe { libc::execvpe(args[0], args.as_ptr(), env.as_ptr()) };
+            // SAFETY: _exit is safe to call in the child process to terminate immediately.
+            unsafe {
+                libc::_exit(127);
+            }
+        }
+    };
+
+    // Parent process
+    nix::unistd::close(stdout_w.as_raw_fd()).ok();
+    nix::unistd::close(stderr_w.as_raw_fd()).ok();
+
+    // Read output with timeout
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let stdout_read = stdout_r;
+    let stderr_read = stderr_r;
+
+    let timeout = health.timeout;
+    let start = Instant::now();
+    let mut timed_out = false;
+
+    loop {
+        if start.elapsed() >= timeout {
+            timed_out = true;
+            break;
+        }
+
+        let mut buf = [0u8; 1024];
+        match nix::unistd::read(stdout_read.as_raw_fd(), &mut buf) {
+            Ok(0) => break, // EOF
+            Ok(n) => stdout.extend_from_slice(&buf[..n]),
+            Err(_) => break,
+        }
+        match nix::unistd::read(stderr_read.as_raw_fd(), &mut buf) {
+            Ok(0) => break, // EOF
+            Ok(n) => stderr.extend_from_slice(&buf[..n]),
+            Err(_) => break,
+        }
+    }
+
+    if timed_out {
+        let _ = kill(child, Signal::SIGKILL);
+    }
+
+    // Wait for child
+    let status = waitpid(child, Some(WaitPidFlag::WNOHANG))?;
+    let exit_code = match status {
+        WaitStatus::Exited(_, code) => code,
+        WaitStatus::Signaled(_, sig, _) => 128 + sig as i32,
+        _ => -1,
+    };
+
+    let success = exit_code == 0 && !timed_out;
+    let output = String::from_utf8_lossy(&stdout).to_string();
+
+    Ok(HealthCheckResult {
+        success,
+        exit_code,
+        output,
+    })
+}
+
+/// Result of a health check execution.
+struct HealthCheckResult {
+    success: bool,
+    exit_code: i32,
+    output: String,
+}
+
+/// Joins the container's namespaces for health check execution.
+fn join_namespaces(pid: i32) -> Result<(), VesselError> {
+    let ns_paths = [
+        ("net", libc::CLONE_NEWNET),
+        ("uts", libc::CLONE_NEWUTS),
+        ("ipc", libc::CLONE_NEWIPC),
+        ("pid", libc::CLONE_NEWPID),
+        ("mnt", libc::CLONE_NEWNS),
+    ];
+
+    for (ns, flag) in ns_paths {
+        let path = format!("/proc/{}/ns/{}", pid, ns);
+        let fd = nix::fcntl::open(
+            path.as_str(),
+            nix::fcntl::OFlag::O_RDONLY,
+            nix::sys::stat::Mode::empty(),
+        )
+        .map_err(|e| VesselError::RuntimeSetup(format!("cannot open {} namespace: {e}", ns)))?;
+        // SAFETY: setns is called with a valid file descriptor and namespace flag.
+        // The fd is opened by us and we own it, so it's safe to pass to setns.
+        let result = unsafe { libc::setns(fd.as_raw_fd(), flag) };
+        // fd is dropped here, closing the file descriptor
+        if result != 0 {
+            return Err(VesselError::RuntimeSetup(format!(
+                "setns {} failed: {}",
+                ns,
+                std::io::Error::last_os_error()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn lookup_passwd_uid(rootfs: &Path, uid: u32) -> Result<Option<(u32, u32)>, VesselError> {
     let entries = read_passwd(rootfs)?;
     Ok(entries
@@ -1520,6 +1841,7 @@ mod tests {
             dns: Vec::new(),
             dns_opts: Vec::new(),
             dns_search: Vec::new(),
+            health: None,
             overlay_lowerdir: None,
         }
     }
