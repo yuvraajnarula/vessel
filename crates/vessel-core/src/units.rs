@@ -47,6 +47,41 @@ fn split_number(value: &str) -> (&str, &str) {
     (&value[..boundary], &value[boundary..])
 }
 
+/// Parses a duration: `30s`, `5m`, `1h`, or a bare number of seconds.
+pub fn parse_duration(text: &str) -> Result<std::time::Duration, VesselError> {
+    let value = text.trim();
+    if value.is_empty() {
+        return Err(VesselError::InvalidArgument("duration is empty".into()));
+    }
+    let (number, suffix) = split_number(value);
+    let parsed: f64 = number
+        .parse::<f64>()
+        .map_err(|_| VesselError::InvalidArgument(format!("duration {text:?} is not a number")))?;
+    if !parsed.is_finite() || parsed < 0.0 {
+        return Err(VesselError::InvalidArgument(format!(
+            "duration {text:?} must be non-negative"
+        )));
+    }
+    let secs = match suffix.to_ascii_lowercase().as_str() {
+        "" | "s" | "sec" | "secs" => parsed,
+        "m" | "min" | "mins" => parsed * 60.0,
+        "h" | "hr" | "hrs" => parsed * 3600.0,
+        "d" | "day" | "days" => parsed * 86400.0,
+        other => {
+            return Err(VesselError::InvalidArgument(format!(
+                "duration {text:?} has unknown suffix {other:?}"
+            )))
+        }
+    };
+    if secs > (u64::MAX as f64) / 1_000_000_000.0 {
+        return Err(VesselError::InvalidArgument(format!(
+            "duration {text:?} is too large"
+        )));
+    }
+    let nanos = (secs * 1_000_000_000.0).round() as u64;
+    Ok(std::time::Duration::from_nanos(nanos))
+}
+
 /// Parses `--memory-swap`: `-1` means unlimited (no limit written).
 pub fn parse_memory_swap(text: &str) -> Result<Option<u64>, VesselError> {
     if text.trim() == "-1" {

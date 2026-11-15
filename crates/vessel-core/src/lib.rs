@@ -14,7 +14,7 @@ pub mod units;
 
 pub use config::{
     BindMount, CgroupLimits, Container, ContainerConfig, ContainerSecurity, ContainerState,
-    ContainerStatus, Mount, RestartMode, RestartPolicy, SeccompPolicy,
+    ContainerStatus, HealthConfig, HealthStatus, Mount, RestartMode, RestartPolicy, SeccompPolicy,
 };
 pub use error::{code_from_wire, VesselError};
 pub use events::{Event, EventLog};

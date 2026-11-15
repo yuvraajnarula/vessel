@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -411,6 +412,80 @@ pub struct UlimitSpec {
     pub hard: Option<u64>,
 }
 
+/// Health check configuration. Mirrors Docker's `--health-*` flags so the
+/// daemon can run periodic checks and report the result without the user
+/// polling the container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct HealthConfig {
+    /// Command to run for the check. An empty vec means no health check.
+    #[serde(default)]
+    pub cmd: Vec<String>,
+    /// Interval between checks.
+    #[serde(default = "default_health_interval")]
+    pub interval: Duration,
+    /// Timeout for a single check run.
+    #[serde(default = "default_health_timeout")]
+    pub timeout: Duration,
+    /// Consecutive failures before the container is marked unhealthy.
+    #[serde(default = "default_health_retries")]
+    pub retries: u32,
+    /// Grace period after start before failures count toward `retries`.
+    #[serde(default)]
+    pub start_period: Duration,
+}
+
+fn default_health_interval() -> Duration {
+    Duration::from_secs(30)
+}
+
+fn default_health_timeout() -> Duration {
+    Duration::from_secs(30)
+}
+
+fn default_health_retries() -> u32 {
+    3
+}
+
+impl HealthConfig {
+    /// Returns `true` when every field is empty/zero, i.e. no health check.
+    pub fn is_empty(&self) -> bool {
+        self.cmd.is_empty()
+            && self.interval.is_zero()
+            && self.timeout.is_zero()
+            && self.retries == 0
+            && self.start_period.is_zero()
+    }
+}
+
+/// Health status reported by the daemon and persisted in `state.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum HealthStatus {
+    /// The container just started and is inside its start-period grace.
+    #[default]
+    Starting,
+    /// The last check passed (or failures are still within retries).
+    Healthy,
+    /// `retries` consecutive checks failed.
+    Unhealthy,
+}
+
+impl HealthStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HealthStatus::Starting => "starting",
+            HealthStatus::Healthy => "healthy",
+            HealthStatus::Unhealthy => "unhealthy",
+        }
+    }
+}
+
+impl fmt::Display for HealthStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Immutable configuration written once when the container is created.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContainerConfig {
@@ -482,6 +557,9 @@ pub struct ContainerConfig {
     /// DNS search domains.
     #[serde(default)]
     pub dns_search: Vec<String>,
+    /// Health check configuration. `None` means no health check runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<HealthConfig>,
     /// Agent/user metadata, filterable in `ps`, `events` and `logs`.
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
@@ -523,6 +601,24 @@ pub struct ContainerState {
     /// Stable error code when setup failed (`E_*`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    /// Current health check status. `None` means no health check is configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<HealthStatus>,
+    /// Number of health checks that have run.
+    #[serde(default)]
+    pub health_check_count: u64,
+    /// Number of consecutive health check failures.
+    #[serde(default)]
+    pub health_consecutive_failures: u32,
+    /// Unix seconds of the last completed health check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_last_check: Option<u64>,
+    /// Exit code of the last health check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_last_exit_code: Option<i32>,
+    /// Truncated output of the last health check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_last_output: Option<String>,
 }
 
 impl ContainerState {
@@ -540,6 +636,12 @@ impl ContainerState {
             finished_at: None,
             restart_count: 0,
             error_code: None,
+            health: None,
+            health_check_count: 0,
+            health_consecutive_failures: 0,
+            health_last_check: None,
+            health_last_exit_code: None,
+            health_last_output: None,
         }
     }
 
@@ -557,6 +659,12 @@ impl ContainerState {
             finished_at: None,
             restart_count: 0,
             error_code: None,
+            health: None,
+            health_check_count: 0,
+            health_consecutive_failures: 0,
+            health_last_check: None,
+            health_last_exit_code: None,
+            health_last_output: None,
         }
     }
 }
