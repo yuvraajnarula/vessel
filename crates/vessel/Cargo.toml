@@ -20,8 +20,13 @@ libc.workspace = true
 nix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tar.workspace = true
+walkdir.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+xattr.workspace = true
+hex.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true
