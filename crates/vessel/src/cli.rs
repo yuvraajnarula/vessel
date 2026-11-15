@@ -394,6 +394,45 @@ pub enum Commands {
     },
     /// Show the processes running inside a container.
     Top { container: String },
+    /// Copy files between a container and the host.
+    Cp {
+        source: String,
+        dest: String,
+
+        /// Archive mode: preserve permissions, ownership, timestamps.
+        #[arg(short = 'a', long)]
+        archive: bool,
+
+        /// Follow symlinks in source.
+        #[arg(short = 'L', long)]
+        follow_link: bool,
+    },
+    /// Create an image from a container's changes.
+    Commit {
+        container: String,
+
+        /// Repository and tag for the new image.
+        #[arg(value_name = "REPOSITORY[:TAG]")]
+        reference: Option<String>,
+
+        /// Author of the image.
+        #[arg(long)]
+        author: Option<String>,
+
+        /// Commit message.
+        #[arg(long)]
+        message: Option<String>,
+
+        /// Apply Dockerfile instructions to the created image.
+        #[arg(long, value_name = "KEY=VALUE", action = clap::ArgAction::Append)]
+        change: Vec<String>,
+
+        /// Pause the container while committing.
+        #[arg(short = 'p', long, default_value_t = true)]
+        pause: bool,
+    },
+    /// Inspect changes to a container's filesystem.
+    Diff { container: String },
     /// Run a command in a running container.
     Exec {
         container: String,

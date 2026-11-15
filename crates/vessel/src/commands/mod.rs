@@ -1,4 +1,7 @@
+pub mod commit;
+pub mod cp;
 pub mod daemon_cmds;
+pub mod diff;
 pub mod doctor;
 pub mod exec;
 pub mod filter;

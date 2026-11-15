@@ -260,6 +260,23 @@ fn dispatch(cli: Cli) -> Result<i32> {
             commands::daemon_cmds::top(&container, json)?;
             Ok(0)
         }
+        Commands::Cp {
+            source,
+            dest,
+            archive,
+            follow_link,
+        } => commands::cp::execute(&source, &dest, archive, follow_link, json),
+        Commands::Commit {
+            container,
+            reference,
+            author,
+            message,
+            change,
+            pause,
+        } => {
+            commands::commit::execute(&container, reference, author, message, &change, pause, json)
+        }
+        Commands::Diff { container } => commands::diff::execute(&container, json),
         Commands::Exec {
             container,
             interactive,
