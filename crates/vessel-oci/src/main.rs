@@ -152,8 +152,12 @@ fn create_inner(
     state::mkfifo(&paths.start_fifo()).context("cannot create the start FIFO")?;
     state::mkfifo(&paths.gate_fifo()).context("cannot create the create gate FIFO")?;
 
-    let cgroup = Cgroup::create(&prepared.cgroup_id, &prepared.limits)
-        .context("cannot create the container cgroup")?;
+    let cgroup = Cgroup::create(
+        &prepared.cgroup_id,
+        &prepared.limits,
+        prepared.spec.rootless,
+    )
+    .context("cannot create the container cgroup")?;
     let has_process = prepared.has_process;
 
     let mut spec = prepared.spec;
@@ -216,6 +220,7 @@ fn create_inner(
         abort_created(handle, &cgroup);
         return Err(error.into());
     }
+    spec.bind_source_handles.clear();
 
     // 4. Record the created container. The setup child (the parent of PID 1)
     //    stays behind to reap the payload; the create command itself exits.

@@ -1,15 +1,12 @@
 //! Policy enforcement at the engine boundary.
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use vessel_core::config::{ContainerSecurity, Mount, NetworkMode, PortMapping};
+use vessel_core::config::{ContainerSecurity, Mount, NetworkMode};
 use vessel_core::error::VesselError;
 use vessel_core::paths;
 use vessel_core::policy::{PolicyConfig, Principal, Profile};
-use vessel_core::time::now_unix;
 
 /// Policy evaluation result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +44,11 @@ impl PolicyEngine {
         self.config.get_profile(&principal.profile)
     }
 
+    /// Resolves the profile name for a given UID/GID.
+    pub fn resolve_profile_name(&self, uid: u32, gid: u32) -> &str {
+        self.config.resolve_profile(uid, gid)
+    }
+
     /// Checks if a container create request is allowed.
     pub fn check_create(
         &self,
@@ -76,7 +78,7 @@ impl PolicyEngine {
         // Check bind mounts
         for mount in mounts {
             if let Mount::Bind { source, named, .. } = mount {
-                if !named && !self.is_bind_allowed(profile, source) {
+                if !named && !self.is_bind_allowed(&profile, source) {
                     return PolicyDecision::Deny {
                         rule: format!("allowed_bind_mounts:{}", source),
                     };
@@ -85,7 +87,7 @@ impl PolicyEngine {
         }
 
         // Check image against allowed patterns
-        if !self.is_image_allowed(profile, image) {
+        if !self.is_image_allowed(&profile, image) {
             return PolicyDecision::Deny {
                 rule: format!("allowed_images:{}", image),
             };
@@ -101,7 +103,9 @@ impl PolicyEngine {
         }
         if let Some(max_cpus) = profile.max_cpus.as_ref() {
             let max_cpus_val = max_cpus.parse::<f64>().unwrap_or(f64::MAX);
-            let cpu_limit = limits.cpu_quota.map(|q| q as f64 / limits.cpu_period as f64);
+            let cpu_limit = limits
+                .cpu_quota
+                .map(|q| q as f64 / limits.cpu_period as f64);
             if cpu_limit.map(|c| c > max_cpus_val).unwrap_or(false) {
                 return PolicyDecision::Deny {
                     rule: "max_cpus".to_string(),
@@ -119,7 +123,7 @@ impl PolicyEngine {
         // Check capabilities
         if !security.capabilities.is_empty() {
             for cap in &security.capabilities {
-                if !self.is_cap_allowed(profile, cap) {
+                if !self.is_cap_allowed(&profile, cap) {
                     return PolicyDecision::Deny {
                         rule: format!("cap_add_allowlist:{}", cap),
                     };
@@ -185,11 +189,7 @@ impl PolicyEngine {
     }
 
     /// Checks if a network operation is allowed.
-    pub fn check_network(
-        &self,
-        principal: &Principal,
-        network: &NetworkMode,
-    ) -> PolicyDecision {
+    pub fn check_network(&self, principal: &Principal, network: &NetworkMode) -> PolicyDecision {
         let profile = self.resolve_profile(principal);
 
         if matches!(network, NetworkMode::Host) && !profile.allow_host_network {
@@ -198,17 +198,32 @@ impl PolicyEngine {
             };
         }
 
-        // TODO: Add check for container:<id> network mode
+        // Joining a target container's namespace is checked after the target
+        // record has been resolved by Engine::prepare.
 
         PolicyDecision::Allow
     }
 
-    /// Checks if a volume operation is allowed.
-    pub fn check_volume(
+    /// Checks access to the namespace of an existing container.
+    pub fn check_network_join(
         &self,
         principal: &Principal,
-        _operation: &str,
+        target_creator_uid: Option<u32>,
+        target_uses_host_network: bool,
     ) -> PolicyDecision {
+        if !self.check_visibility(principal, target_creator_uid) {
+            return PolicyDecision::Deny {
+                rule: "ownership_scoping".to_string(),
+            };
+        }
+        if target_uses_host_network {
+            return self.check_network(principal, &NetworkMode::Host);
+        }
+        PolicyDecision::Allow
+    }
+
+    /// Checks if a volume operation is allowed.
+    pub fn check_volume(&self, principal: &Principal, _operation: &str) -> PolicyDecision {
         let profile = self.resolve_profile(principal);
 
         // Readonly profile cannot create volumes
@@ -315,8 +330,7 @@ impl PolicyEngine {
         if pattern == "*" {
             return true;
         }
-        if pattern.ends_with('*') {
-            let prefix = &pattern[..pattern.len() - 1];
+        if let Some(prefix) = pattern.strip_suffix('*') {
             return text.starts_with(prefix);
         }
         pattern == text
@@ -359,9 +373,8 @@ impl PolicyEngine {
 
     fn append_audit_file(entry: &vessel_core::policy::AuditEntry) -> Result<(), VesselError> {
         let audit_dir = paths::data_root().join("audit");
-        fs::create_dir_all(&audit_dir).map_err(|e| {
-            VesselError::Filesystem(format!("cannot create audit dir: {e}"))
-        })?;
+        fs::create_dir_all(&audit_dir)
+            .map_err(|e| VesselError::Filesystem(format!("cannot create audit dir: {e}")))?;
 
         let audit_file = audit_dir.join("audit.log");
         let mut file = fs::OpenOptions::new()
@@ -370,14 +383,12 @@ impl PolicyEngine {
             .open(audit_file)
             .map_err(|e| VesselError::Filesystem(format!("cannot open audit log: {e}")))?;
 
-        let line = serde_json::to_string(entry).map_err(|e| {
-            VesselError::Internal(format!("cannot serialize audit entry: {e}"))
-        })?;
+        let line = serde_json::to_string(entry)
+            .map_err(|e| VesselError::Internal(format!("cannot serialize audit entry: {e}")))?;
 
         use std::io::Write;
-        writeln!(file, "{}", line).map_err(|e| {
-            VesselError::Filesystem(format!("cannot write audit log: {e}"))
-        })
+        writeln!(file, "{}", line)
+            .map_err(|e| VesselError::Filesystem(format!("cannot write audit log: {e}")))
     }
 
     /// Returns recent audit entries.
@@ -396,37 +407,61 @@ impl Default for PolicyEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vessel_core::config::{ContainerSecurity, CgroupLimits, Mount, NetworkMode};
+    use vessel_core::config::{CgroupLimits, ContainerSecurity, NetworkMode};
     use vessel_core::policy::Principal;
+
+    fn test_engine() -> PolicyEngine {
+        PolicyEngine {
+            config: PolicyConfig::default(),
+            audit_seq: Mutex::new(0),
+            audit_log: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
 
     #[test]
     fn test_admin_allows_privileged() {
-        let engine = PolicyEngine::new().unwrap();
+        let engine = test_engine();
         let principal = Principal::from_peercred(0, 0, "admin".to_string(), None, None).unwrap();
         let security = ContainerSecurity {
             privileged: true,
             ..Default::default()
         };
-        let decision = engine.check_create(&principal, &security, &NetworkMode::Bridge, &[], &CgroupLimits::default(), "alpine");
+        let decision = engine.check_create(
+            &principal,
+            &security,
+            &NetworkMode::Bridge,
+            &[],
+            &CgroupLimits::default(),
+            "alpine",
+        );
         assert_eq!(decision, PolicyDecision::Allow);
     }
 
     #[test]
     fn test_agent_denies_privileged() {
-        let engine = PolicyEngine::new().unwrap();
-        let principal = Principal::from_peercred(1000, 1000, "agent".to_string(), None, None).unwrap();
+        let engine = test_engine();
+        let principal =
+            Principal::from_peercred(1000, 1000, "agent".to_string(), None, None).unwrap();
         let security = ContainerSecurity {
             privileged: true,
             ..Default::default()
         };
-        let decision = engine.check_create(&principal, &security, &NetworkMode::Bridge, &[], &CgroupLimits::default(), "alpine");
+        let decision = engine.check_create(
+            &principal,
+            &security,
+            &NetworkMode::Bridge,
+            &[],
+            &CgroupLimits::default(),
+            "alpine",
+        );
         assert!(matches!(decision, PolicyDecision::Deny { .. }));
     }
 
     #[test]
     fn test_ownership_scoping() {
-        let engine = PolicyEngine::new().unwrap();
-        let principal = Principal::from_peercred(1000, 1000, "developer".to_string(), None, None).unwrap();
+        let engine = test_engine();
+        let principal =
+            Principal::from_peercred(1000, 1000, "developer".to_string(), None, None).unwrap();
 
         // Can exec into own container
         let decision = engine.check_exec(&principal, Some(1000));
@@ -438,39 +473,98 @@ mod tests {
     }
 
     #[test]
+    fn network_join_requires_visibility_and_host_network_permission() {
+        let engine = test_engine();
+        let developer =
+            Principal::from_peercred(1000, 1000, "developer".to_string(), None, None).unwrap();
+        let agent = Principal::from_peercred(1001, 1001, "agent".to_string(), None, None).unwrap();
+        let admin = Principal::from_peercred(0, 0, "admin".to_string(), None, None).unwrap();
+
+        assert_eq!(
+            engine.check_network_join(&developer, Some(1000), false),
+            PolicyDecision::Allow
+        );
+        assert_eq!(
+            engine.check_network_join(&developer, Some(1001), false),
+            PolicyDecision::Deny {
+                rule: "ownership_scoping".to_string()
+            }
+        );
+        assert_eq!(
+            engine.check_network_join(&agent, Some(1001), true),
+            PolicyDecision::Deny {
+                rule: "allow_host_network".to_string()
+            }
+        );
+        assert_eq!(
+            engine.check_network_join(&admin, Some(1001), true),
+            PolicyDecision::Allow
+        );
+    }
+
+    #[test]
     fn test_agent_profile_restrictions() {
-        let engine = PolicyEngine::new().unwrap();
-        let principal = Principal::from_peercred(1000, 1000, "agent".to_string(), None, None).unwrap();
+        let engine = test_engine();
+        let principal =
+            Principal::from_peercred(1000, 1000, "agent".to_string(), None, None).unwrap();
 
         // Agent requires read-only rootfs
         let security = ContainerSecurity {
+            capabilities: Vec::new(),
             read_only_rootfs: false,
             ..Default::default()
         };
-        let decision = engine.check_create(&principal, &security, &NetworkMode::Bridge, &[], &CgroupLimits::default(), "alpine");
-        assert!(matches!(decision, PolicyDecision::Deny { rule } if rule == "require_read_only_rootfs"));
+        let decision = engine.check_create(
+            &principal,
+            &security,
+            &NetworkMode::Bridge,
+            &[],
+            &CgroupLimits::default(),
+            "alpine",
+        );
+        assert!(
+            matches!(decision, PolicyDecision::Deny { rule } if rule == "require_read_only_rootfs")
+        );
 
         // Agent requires no_new_privs
         let security = ContainerSecurity {
+            capabilities: Vec::new(),
             read_only_rootfs: true,
             no_new_privs: false,
             ..Default::default()
         };
-        let decision = engine.check_create(&principal, &security, &NetworkMode::Bridge, &[], &CgroupLimits::default(), "alpine");
-        assert!(matches!(decision, PolicyDecision::Deny { rule } if rule == "require_no_new_privs"));
+        let decision = engine.check_create(
+            &principal,
+            &security,
+            &NetworkMode::Bridge,
+            &[],
+            &CgroupLimits::default(),
+            "alpine",
+        );
+        assert!(
+            matches!(decision, PolicyDecision::Deny { rule } if rule == "require_no_new_privs")
+        );
     }
 
     #[test]
     fn test_resource_ceilings() {
-        let engine = PolicyEngine::new().unwrap();
-        let principal = Principal::from_peercred(1000, 1000, "agent".to_string(), None, None).unwrap();
+        let engine = test_engine();
+        let principal =
+            Principal::from_peercred(1000, 1000, "agent".to_string(), None, None).unwrap();
 
         // Memory ceiling
         let limits = CgroupLimits {
             memory_max: Some(8 * 1024 * 1024 * 1024), // 8GiB > 4GiB ceiling
             ..Default::default()
         };
-        let decision = engine.check_create(&principal, &ContainerSecurity::default(), &NetworkMode::Bridge, &[], &limits, "alpine");
+        let decision = engine.check_create(
+            &principal,
+            &ContainerSecurity::default(),
+            &NetworkMode::Bridge,
+            &[],
+            &limits,
+            "alpine",
+        );
         assert!(matches!(decision, PolicyDecision::Deny { rule } if rule == "max_memory"));
 
         // CPU ceiling
@@ -479,7 +573,14 @@ mod tests {
             cpu_period: 100_000,
             ..Default::default()
         };
-        let decision = engine.check_create(&principal, &ContainerSecurity::default(), &NetworkMode::Bridge, &[], &limits, "alpine");
+        let decision = engine.check_create(
+            &principal,
+            &ContainerSecurity::default(),
+            &NetworkMode::Bridge,
+            &[],
+            &limits,
+            "alpine",
+        );
         assert!(matches!(decision, PolicyDecision::Deny { rule } if rule == "max_cpus"));
     }
 }

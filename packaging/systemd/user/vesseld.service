@@ -1,0 +1,21 @@
+[Unit]
+Description=Vessel rootless container daemon
+Documentation=https://github.com/vessel-project/vessel
+Requires=vesseld.socket
+After=vesseld.socket
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/vesseld --rootless
+# Allow the daemon to create child cgroups under its own delegated subtree
+# (phase 10.5). The user slice must have the memory and pids controllers
+# delegated; `vessel doctor` reports when they are not.
+Delegate=yes
+# A daemon stop or restart must not kill the per-container shims: containers
+# keep running and the next daemon reconnects from the state store.
+KillMode=process
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=default.target

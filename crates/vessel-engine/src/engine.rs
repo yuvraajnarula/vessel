@@ -15,34 +15,36 @@
 //! survive a daemon restart (phase 5).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::os::fd::AsRawFd;
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::io::{Seek, SeekFrom, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
-use std::thread;
+use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use nix::errno::Errno;
 use nix::sys::signal::{kill, Signal};
 use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
-use nix::unistd::Pid;
+use nix::unistd::{ForkResult, Pid};
 use serde::{Deserialize, Serialize};
 
+use crate::policy::{PolicyDecision, PolicyEngine};
+use crate::store::ContainerStore;
 use vessel_core::caps;
 use vessel_core::config::{
     CgroupLimits, Container, ContainerConfig, ContainerSecurity, ContainerState, ContainerStatus,
     HealthConfig, HealthStatus, Mount, NetworkMode, PortMapping, RestartPolicy, SeccompPolicy,
-    UlimitSpec,
+    SecretRef, UlimitSpec,
 };
 use vessel_core::error::VesselError;
 use vessel_core::events::EventLog;
-use vessel_core::name::{validate_container_name, validate_hostname};
+use vessel_core::name::{validate_container_name, validate_hostname, validate_secret_name};
 use vessel_core::paths;
-use vessel_core::policy::{PolicyEngine, Principal};
+use vessel_core::policy::Principal;
 use vessel_core::time::now_unix;
+use vessel_core::units::parse_size;
 use vessel_core::{id, name};
 use vessel_image::pull::{effective_command, merged_env};
 use vessel_image::store::ImageConfig;
@@ -53,17 +55,18 @@ use vessel_runtime::network::{self, Allocation, BridgeNetwork};
 use vessel_runtime::portproxy::Proxy;
 use vessel_runtime::seccomp::{self, CompiledSeccomp};
 use vessel_runtime::spec::{
-    CapabilitySpec, ContainerSpec, MountPlan, OverlayMount, RlimitSpec, UserSpec,
+    CapabilitySpec, ContainerSpec, MountPlan, OverlayMount, RlimitSpec, SecretMountSpec, UserSpec,
     DEFAULT_LANDLOCK_WRITABLE, DEFAULT_MASKED_PATHS, DEFAULT_READONLY_PATHS,
     VESSEL_NAMESPACE_FLAGS,
 };
 use vessel_runtime::{process, security, spawn, ChildHandle, Exit};
 
-use crate::store::ContainerStore;
-
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const STOP_POLL: Duration = Duration::from_millis(20);
 const CREATED_GRACE_SECONDS: u64 = 60;
+const DEFAULT_HEALTH_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/// Health output is untrusted and unbounded; state and events keep at most 4 KiB.
+const MAX_HEALTH_OUTPUT: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunOptions {
@@ -102,14 +105,20 @@ pub struct RunOptions {
     pub network_name: Option<String>,
     #[serde(default)]
     pub mounts: Vec<Mount>,
+    /// Secrets mounted into the container. The value is resolved from the
+    /// root-only store at start time and is never serialized here.
+    #[serde(default)]
+    pub secrets: Vec<SecretRef>,
     /// Ports published to the host.
     #[serde(default)]
     pub ports: Vec<PortMapping>,
     /// Metadata attached to the container and filterable by the API.
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
-    /// The principal making the request (for policy enforcement).
-    #[serde(skip)]
+    /// The principal validated by the daemon from peer credentials. The
+    /// daemon overwrites client-provided values before writing the shim
+    /// request so the engine can enforce policy in the shim process.
+    #[serde(default)]
     pub principal: Option<Principal>,
     /// The container must outlive the process that created it (daemon mode).
     /// Suppresses the parent-death signal so a shim crash does not kill it.
@@ -146,6 +155,9 @@ pub struct RunOptions {
     /// Health check configuration. `None` means no health check runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<HealthConfig>,
+    /// Rootless mode: run container in user namespace without root privileges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rootless: Option<bool>,
 }
 
 pub struct Engine {
@@ -159,6 +171,122 @@ pub struct Prepared {
     pub config: ContainerConfig,
     spec: ContainerSpec,
     cgroup: Cgroup,
+    store: ContainerStore,
+    _netns_target: Option<NetnsTarget>,
+}
+
+struct NetnsTarget {
+    path: PathBuf,
+    file: File,
+}
+
+/// Mutable state for the tick-driven health checker. All fields are plain data
+/// so the check can run from `Running::try_wait` without a helper thread.
+struct HealthRuntime {
+    config: HealthConfig,
+    security: security::ExecSecurity,
+    cwd: PathBuf,
+    env: Vec<String>,
+    started: Instant,
+    next_check: Instant,
+    checks: u64,
+    failures: u32,
+    status: HealthStatus,
+    start_period_done: bool,
+    pending: Option<PendingHealth>,
+}
+
+struct PendingHealth {
+    pid: Pid,
+    output_fd: OwnedFd,
+    deadline: Instant,
+    output: Vec<u8>,
+}
+
+impl PendingHealth {
+    fn poll(&mut self) -> Option<Result<HealthCheckResult, String>> {
+        let mut buffer = [0u8; 4096];
+        loop {
+            // SAFETY: the owned descriptor and writable buffer are valid.
+            let count = unsafe {
+                libc::read(
+                    self.output_fd.as_raw_fd(),
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                )
+            };
+            if count <= 0 {
+                break;
+            }
+            let count = count as usize;
+            let room = MAX_HEALTH_OUTPUT.saturating_sub(self.output.len());
+            self.output.extend_from_slice(&buffer[..count.min(room)]);
+        }
+        match waitpid(self.pid, Some(WaitPidFlag::WNOHANG)) {
+            Ok(WaitStatus::StillAlive) if Instant::now() < self.deadline => None,
+            Ok(WaitStatus::StillAlive) => {
+                // SAFETY: the child establishes this process group before setup.
+                unsafe {
+                    libc::kill(-self.pid.as_raw(), libc::SIGKILL);
+                }
+                // SAFETY: pid is the health worker child owned by this value.
+                unsafe {
+                    libc::kill(self.pid.as_raw(), libc::SIGKILL);
+                }
+                loop {
+                    match waitpid(self.pid, None) {
+                        Ok(_) => break,
+                        Err(Errno::EINTR) => continue,
+                        Err(error) => {
+                            return Some(Err(format!("cannot reap health check: {error}")))
+                        }
+                    }
+                }
+                Some(Ok(HealthCheckResult {
+                    success: false,
+                    exit_code: -1,
+                    output: String::from_utf8_lossy(&self.output).into_owned(),
+                }))
+            }
+            Ok(status) => {
+                let exit_code = match status {
+                    WaitStatus::Exited(_, code) => code,
+                    WaitStatus::Signaled(_, signal, _) => 128 + signal as i32,
+                    _ => -1,
+                };
+                Some(Ok(HealthCheckResult {
+                    success: exit_code == 0,
+                    exit_code,
+                    output: String::from_utf8_lossy(&self.output).into_owned(),
+                }))
+            }
+            Err(Errno::EINTR) => None,
+            Err(error) => Some(Err(format!("cannot reap health check: {error}"))),
+        }
+    }
+}
+
+impl HealthRuntime {
+    fn new(
+        config: HealthConfig,
+        security: security::ExecSecurity,
+        cwd: PathBuf,
+        env: Vec<String>,
+    ) -> Self {
+        HealthRuntime {
+            config,
+            security,
+            cwd,
+            env,
+            started: Instant::now(),
+            next_check: Instant::now(),
+            checks: 0,
+            failures: 0,
+            status: HealthStatus::Starting,
+            start_period_done: false,
+            pending: None,
+        }
+    }
 }
 
 /// A running (or already exited) container owned by this process.
@@ -173,10 +301,10 @@ pub struct Running {
     network: Option<Allocation>,
     proxies: Vec<Proxy>,
     finished: bool,
-    /// Signaled to stop the health check loop when the container exits.
-    health_stop: Arc<AtomicBool>,
-    /// The background health check loop, if a health check is configured.
-    health_handle: Option<thread::JoinHandle<()>>,
+    /// Tick-driven health check state. Running it from the shim's existing
+    /// supervision loop keeps `vessel-shim` single-threaded; no background
+    /// thread is created.
+    health: Option<HealthRuntime>,
 }
 
 impl Running {
@@ -207,6 +335,7 @@ impl Running {
         if self.finished {
             return Ok(None);
         }
+        self.tick_health();
         match self.handle.try_wait()? {
             None => Ok(None),
             Some(exit) => self.finish(Ok(exit)).map(Some),
@@ -215,10 +344,97 @@ impl Running {
 
     /// Blocks until the container exits and records the final state.
     pub fn wait(mut self) -> Result<i32, VesselError> {
-        let result = self.handle.wait_blocking();
-        match result {
-            Ok(exit) => self.finish(Ok(exit)),
-            Err(error) => self.finish(Err(error)),
+        loop {
+            self.tick_health();
+            match self.handle.try_wait() {
+                Ok(Some(exit)) => return self.finish(Ok(exit)),
+                Ok(None) => sleep(Duration::from_millis(50)),
+                Err(error) => return self.finish(Err(error)),
+            }
+        }
+    }
+
+    /// Runs one due health check from the existing supervision loop.
+    fn tick_health(&mut self) {
+        let id = self.id.clone();
+        let store = self.store.clone();
+        let name = self.config.name.clone();
+        let init_pid = self.init_pid;
+        let now = Instant::now();
+        let health = match self.health.as_mut() {
+            Some(health) => health,
+            None => return,
+        };
+
+        let result = if let Some(pending) = health.pending.as_mut() {
+            match pending.poll() {
+                Some(result) => {
+                    health.pending = None;
+                    result.map_err(VesselError::RuntimeSetup)
+                }
+                None => return,
+            }
+        } else {
+            if now < health.next_check {
+                return;
+            }
+            if !health.start_period_done && health.started.elapsed() >= health.config.start_period {
+                health.start_period_done = true;
+            }
+            match spawn_health_check(
+                init_pid,
+                &health.config,
+                &health.security,
+                &health.cwd,
+                &health.env,
+            ) {
+                Ok(pending) => {
+                    health.pending = Some(pending);
+                    return;
+                }
+                Err(error) => Err(error),
+            }
+        };
+        health.checks = health.checks.saturating_add(1);
+        let (success, exit_code, output) = match result {
+            Ok(result) => (result.success, result.exit_code, result.output),
+            Err(error) => {
+                tracing::warn!(id = %id, %error, "health check failed");
+                (false, -1, error.to_string())
+            }
+        };
+
+        let previous = health.status;
+        apply_health_result(health, success);
+        let status = health.status;
+        let checks = health.checks;
+        let failures = health.failures;
+        let status_changed = status != previous;
+        health.next_check = Instant::now() + health.config.interval;
+        let output = truncate_health_output(&output);
+        let _ = store.update_health(
+            &id,
+            status,
+            Some(checks),
+            Some(failures),
+            Some(exit_code),
+            output.clone(),
+        );
+        self.state.health = Some(status);
+        self.state.health_check_count = checks;
+        self.state.health_consecutive_failures = failures;
+        self.state.health_last_check = Some(now_unix());
+        self.state.health_last_exit_code = Some(exit_code);
+        self.state.health_last_output = output.clone();
+        if status_changed {
+            let mut attributes = BTreeMap::new();
+            attributes.insert("status".into(), format!("{status:?}").to_lowercase());
+            attributes.insert("checks".into(), checks.to_string());
+            attributes.insert("failures".into(), failures.to_string());
+            if let Some(output) = output {
+                attributes.insert("output".into(), output);
+            }
+            let _ = EventLog::open_default().append("health", Some(&id), Some(&name), attributes);
         }
     }
 
@@ -229,12 +445,6 @@ impl Running {
             ));
         }
         self.finished = true;
-
-        // Stop health check loop
-        self.health_stop.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.health_handle.take() {
-            let _ = handle.join();
-        }
 
         let oom_killed = self.cgroup.oom_killed().unwrap_or_else(|error| {
             tracing::warn!(id = %self.id, %error, "cannot read cgroup OOM events");
@@ -310,6 +520,20 @@ impl Engine {
         Engine::new(ContainerStore::open_default())
     }
 
+    /// Opens the engine against the rootless (per-user) container store.
+    pub fn open_rootless() -> Self {
+        Engine::new(ContainerStore::open_rootless())
+    }
+
+    /// Opens the engine against the store for the given mode.
+    pub fn open_for(rootless: bool) -> Self {
+        if rootless {
+            Engine::open_rootless()
+        } else {
+            Engine::open_default()
+        }
+    }
+
     pub fn store(&self) -> &ContainerStore {
         &self.store
     }
@@ -346,21 +570,42 @@ impl Engine {
             validate_hostname(hostname)?;
         }
 
-        // The image store may be unreadable for an unprivileged caller that is
-        // only probing a missing image. In that case the legacy rootfs lookup
-        // below still produces the stable E_IMAGE_NOT_FOUND error instead of a
-        // permission-denied filesystem error.
-        let image_store = ImageStore::open_default();
+        // Use rootless store if requested
+        let store = if options.rootless.unwrap_or(false) {
+            ContainerStore::open_rootless()
+        } else {
+            self.store.clone()
+        };
+
+        // Rootless starts use the per-user image store under $XDG_DATA_HOME/vessel.
+        let image_store = if options.rootless.unwrap_or(false) {
+            match ImageStore::open_rootless() {
+                Ok(store) => Some(Ok::<ImageStore, VesselError>(store)),
+                Err(error) => {
+                    tracing::debug!(%error, "rootless image store unavailable; trying rootfs lookup");
+                    None
+                }
+            }
+        } else {
+            match ImageStore::open_default() {
+                Ok(store) => Some(Ok::<ImageStore, VesselError>(store)),
+                Err(error) => {
+                    tracing::debug!(%error, "image store is not available; trying rootfs lookup");
+                    None
+                }
+            }
+        };
         let stored_image = match image_store.as_ref() {
-            Ok(store) => match store.resolve(&options.image) {
+            Some(Ok(store)) => match store.resolve(&options.image) {
                 Ok(image) => Some(image),
                 Err(VesselError::ImageNotFound(_)) => None,
                 Err(error) => return Err(error),
             },
-            Err(error) => {
-                tracing::debug!(%error, "image store is not available; trying legacy rootfs");
+            Some(Err(error)) => {
+                tracing::debug!(%error, "image store is not available; trying rootfs lookup");
                 None
             }
+            None => None,
         };
 
         let short = id[..12].to_string();
@@ -400,7 +645,8 @@ impl Engine {
                     user,
                 )
             } else {
-                let rootfs = paths::resolve_rootfs(&options.image)?;
+                let rootfs =
+                    paths::resolve_rootfs_for(&options.image, options.rootless.unwrap_or(false))?;
                 let image_config = ImageConfig::default();
                 let command = effective_command(
                     &image_config,
@@ -434,6 +680,18 @@ impl Engine {
             vessel_core::labels::validate_key(key)?;
         }
         validate_ports(&options.ports)?;
+        validate_network_mode(
+            &options.network,
+            &options.ports,
+            options.rootless.unwrap_or(false),
+        )?;
+        if let Some(health) = &options.health {
+            health.validate()?;
+        }
+        if let Some(size) = &options.shm_size {
+            parse_size(size)?;
+        }
+        validate_secret_refs(&options.secrets)?;
         let config = ContainerConfig {
             id: id.clone(),
             name,
@@ -456,9 +714,10 @@ impl Engine {
             security: options.security.clone(),
             restart: options.restart.clone(),
             tty: options.tty,
-            network: options.network,
+            network: options.network.clone(),
             network_name: options.network_name.clone(),
             mounts: options.mounts.clone(),
+            secrets: options.secrets.clone(),
             ports: options.ports.clone(),
             labels: options.labels.clone(),
             ulimits: options.ulimits.clone(),
@@ -472,6 +731,7 @@ impl Engine {
             overlay_lowerdir,
             creator_uid: options.principal.as_ref().map(|p| p.uid),
             creator_gid: options.principal.as_ref().map(|p| p.gid),
+            rootless: options.rootless,
         };
 
         // Policy enforcement
@@ -504,28 +764,64 @@ impl Engine {
             }
         }
 
-        if let Err(error) = self.store.create(&config, &ContainerState::created()) {
-            let _ = fs::remove_dir_all(paths::overlay_dir(&id));
+        let netns_target = if let NetworkMode::Container(target_selector) = &config.network {
+            let target = store.find(target_selector)?;
+            let target_uses_host_network = self.network_uses_host(&target);
+            if let Some(principal) = options.principal.as_ref() {
+                let decision = policy_engine.check_network_join(
+                    principal,
+                    target.config.creator_uid,
+                    target_uses_host_network,
+                );
+                policy_engine.audit(
+                    principal,
+                    "network_join".to_string(),
+                    serde_json::json!({"target": &target.id}),
+                    &decision,
+                );
+                if let PolicyDecision::Deny { rule } = decision {
+                    return Err(VesselError::PolicyDenied(format!(
+                        "network join denied: {rule}"
+                    )));
+                }
+            } else if target_uses_host_network
+                && std::env::var("VESSEL_ALLOW_HOST_NETWORK").as_deref() != Ok("1")
+            {
+                return Err(VesselError::PolicyDenied(
+                    "joining this container would share the host network, which is disabled by policy"
+                        .into(),
+                ));
+            }
+            Some(self.open_netns_target(&target)?)
+        } else {
+            None
+        };
+
+        if let Err(error) = store.create(&config, &ContainerState::created()) {
+            let _ = fs::remove_dir_all(paths::overlay_dir_for(
+                &id,
+                config.rootless.unwrap_or(false),
+            ));
             return Err(error);
         }
         if config.overlay_lowerdir.is_some() {
-            let Ok(image_store) = &image_store else {
+            let Some(Ok(image_store)) = &image_store else {
                 let error = VesselError::Internal(
                     "overlay image selected without an accessible image store".into(),
                 );
-                self.finish_failed(&config, &error);
+                self.finish_failed(&store, &config, &error);
                 return Err(error);
             };
             if let Err(error) = image_store.prepare_overlay(&id) {
-                self.finish_failed(&config, &error);
+                self.finish_failed(&store, &config, &error);
                 return Err(error);
             }
         }
 
-        let cgroup = match Cgroup::create(&id, &config.limits) {
+        let cgroup = match Cgroup::create(&id, &config.limits, config.rootless.unwrap_or(false)) {
             Ok(cgroup) => cgroup,
             Err(error) => {
-                self.finish_failed(&config, &error);
+                self.finish_failed(&store, &config, &error);
                 return Err(error);
             }
         };
@@ -534,7 +830,7 @@ impl Engine {
             match network::prepare_hosts(config.network_name.as_deref()) {
                 Ok(hosts) => hosts,
                 Err(error) => {
-                    self.finish_failed(&config, &error);
+                    self.finish_failed(&store, &config, &error);
                     return Err(error);
                 }
             }
@@ -542,22 +838,21 @@ impl Engine {
             None
         };
 
-        let netns_target = if let NetworkMode::Container(target_id) = &config.network {
-            Some(self.get_netns_path(target_id)?)
-        } else {
-            None
-        };
+        let netns_target_path = netns_target.as_ref().map(|target| target.path.clone());
+        let netns_target_fd = netns_target.as_ref().map(|target| target.file.as_raw_fd());
 
         let spec = match build_spec(
             &config,
-            Some(cgroup.path()),
+            cgroup.runtime_path(),
             options.detach,
             hosts_file.as_deref(),
-            netns_target,
+            netns_target_path,
+            netns_target_fd,
+            config.rootless.unwrap_or(false),
         ) {
             Ok(spec) => spec,
             Err(error) => {
-                self.finish_failed(&config, &error);
+                self.finish_failed(&store, &config, &error);
                 return Err(error);
             }
         };
@@ -566,6 +861,8 @@ impl Engine {
             config,
             spec,
             cgroup,
+            store,
+            _netns_target: netns_target,
         })
     }
 
@@ -583,25 +880,39 @@ impl Engine {
                 container.name, container.state.status
             )));
         }
-        let cgroup = Cgroup::create(&container.id, &container.config.limits)?;
+        validate_network_mode(
+            &container.config.network,
+            &container.config.ports,
+            container.config.rootless.unwrap_or(false),
+        )?;
+        let netns_target = if let NetworkMode::Container(target_id) = &container.config.network {
+            let target = self.store.find(target_id)?;
+            Some(self.open_netns_target(&target)?)
+        } else {
+            None
+        };
+        let cgroup = Cgroup::create(
+            &container.id,
+            &container.config.limits,
+            container.config.rootless.unwrap_or(false),
+        )?;
         let hosts_file = if container.config.network == NetworkMode::Bridge {
             network::prepare_hosts(container.config.network_name.as_deref())?
         } else {
             None
         };
 
-        let netns_target = if let NetworkMode::Container(target_id) = &container.config.network {
-            Some(self.get_netns_path(target_id)?)
-        } else {
-            None
-        };
+        let netns_target_path = netns_target.as_ref().map(|target| target.path.clone());
+        let netns_target_fd = netns_target.as_ref().map(|target| target.file.as_raw_fd());
 
         let spec = match build_spec(
             &container.config,
-            Some(cgroup.path()),
+            cgroup.runtime_path(),
             true,
             hosts_file.as_deref(),
-            netns_target,
+            netns_target_path,
+            netns_target_fd,
+            container.config.rootless.unwrap_or(false),
         ) {
             Ok(spec) => spec,
             Err(error) => {
@@ -613,6 +924,8 @@ impl Engine {
             config: container.config,
             spec,
             cgroup,
+            store: self.store.clone(),
+            _netns_target: netns_target,
         })
     }
 
@@ -620,14 +933,20 @@ impl Engine {
     pub fn start(&self, prepared: Prepared) -> Result<Running, VesselError> {
         let Prepared {
             config,
-            spec,
+            mut spec,
             cgroup,
+            store,
+            _netns_target,
         } = prepared;
+        // Capture the policy the health checker must inherit before `spec` is
+        // consumed by spawn. This keeps health commands under the same user,
+        // capabilities, seccomp and Landlock profile as the payload.
+        let health = health_runtime_for(&config, &spec);
         let mut handle = match spawn(&spec) {
             Ok(handle) => handle,
             Err(error) => {
                 let _ = cgroup.remove();
-                self.finish_failed(&config, &error);
+                self.finish_failed(&store, &config, &error);
                 return Err(error);
             }
         };
@@ -638,12 +957,11 @@ impl Engine {
             let _ = cgroup.remove();
             let error =
                 VesselError::RuntimeSetup("cannot read the container process start time".into());
-            self.finish_failed(&config, &error);
+            self.finish_failed(&store, &config, &error);
             return Err(error);
         };
 
-        let restart_count = self
-            .store
+        let restart_count = store
             .find(&config.id)
             .map(|container| container.state.restart_count)
             .unwrap_or(0);
@@ -656,7 +974,7 @@ impl Engine {
                 let _ = kill(Pid::from_raw(handle.pid()), Signal::SIGKILL);
                 let _ = handle.wait();
                 let _ = cgroup.remove();
-                self.finish_failed(&config, &error);
+                self.finish_failed(&store, &config, &error);
                 return Err(error);
             }
             let netns_pid = handle.pid();
@@ -667,7 +985,7 @@ impl Engine {
                         let _ = handle.wait();
                         let _ = cgroup.remove();
                         let _ = network::detach(&config.id, config.network_name.as_deref());
-                        self.finish_failed(&config, &error);
+                        self.finish_failed(&store, &config, &error);
                         return Err(error);
                     }
                     network
@@ -676,7 +994,7 @@ impl Engine {
                     let _ = kill(Pid::from_raw(netns_pid), Signal::SIGKILL);
                     let _ = handle.wait();
                     let _ = cgroup.remove();
-                    self.finish_failed(&config, &error);
+                    self.finish_failed(&store, &config, &error);
                     return Err(error);
                 }
             }
@@ -694,7 +1012,7 @@ impl Engine {
                     if network.is_some() {
                         let _ = network::detach(&config.id, config.network_name.as_deref());
                     }
-                    self.finish_failed(&config, &error);
+                    self.finish_failed(&store, &config, &error);
                     return Err(error);
                 }
                 pid
@@ -704,10 +1022,12 @@ impl Engine {
                 if network.is_some() {
                     let _ = network::detach(&config.id, config.network_name.as_deref());
                 }
-                self.finish_failed(&config, &error);
+                self.finish_failed(&store, &config, &error);
                 return Err(error);
             }
         };
+        spec.bind_source_handles.clear();
+        spec.secret_handles.clear();
 
         let proxies = match start_proxies(&config, network.as_ref()) {
             Ok(proxies) => proxies,
@@ -718,24 +1038,20 @@ impl Engine {
                 if network.is_some() {
                     let _ = network::detach(&config.id, config.network_name.as_deref());
                 }
-                self.finish_failed(&config, &error);
+                self.finish_failed(&store, &config, &error);
                 return Err(error);
             }
         };
 
-        // Record PID 1, not the setup child. Signals must reach the process the
-        // container actually runs, and reconciliation must track its lifetime.
         let payload_start_time = process::start_time(init_pid).or(Some(start_time));
         let mut running = ContainerState::running(init_pid, payload_start_time, now_unix());
         running.restart_count = restart_count;
-        if let Err(error) = self.store.update_state(&config.id, &running) {
-            // Never leave an unrecorded container behind.
+        if let Err(error) = store.update_state(&config.id, &running) {
             let _ = kill(Pid::from_raw(init_pid), Signal::SIGKILL);
             let _ = handle.wait();
             let _ = cgroup.remove();
-            if let Some(allocation) = &network {
+            if network.is_some() {
                 let _ = network::detach(&config.id, config.network_name.as_deref());
-                let _ = allocation;
             }
             return Err(VesselError::Filesystem(format!(
                 "cannot record running state for {}: {error}",
@@ -744,22 +1060,19 @@ impl Engine {
         }
 
         Ok({
-            let mut running = Running {
+            Running {
                 id: config.id.clone(),
                 config,
                 init_pid: Some(init_pid),
-                store: self.store.clone(),
+                store: store.clone(),
                 handle,
                 cgroup,
                 state: running,
                 network,
                 proxies,
                 finished: false,
-                health_stop: Arc::new(AtomicBool::new(false)),
-                health_handle: None,
-            };
-            spawn_health_check_loop(&mut running);
-            running
+                health,
+            }
         })
     }
 
@@ -849,7 +1162,9 @@ impl Engine {
         if container.state.status == ContainerStatus::Running && force {
             // Tell a supervising shim not to restart this container after the
             // kill. The marker disappears with the container directory below.
-            let marker = paths::container_dir(&container.id).join(".removed");
+            let marker =
+                paths::container_dir_for(&container.id, container.config.rootless.unwrap_or(false))
+                    .join(".removed");
             let _ = fs::write(&marker, b"");
         }
         if container.state.status == ContainerStatus::Running {
@@ -961,30 +1276,80 @@ impl Engine {
         network::reconcile(&live)
     }
 
-    /// Returns the path to the network namespace of a running container.
-    /// Used for `container:<id>` network mode to join the target's network namespace.
-    fn get_netns_path(&self, target_id: &str) -> Result<PathBuf, VesselError> {
-        let target = self.store.find(target_id)?;
+    /// Opens and pins the network namespace of a live container before a child
+    /// is forked. The descriptor avoids resolving a reused PID in the child.
+    fn open_netns_target(&self, target: &Container) -> Result<NetnsTarget, VesselError> {
         if target.state.status != ContainerStatus::Running {
-            return Err(VesselError::InvalidArgument(format!(
-                "target container {} is not running",
-                target.name
-            )));
+            return Err(VesselError::ContainerNotRunning(target.name.clone()));
         }
-        let pid = target.state.pid.ok_or_else(|| {
-            VesselError::InvalidArgument(format!("target container {} has no PID", target.name))
-        })?;
+        let pid = target
+            .state
+            .pid
+            .ok_or_else(|| VesselError::ContainerNotRunning(target.name.clone()))?;
+        if !process::is_same_process(pid, target.state.pid_start_time) {
+            return Err(VesselError::ContainerNotRunning(target.name.clone()));
+        }
         let path = PathBuf::from(format!("/proc/{}/ns/net", pid));
-        if !path.exists() {
-            return Err(VesselError::InvalidArgument(format!(
-                "target container {} network namespace not found",
-                target.name
-            )));
+        let file = File::open(&path).map_err(|error| {
+            VesselError::Network(format!(
+                "cannot open network namespace for {} at {}: {error}",
+                target.name,
+                path.display()
+            ))
+        })?;
+        let file = if file.as_raw_fd() <= libc::STDERR_FILENO {
+            // SAFETY: F_DUPFD_CLOEXEC returns a new descriptor owned by the
+            // returned File, or -1 without transferring ownership.
+            let fd = unsafe {
+                libc::fcntl(
+                    file.as_raw_fd(),
+                    libc::F_DUPFD_CLOEXEC,
+                    libc::STDERR_FILENO + 1,
+                )
+            };
+            if fd < 0 {
+                return Err(VesselError::Network(format!(
+                    "cannot duplicate network namespace descriptor: {}",
+                    std::io::Error::last_os_error()
+                )));
+            }
+            // SAFETY: `fd` is a fresh descriptor returned by fcntl.
+            let duplicated = unsafe { File::from_raw_fd(fd) };
+            drop(file);
+            duplicated
+        } else {
+            file
+        };
+        if !process::is_same_process(pid, target.state.pid_start_time) {
+            return Err(VesselError::ContainerNotRunning(target.name.clone()));
         }
-        Ok(path)
+        Ok(NetnsTarget { path, file })
     }
 
-    fn finish_failed(&self, config: &ContainerConfig, error: &VesselError) {
+    fn network_uses_host(&self, container: &Container) -> bool {
+        self.network_uses_host_inner(container, &mut BTreeSet::new())
+    }
+
+    fn network_uses_host_inner(
+        &self,
+        container: &Container,
+        visited: &mut BTreeSet<String>,
+    ) -> bool {
+        if !visited.insert(container.id.clone()) {
+            return true;
+        }
+        match &container.config.network {
+            NetworkMode::Host => true,
+            NetworkMode::Container(target_id) => self
+                .store
+                .find(target_id)
+                .map(|target| self.network_uses_host_inner(&target, visited))
+                .unwrap_or(true),
+            NetworkMode::Bridge | NetworkMode::None => false,
+        }
+    }
+
+    fn finish_failed(&self, store: &ContainerStore, config: &ContainerConfig, error: &VesselError) {
         let state = ContainerState {
             status: ContainerStatus::Dead,
             exit_code: Some(error.exit_code()),
@@ -994,14 +1359,14 @@ impl Engine {
             error_code: Some(error.code().to_string()),
             ..ContainerState::created()
         };
-        if let Err(update) = self.store.update_state(&config.id, &state) {
+        if let Err(update) = store.update_state(&config.id, &state) {
             tracing::warn!(id = %config.id, %update, "cannot record setup failure");
         }
         if let Err(remove) = cgroup::remove_by_id(&config.id) {
             tracing::warn!(id = %config.id, %remove, "cannot remove failed container cgroup");
         }
         if config.remove_on_exit {
-            if let Err(remove) = self.store.remove(&config.id) {
+            if let Err(remove) = store.remove(&config.id) {
                 tracing::warn!(id = %config.id, %remove, "cannot remove --rm container after failure");
             }
         }
@@ -1028,10 +1393,40 @@ fn resolve_env(
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            config.env.push(line.to_string());
+            let line = line.strip_prefix("export ").unwrap_or(line).trim();
+            let Some((key, value)) = line.split_once('=') else {
+                return Err(VesselError::InvalidArgument(format!(
+                    "env file {} contains a line without KEY=VALUE: {:?}",
+                    env_file.display(),
+                    line
+                )));
+            };
+            if !is_env_key(key) {
+                return Err(VesselError::InvalidArgument(format!(
+                    "env file {} contains an invalid variable name {:?}",
+                    env_file.display(),
+                    key
+                )));
+            }
+            if line.contains('\0') {
+                return Err(VesselError::InvalidArgument(format!(
+                    "env file {} contains a NUL byte",
+                    env_file.display()
+                )));
+            }
+            config.env.push(format!("{key}={value}"));
         }
     }
     merged_env(&config, overrides)
+}
+
+fn is_env_key(key: &str) -> bool {
+    let mut characters = key.chars();
+    match characters.next() {
+        Some(first) if first.is_ascii_alphabetic() || first == '_' => {}
+        _ => return false,
+    }
+    characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
 /// Builds the runtime spec from a stored configuration. Shared by first start
@@ -1039,12 +1434,15 @@ fn resolve_env(
 /// Builds a ContainerSpec for a new container or a restart.
 /// `netns_target` is the path to the target container's network namespace
 /// (e.g., /proc/<pid>/ns/net) for `container:<id>` network mode.
+/// `rootless` indicates whether to run in rootless mode with user namespace.
 fn build_spec(
     config: &ContainerConfig,
     cgroup_path: Option<&Path>,
     detach: bool,
     hosts_file: Option<&Path>,
     netns_target: Option<PathBuf>,
+    netns_target_fd: Option<RawFd>,
+    rootless: bool,
 ) -> Result<ContainerSpec, VesselError> {
     let (security, compiled_seccomp) = resolve_security(config.security.clone())?;
     let mask = caps::mask_from_names(&security.capabilities)?;
@@ -1078,6 +1476,10 @@ fn build_spec(
     if security.time_namespace {
         namespace_flags |= libc::CLONE_NEWTIME;
     }
+    // Add user namespace for rootless mode
+    if rootless {
+        namespace_flags |= libc::CLONE_NEWUSER;
+    }
     let network_mode = config.network.clone();
     if matches!(network_mode, NetworkMode::Host | NetworkMode::Container(_)) {
         // Host networking shares the host's namespace.
@@ -1098,7 +1500,7 @@ fn build_spec(
                 let host_source = if *named {
                     crate::volume::ensure(source)?
                 } else {
-                    crate::volume::resolve_bind_source(Path::new(source))?
+                    PathBuf::from(source)
                 };
                 let mut options = vec!["rbind".to_string()];
                 if *read_only {
@@ -1135,17 +1537,19 @@ fn build_spec(
             }
         }
     }
-    // Build /etc/hosts when networking provides one or --add-host is given. A
-    // container-local copy is written so --add-host entries never mutate a
-    // shared network hosts file.
-    let hosts_content = if hosts_file.is_none() && config.add_hosts.is_empty() {
-        None
+    // User-defined networks update their shared hosts file as containers join
+    // or leave. Mount it directly unless --add-host requires a private copy.
+    let hosts_source = if config.add_hosts.is_empty() {
+        hosts_file.map(Path::to_path_buf)
     } else {
         let mut content = String::new();
-        if let Some(hosts) = &hosts_file {
-            if let Ok(contents) = fs::read_to_string(hosts) {
-                content.push_str(&contents);
-            }
+        if let Some(hosts) = hosts_file {
+            content.push_str(&fs::read_to_string(hosts).map_err(|error| {
+                VesselError::Filesystem(format!(
+                    "cannot read generated hosts file {}: {error}",
+                    hosts.display()
+                ))
+            })?);
         } else {
             content.push_str("# Generated by Vessel; do not edit.\n");
             content.push_str("127.0.0.1\tlocalhost\n");
@@ -1154,16 +1558,17 @@ fn build_spec(
         for (hostname, ip) in &config.add_hosts {
             content.push_str(&format!("{ip}\t{hostname}\n"));
         }
-        let hosts_path = paths::container_dir(&config.id).join("hosts");
-        if let Err(error) = fs::write(&hosts_path, &content) {
-            return Err(VesselError::Filesystem(format!(
+        let hosts_path =
+            paths::container_dir_for(&config.id, config.rootless.unwrap_or(false)).join("hosts");
+        fs::write(&hosts_path, &content).map_err(|error| {
+            VesselError::Filesystem(format!(
                 "cannot write /etc/hosts for {}: {error}",
                 config.id
-            )));
-        }
+            ))
+        })?;
         Some(hosts_path)
     };
-    if let Some(hosts_path) = hosts_content {
+    if let Some(hosts_path) = hosts_source {
         extra_mounts.push(parse_mount(
             Path::new("/etc/hosts"),
             Some(hosts_path.as_path()),
@@ -1171,14 +1576,32 @@ fn build_spec(
             &["bind".to_string(), "ro".to_string()],
         )?);
     }
+    let mut bind_source_handles = Vec::new();
+    for mount in &mut extra_mounts {
+        if !mount.bind {
+            continue;
+        }
+        let source = mount.source.as_deref().ok_or_else(|| {
+            VesselError::InvalidArgument(format!(
+                "bind mount {} has no source",
+                mount.destination.display()
+            ))
+        })?;
+        let (pinned_source, source_handle) = vessel_runtime::mounts::pin_bind_source(source)?;
+        mount.source = Some(pinned_source);
+        mount.bind_source_fd = Some(source_handle.as_raw_fd());
+        bind_source_handles.push(source_handle);
+    }
 
     let overlay = config.overlay_lowerdir.as_ref().map(|lower| OverlayMount {
-        data_root: paths::data_root(),
+        data_root: paths::data_root_for(config.rootless.unwrap_or(false)),
         lowerdirs: vec![lower.clone()],
-        upperdir: paths::overlay_upper(&config.id),
-        workdir: paths::overlay_work(&config.id),
+        upperdir: paths::overlay_upper_for(&config.id, config.rootless.unwrap_or(false)),
+        workdir: paths::overlay_work_for(&config.id, config.rootless.unwrap_or(false)),
         merged: config.rootfs.clone(),
     });
+
+    let (secret_mounts, secret_handles) = build_secret_mounts(&config.secrets)?;
 
     Ok(ContainerSpec {
         rootfs: config.rootfs.clone(),
@@ -1192,12 +1615,19 @@ fn build_spec(
         no_init: config.init.map(|init| !init).unwrap_or(config.no_init),
         cgroup_path: cgroup_path.map(Path::to_path_buf),
         namespace_flags,
-        netns_gate: config.network == NetworkMode::Bridge,
+        // Rootless bridge runs configure networking inside the child via
+        // slirp4netns/pasta (the parent cannot enter the child's user
+        // namespace's netns), so they do not use the parent-side gate.
+        netns_gate: config.network == NetworkMode::Bridge && !config.rootless.unwrap_or(false),
         netns_target,
+        netns_target_fd,
         rootfs_propagation: None,
         overlay,
         mounts: MountPlan::Vessel,
         extra_mounts,
+        secret_mounts,
+        secret_handles,
+        bind_source_handles,
         tty: config.tty,
         masked_paths,
         readonly_paths,
@@ -1222,7 +1652,172 @@ fn build_spec(
         create_container_hook_state: None,
         start_hooks: Vec::new(),
         start_hook_state: None,
+        rootless,
+        rootless_net: rootless && config.network == NetworkMode::Bridge,
+        uid_map: rootless.then(|| rootless_id_map("uid", nix::unistd::Uid::current().as_raw())),
+        gid_map: rootless.then(|| rootless_id_map("gid", nix::unistd::Gid::current().as_raw())),
     })
+}
+
+/// Build a rootless map with container root mapped to the caller and, when
+/// subordinate-ID configuration plus the setuid helper are available, map
+/// container IDs 1..N to the caller's subordinate range.
+fn rootless_id_map(kind: &str, host_id: u32) -> String {
+    let (helper, subid_file) = match kind {
+        "uid" => ("newuidmap", "/etc/subuid"),
+        _ => ("newgidmap", "/etc/subgid"),
+    };
+    let Some(user) = passwd_name(host_id) else {
+        return format!("0 {host_id} 1");
+    };
+    if !program_in_path(helper) {
+        return format!("0 {host_id} 1");
+    }
+    let Ok(entries) = std::fs::read_to_string(subid_file) else {
+        return format!("0 {host_id} 1");
+    };
+    for line in entries.lines() {
+        let mut fields = line.split(':');
+        let (Some(name), Some(start), Some(count)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if name != user {
+            continue;
+        }
+        let (Ok(start), Ok(count)) = (start.parse::<u32>(), count.parse::<u32>()) else {
+            continue;
+        };
+        if count == 0 || start.checked_add(count).is_none() {
+            continue;
+        }
+        return format!("0 {host_id} 1\n1 {start} {count}");
+    }
+    format!("0 {host_id} 1")
+}
+
+fn passwd_name(uid: u32) -> Option<String> {
+    let passwd = std::fs::read_to_string("/etc/passwd").ok()?;
+    passwd.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        let name = fields.next()?;
+        let _password = fields.next()?;
+        let user_id = fields.next()?;
+        let _group_id = fields.next()?;
+        (user_id.parse::<u32>().ok() == Some(uid)).then(|| name.to_string())
+    })
+}
+
+fn program_in_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .map(|directory| directory.join(program))
+        .any(|path| {
+            std::fs::metadata(path)
+                .map(|metadata| metadata.is_file())
+                .unwrap_or(false)
+        })
+}
+
+fn build_secret_mounts(
+    secrets: &[SecretRef],
+) -> Result<(Vec<SecretMountSpec>, Vec<Arc<File>>), VesselError> {
+    let mut mounts = Vec::new();
+    let mut handles = Vec::new();
+    for secret in secrets {
+        let value = crate::secret::read(&secret.name)?;
+        let name = CString::new(secret.name.as_bytes()).map_err(|_| {
+            VesselError::InvalidArgument(format!(
+                "secret name {:?} contains a NUL byte",
+                secret.name
+            ))
+        })?;
+        // A memfd keeps the value out of the filesystem and out of argv/env.
+        // The descriptor is inherited by the setup child and closed on exec.
+        // SAFETY: name is NUL-terminated; memfd_create only reads it.
+        let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+        if fd < 0 {
+            return Err(VesselError::Filesystem(format!(
+                "cannot create memory file for secret {}: {}",
+                secret.name,
+                std::io::Error::last_os_error()
+            )));
+        }
+        // SAFETY: memfd_create returned a new descriptor on success.
+        let mut file = unsafe { File::from_raw_fd(fd) };
+        file.write_all(&value).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot store secret {} in memory: {error}",
+                secret.name
+            ))
+        })?;
+        file.seek(SeekFrom::Start(0)).map_err(|error| {
+            VesselError::Filesystem(format!("cannot rewind secret {}: {error}", secret.name))
+        })?;
+        mounts.push(SecretMountSpec {
+            target: secret.target.clone(),
+            fd: file.as_raw_fd(),
+        });
+        handles.push(Arc::new(file));
+    }
+    Ok((mounts, handles))
+}
+
+fn validate_secret_refs(secrets: &[SecretRef]) -> Result<(), VesselError> {
+    let mut targets = BTreeSet::new();
+    for secret in secrets {
+        validate_secret_name(&secret.name)?;
+        if !secret.target.is_absolute() {
+            return Err(VesselError::InvalidArgument(format!(
+                "secret target {} must be an absolute path",
+                secret.target.display()
+            )));
+        }
+        let components: Vec<_> = secret.target.components().collect();
+        if components.iter().any(|component| {
+            !matches!(
+                component,
+                std::path::Component::RootDir | std::path::Component::Normal(_)
+            )
+        }) {
+            return Err(VesselError::InvalidArgument(format!(
+                "secret target {} must not contain . or .. components",
+                secret.target.display()
+            )));
+        }
+        // The runtime mounts a tmpfs on the target's parent. Requiring at least
+        // two parent components prevents that tmpfs from hiding a top-level
+        // directory such as /run or /etc.
+        if components.len() < 4 {
+            return Err(VesselError::InvalidArgument(format!(
+                "secret target {} must be below a directory, for example /run/secrets/{}",
+                secret.target.display(),
+                secret.name
+            )));
+        }
+        for forbidden in ["/proc", "/sys", "/dev"] {
+            if secret.target.starts_with(forbidden) {
+                return Err(VesselError::InvalidArgument(format!(
+                    "secret target {} is not allowed under {forbidden}",
+                    secret.target.display()
+                )));
+            }
+        }
+        if !targets.insert(secret.target.clone()) {
+            return Err(VesselError::InvalidArgument(format!(
+                "two secrets use the same target {}",
+                secret.target.display()
+            )));
+        }
+        if !paths::secret_path(&secret.name).is_file() {
+            return Err(VesselError::InvalidArgument(format!(
+                "secret {} does not exist",
+                secret.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_ports(ports: &[PortMapping]) -> Result<(), VesselError> {
@@ -1239,6 +1834,40 @@ fn validate_ports(ports: &[PortMapping]) -> Result<(), VesselError> {
                     port.host_port
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+fn validate_network_mode(
+    network: &NetworkMode,
+    ports: &[PortMapping],
+    rootless: bool,
+) -> Result<(), VesselError> {
+    if rootless && matches!(network, NetworkMode::Bridge) {
+        return Err(VesselError::Network(
+            "rootless bridge networking is not available yet; use --network none".into(),
+        ));
+    }
+    if matches!(
+        network,
+        NetworkMode::Host | NetworkMode::None | NetworkMode::Container(_)
+    ) && !ports.is_empty()
+    {
+        return Err(VesselError::InvalidArgument(
+            "published ports require bridge networking".into(),
+        ));
+    }
+    if let NetworkMode::Container(target) = network {
+        if target.is_empty() {
+            return Err(VesselError::InvalidArgument(
+                "container network mode requires a target container".into(),
+            ));
+        }
+        if rootless {
+            return Err(VesselError::Network(
+                "container network mode is not available in rootless mode".into(),
+            ));
         }
     }
     Ok(())
@@ -1462,255 +2091,229 @@ fn lookup_passwd_name(rootfs: &Path, name: &str) -> Result<Option<(u32, u32)>, V
         .map(|entry| (entry.2, entry.3)))
 }
 
-/// Spawns the health check loop if a health check is configured.
-fn spawn_health_check_loop(running: &mut Running) {
-    let health = match &running.config.health {
-        Some(h) if !h.cmd.is_empty() => h.clone(),
-        _ => return,
-    };
+/// Builds the health runtime for a freshly started container.
+fn health_runtime_for(config: &ContainerConfig, spec: &ContainerSpec) -> Option<HealthRuntime> {
+    let health = config
+        .health
+        .as_ref()
+        .filter(|health| !health.cmd.is_empty())?;
+    let mut env = spec.env.clone();
+    if !env.iter().any(|entry| entry.starts_with("PATH=")) {
+        env.push(format!("PATH={DEFAULT_HEALTH_PATH}"));
+    }
+    Some(HealthRuntime::new(
+        health.clone(),
+        spec.exec_security(),
+        spec.cwd.clone(),
+        env,
+    ))
+}
 
-    let id = running.id.clone();
-    let store = running.store.clone();
-    let init_pid = running.init_pid;
-    let health_stop = running.health_stop.clone();
-
-    let handle = thread::spawn(move || {
-        let mut consecutive_failures = 0u32;
-        let mut check_count = 0u64;
-        let mut in_start_period = true;
-        let start_time = now_unix();
-        let start_period = health.start_period.as_secs();
-
-        // Initial state: starting
-        if let Err(e) = store.update_health(&id, HealthStatus::Starting, None, None, None, None) {
-            tracing::warn!(id = %id, %e, "failed to set initial health status");
+fn apply_health_result(health: &mut HealthRuntime, success: bool) {
+    if success {
+        health.failures = 0;
+        health.status = HealthStatus::Healthy;
+    } else if health.started.elapsed() < health.config.start_period {
+        health.status = HealthStatus::Starting;
+    } else {
+        health.failures = health.failures.saturating_add(1);
+        if health.failures >= health.config.retries {
+            health.status = HealthStatus::Unhealthy;
+        } else if health.status != HealthStatus::Healthy {
+            health.status = HealthStatus::Starting;
         }
-
-        loop {
-            if health_stop.load(Ordering::Relaxed) {
-                break;
-            }
-
-            // Check if we're past the start period
-            let elapsed = now_unix().saturating_sub(start_time);
-            if in_start_period && elapsed >= start_period {
-                in_start_period = false;
-                // Transition to healthy if we had any successful checks during start period
-                if check_count > 0 && consecutive_failures == 0 {
-                    if let Err(e) = store.update_health(
-                        &id,
-                        HealthStatus::Healthy,
-                        Some(check_count),
-                        Some(consecutive_failures),
-                        None,
-                        None,
-                    ) {
-                        tracing::warn!(id = %id, %e, "failed to update health status after start period");
-                    }
-                }
-            }
-
-            // Run the health check
-            let check_start = Instant::now();
-            let result = run_health_check(init_pid, &health);
-            let check_duration = check_start.elapsed();
-
-            check_count += 1;
-            let exit_code = result.as_ref().map(|r| r.exit_code).unwrap_or(-1);
-            let output = result.as_ref().ok().and_then(|r| {
-                let out = r.output.trim().to_string();
-                if out.is_empty() {
-                    None
-                } else {
-                    Some(out)
-                }
-            });
-
-            let is_healthy = result.map(|r| r.success).unwrap_or(false);
-
-            if is_healthy {
-                consecutive_failures = 0;
-            } else {
-                if !in_start_period {
-                    consecutive_failures += 1;
-                }
-            }
-
-            let new_status = if in_start_period {
-                HealthStatus::Starting
-            } else if consecutive_failures >= health.retries {
-                HealthStatus::Unhealthy
-            } else {
-                HealthStatus::Healthy
-            };
-
-            // Update state
-            if let Err(e) = store.update_health(
-                &id,
-                new_status,
-                Some(check_count),
-                Some(consecutive_failures),
-                Some(exit_code),
-                output.clone(),
-            ) {
-                tracing::warn!(id = %id, %e, "failed to update health status");
-            }
-
-            // Emit event
-            let mut attrs = BTreeMap::new();
-            attrs.insert("exit_code".to_string(), exit_code.to_string());
-            attrs.insert("output".to_string(), output.unwrap_or_default());
-            attrs.insert("check_count".to_string(), check_count.to_string());
-            attrs.insert(
-                "consecutive_failures".to_string(),
-                consecutive_failures.to_string(),
-            );
-
-            if let Err(e) = EventLog::open_default().append(
-                "health",
-                Some(&id),
-                Some(&id), // use container ID as name
-                attrs,
-            ) {
-                tracing::warn!(id = %id, %e, "failed to append health event");
-            }
-
-            // If unhealthy, stop checking
-            if new_status == HealthStatus::Unhealthy {
-                break;
-            }
-
-            // Sleep until next check
-            let sleep_duration = health.interval.saturating_sub(check_duration);
-            if sleep_duration > Duration::ZERO {
-                let mut slept = Duration::ZERO;
-                while slept < sleep_duration {
-                    if health_stop.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let chunk = sleep_duration
-                        .saturating_sub(slept)
-                        .min(Duration::from_secs(1));
-                    sleep(chunk);
-                    slept += chunk;
-                }
-            }
-        }
-    });
-
-    running.health_handle = Some(handle);
+    }
 }
 
 /// Runs a single health check in the container's namespaces.
-fn run_health_check(
+fn spawn_health_check(
     init_pid: Option<i32>,
     health: &HealthConfig,
-) -> Result<HealthCheckResult, VesselError> {
+    exec_security: &security::ExecSecurity,
+    cwd: &Path,
+    env: &[String],
+) -> Result<PendingHealth, VesselError> {
     let pid =
         init_pid.ok_or_else(|| VesselError::RuntimeSetup("container has no init PID".into()))?;
 
-    let (stdout_r, stdout_w) = nix::unistd::pipe()?;
-    let (stderr_r, stderr_w) = nix::unistd::pipe()?;
+    let command = CString::new(health.cmd.join(" "))
+        .map_err(|_| VesselError::InvalidArgument("health command contains a NUL byte".into()))?;
+    let shell = CString::new("/bin/sh")
+        .map_err(|_| VesselError::Internal("invalid health shell path".into()))?;
+    let flag = CString::new("-c")
+        .map_err(|_| VesselError::Internal("invalid health shell flag".into()))?;
+    let argv = [
+        shell.as_ptr(),
+        flag.as_ptr(),
+        command.as_ptr(),
+        std::ptr::null(),
+    ];
 
-    // SAFETY: fork is safe to call in this context as we immediately handle both
-    // parent and child branches, and the child either execs or exits.
+    let mut env_strings = env.to_vec();
+    if !env_strings.iter().any(|entry| entry.starts_with("PATH=")) {
+        env_strings.push(format!("PATH={DEFAULT_HEALTH_PATH}"));
+    }
+    let env_cstrings: Vec<CString> = env_strings
+        .iter()
+        .filter_map(|entry| CString::new(entry.as_str()).ok())
+        .collect();
+    let mut envp: Vec<*const libc::c_char> =
+        env_cstrings.iter().map(|entry| entry.as_ptr()).collect();
+    envp.push(std::ptr::null());
+
+    let deadline = Instant::now() + health.timeout;
+    let (read_fd, write_fd) = nix::unistd::pipe()?;
+    // SAFETY: fork is safe here because the shim and foreground CLI are
+    // single-threaded; both branches are handled immediately and the child
+    // never returns to Rust code after the final exec/_exit.
     let fork_result = unsafe { nix::unistd::fork() }
-        .map_err(|e| VesselError::RuntimeSetup(format!("fork failed: {e}")))?;
+        .map_err(|error| VesselError::RuntimeSetup(format!("cannot fork health check: {error}")))?;
     let child = match fork_result {
-        nix::unistd::ForkResult::Parent { child } => child,
-        nix::unistd::ForkResult::Child => {
-            // Child process - join namespaces and exec
-            nix::unistd::close(stdout_r.as_raw_fd()).ok();
-            nix::unistd::close(stderr_r.as_raw_fd()).ok();
+        ForkResult::Parent { child } => child,
+        ForkResult::Child => {
+            // Own process group so a timeout can kill the command and any
+            // children it spawned, not just the intermediate waiter.
+            // SAFETY: setpgid only takes integer arguments.
+            unsafe { libc::setpgid(0, 0) };
+            // SAFETY: all descriptors are live in this child.
+            unsafe {
+                libc::close(read_fd.as_raw_fd());
+                libc::dup2(write_fd.as_raw_fd(), 1);
+                libc::dup2(write_fd.as_raw_fd(), 2);
+                libc::close(write_fd.as_raw_fd());
+            }
 
-            // Join container namespaces
-            if let Err(e) = join_namespaces(pid) {
-                let msg = format!("namespace join failed: {e}");
-                let _ = nix::unistd::write(stdout_w, msg.as_bytes());
-                // SAFETY: _exit is safe to call in the child process to terminate immediately.
-                unsafe {
-                    libc::_exit(1);
+            if let Err(error) = join_namespaces(pid) {
+                child_report(125, &format!("health check: {error}"));
+            }
+
+            // setns(CLONE_NEWPID) only changes the PID namespace for future
+            // children. Fork once more so the executed command is actually a
+            // member of the container PID namespace; this intermediate child
+            // only reaps and forwards the status.
+            // SAFETY: this child is single-threaded and immediately handles
+            // both branches.
+            match unsafe { nix::unistd::fork() } {
+                Ok(ForkResult::Parent { child: grandchild }) => {
+                    let code = loop {
+                        match waitpid(grandchild, None) {
+                            Ok(WaitStatus::Exited(_, code)) => break code,
+                            Ok(WaitStatus::Signaled(_, signal, _)) => break 128 + signal as i32,
+                            Ok(_) => continue,
+                            Err(Errno::EINTR) => continue,
+                            Err(_) => break 125,
+                        }
+                    };
+                    // SAFETY: _exit terminates a post-fork child without
+                    // running destructors that could touch shared state.
+                    unsafe { libc::_exit(code) };
+                }
+                Ok(ForkResult::Child) => {
+                    if let Err(error) = std::env::set_current_dir(cwd) {
+                        child_report(
+                            125,
+                            &format!("health check: cannot change to {}: {error}", cwd.display()),
+                        );
+                    }
+                    if let Err(error) = security::apply_exec(exec_security) {
+                        child_report(126, &format!("health check: {error}"));
+                    }
+                    // Mark inherited descriptors close-on-exec so the health
+                    // command cannot use the shim control socket or secret
+                    // memfds. Old kernels without close_range simply keep the
+                    // descriptors; every one Vessel opens is already CLOEXEC.
+                    // SAFETY: close_range only takes integer arguments.
+                    unsafe {
+                        libc::syscall(
+                            libc::SYS_close_range,
+                            3_u32,
+                            libc::c_uint::MAX,
+                            4_u32, // CLOSE_RANGE_CLOEXEC
+                        );
+                    }
+                    // SAFETY: every pointer is NUL-terminated and remains live
+                    // for this call; execve does not retain them on success.
+                    unsafe {
+                        libc::execve(shell.as_ptr(), argv.as_ptr(), envp.as_ptr());
+                    }
+                    child_report(
+                        127,
+                        &format!(
+                            "health check: cannot execute /bin/sh: {}",
+                            std::io::Error::last_os_error()
+                        ),
+                    );
+                }
+                Err(error) => {
+                    child_report(
+                        125,
+                        &format!("health check: cannot enter the container PID namespace: {error}"),
+                    );
                 }
             }
-
-            // Redirect stdout/stderr
-            nix::unistd::dup2(stdout_w.as_raw_fd(), 1).ok();
-            nix::unistd::dup2(stderr_w.as_raw_fd(), 2).ok();
-            nix::unistd::close(stdout_w.as_raw_fd()).ok();
-            nix::unistd::close(stderr_w.as_raw_fd()).ok();
-
-            // Execute health command
-            let mut args: Vec<*const libc::c_char> = health
-                .cmd
-                .iter()
-                .map(|s| {
-                    std::ffi::CString::new(s.as_str()).unwrap().into_raw() as *const libc::c_char
-                })
-                .collect();
-            args.push(std::ptr::null());
-            let env: Vec<*const libc::c_char> = vec![std::ptr::null()];
-            // SAFETY: execvpe is safe to call with valid pointers; we only reach here if exec fails.
-            unsafe { libc::execvpe(args[0], args.as_ptr(), env.as_ptr()) };
-            // SAFETY: _exit is safe to call in the child process to terminate immediately.
-            unsafe {
-                libc::_exit(127);
-            }
         }
     };
 
-    // Parent process
-    nix::unistd::close(stdout_w.as_raw_fd()).ok();
-    nix::unistd::close(stderr_w.as_raw_fd()).ok();
-
-    // Read output with timeout
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let stdout_read = stdout_r;
-    let stderr_read = stderr_r;
-
-    let timeout = health.timeout;
-    let start = Instant::now();
-    let mut timed_out = false;
-
-    loop {
-        if start.elapsed() >= timeout {
-            timed_out = true;
-            break;
-        }
-
-        let mut buf = [0u8; 1024];
-        match nix::unistd::read(stdout_read.as_raw_fd(), &mut buf) {
-            Ok(0) => break, // EOF
-            Ok(n) => stdout.extend_from_slice(&buf[..n]),
-            Err(_) => break,
-        }
-        match nix::unistd::read(stderr_read.as_raw_fd(), &mut buf) {
-            Ok(0) => break, // EOF
-            Ok(n) => stderr.extend_from_slice(&buf[..n]),
-            Err(_) => break,
-        }
-    }
-
-    if timed_out {
-        let _ = kill(child, Signal::SIGKILL);
-    }
-
-    // Wait for child
-    let status = waitpid(child, Some(WaitPidFlag::WNOHANG))?;
-    let exit_code = match status {
-        WaitStatus::Exited(_, code) => code,
-        WaitStatus::Signaled(_, sig, _) => 128 + sig as i32,
-        _ => -1,
+    drop(write_fd);
+    // Poll reads without blocking the shim loop.
+    // SAFETY: fcntl operates on the owned pipe descriptor.
+    let flags = unsafe { libc::fcntl(read_fd.as_raw_fd(), libc::F_GETFL) };
+    // SAFETY: fcntl changes flags on this valid owned descriptor.
+    let set_flags = if flags >= 0 {
+        // SAFETY: read_fd remains owned and valid for this call.
+        unsafe { libc::fcntl(read_fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) }
+    } else {
+        -1
     };
-
-    let success = exit_code == 0 && !timed_out;
-    let output = String::from_utf8_lossy(&stdout).to_string();
-
-    Ok(HealthCheckResult {
-        success,
-        exit_code,
-        output,
+    if set_flags < 0 {
+        // SAFETY: the child established its own process group.
+        unsafe {
+            libc::kill(-child.as_raw(), libc::SIGKILL);
+        }
+        // SAFETY: child is the health worker pid created just above.
+        unsafe {
+            libc::kill(child.as_raw(), libc::SIGKILL);
+        }
+        let _ = waitpid(child, None);
+        return Err(VesselError::RuntimeSetup(format!(
+            "cannot make health output nonblocking: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(PendingHealth {
+        pid: child,
+        output_fd: read_fd,
+        deadline,
+        output: Vec::new(),
     })
+}
+
+/// Reports a health-check setup error from a post-fork child and exits.
+fn child_report(code: i32, message: &str) -> ! {
+    // SAFETY: fd 2 is the captured health-check pipe in the child and write
+    // does not retain the buffer after returning.
+    unsafe {
+        libc::write(2, message.as_ptr().cast(), message.len());
+    }
+    // SAFETY: _exit is async-signal-safe and terminates only this child.
+    unsafe { libc::_exit(code) }
+}
+
+/// Trims and bounds health-check output before it enters state or the event
+/// log. Container output is untrusted data and can be arbitrarily large.
+fn truncate_health_output(output: &str) -> Option<String> {
+    let trimmed = output.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() <= MAX_HEALTH_OUTPUT {
+        return Some(trimmed.to_string());
+    }
+    let mut end = MAX_HEALTH_OUTPUT;
+    while !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(format!("{}\n[output truncated]", &trimmed[..end]))
 }
 
 /// Result of a health check execution.
@@ -1722,31 +2325,38 @@ struct HealthCheckResult {
 
 /// Joins the container's namespaces for health check execution.
 fn join_namespaces(pid: i32) -> Result<(), VesselError> {
-    let ns_paths = [
+    for (namespace, flag) in [
         ("net", libc::CLONE_NEWNET),
         ("uts", libc::CLONE_NEWUTS),
         ("ipc", libc::CLONE_NEWIPC),
         ("pid", libc::CLONE_NEWPID),
         ("mnt", libc::CLONE_NEWNS),
-    ];
-
-    for (ns, flag) in ns_paths {
-        let path = format!("/proc/{}/ns/{}", pid, ns);
-        let fd = nix::fcntl::open(
-            path.as_str(),
-            nix::fcntl::OFlag::O_RDONLY,
-            nix::sys::stat::Mode::empty(),
-        )
-        .map_err(|e| VesselError::RuntimeSetup(format!("cannot open {} namespace: {e}", ns)))?;
-        // SAFETY: setns is called with a valid file descriptor and namespace flag.
-        // The fd is opened by us and we own it, so it's safe to pass to setns.
-        let result = unsafe { libc::setns(fd.as_raw_fd(), flag) };
-        // fd is dropped here, closing the file descriptor
+    ] {
+        let path = match CString::new(format!("/proc/{pid}/ns/{namespace}")) {
+            Ok(path) => path,
+            Err(_) => {
+                return Err(VesselError::RuntimeSetup(
+                    "namespace path contains a NUL byte".into(),
+                ))
+            }
+        };
+        // SAFETY: path is NUL-terminated and open does not retain the pointer.
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+        if fd < 0 {
+            return Err(VesselError::RuntimeSetup(format!(
+                "cannot open {namespace} namespace: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        // SAFETY: fd is a live descriptor owned by this call and setns does not
+        // take ownership.
+        let result = unsafe { libc::setns(fd, flag) };
+        let error = std::io::Error::last_os_error();
+        // SAFETY: close the descriptor we just opened.
+        unsafe { libc::close(fd) };
         if result != 0 {
             return Err(VesselError::RuntimeSetup(format!(
-                "setns {} failed: {}",
-                ns,
-                std::io::Error::last_os_error()
+                "cannot join {namespace} namespace: {error}"
             )));
         }
     }
@@ -1866,6 +2476,7 @@ mod tests {
             network: NetworkMode::default(),
             network_name: None,
             mounts: Vec::new(),
+            secrets: Vec::new(),
             ports: Vec::new(),
             labels: BTreeMap::new(),
             env_files: Vec::new(),
@@ -1878,6 +2489,9 @@ mod tests {
             dns_opts: Vec::new(),
             dns_search: Vec::new(),
             health: None,
+            creator_uid: None,
+            creator_gid: None,
+            rootless: None,
             overlay_lowerdir: None,
         }
     }
@@ -1936,6 +2550,88 @@ mod tests {
             ContainerStatus::Created
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn container_network_rejects_unsupported_combinations() {
+        let port = PortMapping {
+            host_ip: None,
+            host_port: 8080,
+            container_port: 80,
+            protocol: Default::default(),
+        };
+        assert!(matches!(
+            validate_network_mode(
+                &NetworkMode::Container("target".into()),
+                std::slice::from_ref(&port),
+                false
+            ),
+            Err(VesselError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            validate_network_mode(&NetworkMode::Container("target".into()), &[], true),
+            Err(VesselError::Network(_))
+        ));
+        assert!(matches!(
+            validate_network_mode(&NetworkMode::Container(String::new()), &[], false),
+            Err(VesselError::InvalidArgument(_))
+        ));
+        assert!(
+            validate_network_mode(&NetworkMode::Container("target".into()), &[], false).is_ok()
+        );
+    }
+
+    #[test]
+    fn nested_container_network_detects_host_namespace_sharing() {
+        let (engine, root) = engine();
+        let host_id = "1".repeat(64);
+        let joined_id = "2".repeat(64);
+        let mut host = config(&host_id, "host-network");
+        host.network = NetworkMode::Host;
+        engine
+            .store()
+            .create(&host, &ContainerState::created())
+            .unwrap();
+        let mut joined = config(&joined_id, "joined-network");
+        joined.network = NetworkMode::Container(host_id);
+        engine
+            .store()
+            .create(&joined, &ContainerState::created())
+            .unwrap();
+        let joined = engine.store().find(&joined_id).unwrap();
+
+        assert!(engine.network_uses_host(&joined));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn network_join_rejects_a_non_running_target() {
+        let (engine, root) = engine();
+        let id = "3".repeat(64);
+        engine
+            .store()
+            .create(&config(&id, "stopped"), &ContainerState::created())
+            .unwrap();
+        let target = engine.store().find(&id).unwrap();
+
+        let error = engine.open_netns_target(&target).err().unwrap();
+        assert_eq!(error.code(), "E_CONTAINER_NOT_RUNNING");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn shim_run_request_preserves_the_daemon_validated_principal() {
+        let principal =
+            Principal::from_peercred(1000, 1000, "developer".to_string(), None, None).unwrap();
+        let options: RunOptions = serde_json::from_value(serde_json::json!({
+            "image": "alpine",
+            "principal": principal,
+        }))
+        .unwrap();
+        let persisted = serde_json::to_value(&options).unwrap();
+        let decoded: RunOptions = serde_json::from_value(persisted).unwrap();
+
+        assert_eq!(decoded.principal.unwrap().uid, 1000);
     }
 
     #[test]

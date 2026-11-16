@@ -323,8 +323,17 @@ pub fn import(source: &str, reference: &str, json_output: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn execute_pull(image: &str, platform: Option<&str>, json_output: bool) -> Result<()> {
-    let _store = ImageStore::open_default()?;
+pub fn execute_pull(
+    image: &str,
+    platform: Option<&str>,
+    json_output: bool,
+    rootless: bool,
+) -> Result<()> {
+    let store = if rootless {
+        ImageStore::open_rootless()?
+    } else {
+        ImageStore::open_default()?
+    };
     let config = RegistryConfig::load()?;
 
     let options = PullOptions {
@@ -333,7 +342,7 @@ pub fn execute_pull(image: &str, platform: Option<&str>, json_output: bool) -> R
         config,
     };
 
-    let result = pull(&options)?;
+    let result = pull(&store, &options)?;
 
     if json_output {
         let output = json!({

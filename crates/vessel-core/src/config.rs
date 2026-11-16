@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::VesselError;
+
 /// Lifecycle states from the roadmap. `dead` means the runtime lost track of a
 /// process it had recorded as running; `exited` means the runtime observed the
 /// exit and recorded a status.
@@ -306,10 +308,10 @@ impl RestartPolicy {
     }
 }
 
-/// Network setup for a container. `bridge` and `none` both currently get an
-/// empty network namespace; phase 7 adds the bridge itself. `host` shares the
-/// host network namespace and is denied by the daemon's default policy.
-/// `container:<id>` joins the network namespace of an existing container.
+/// Network setup for a container. `bridge` gets a veth and IPAM allocation;
+/// `none` gets an isolated namespace with loopback only. `host` shares the host
+/// namespace and is policy-gated. `container:<id>` joins a running container's
+/// namespace; it is currently supported in rootful mode only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum NetworkMode {
@@ -378,6 +380,25 @@ impl Mount {
     }
 }
 
+/// A secret mounted into the container. Only the name and target are stored;
+/// the value is read from the root-only secret store at start time and written
+/// into a read-only tmpfs inside the container. It never enters `config.json`,
+/// `state.json`, the environment, inspect/context output or Vessel's logs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretRef {
+    /// Secret name in the root-only store.
+    pub name: String,
+    /// Absolute path inside the container.
+    pub target: PathBuf,
+}
+
+impl SecretRef {
+    /// Returns the default target for a secret name.
+    pub fn default_target(name: &str) -> PathBuf {
+        PathBuf::from("/run/secrets").join(name)
+    }
+}
+
 /// Backwards-compatible alias; prefer [`Mount`].
 pub type BindMount = Mount;
 
@@ -415,7 +436,7 @@ pub struct UlimitSpec {
 /// Health check configuration. Mirrors Docker's `--health-*` flags so the
 /// daemon can run periodic checks and report the result without the user
 /// polling the container.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HealthConfig {
     /// Command to run for the check. An empty vec means no health check.
     #[serde(default)]
@@ -432,6 +453,18 @@ pub struct HealthConfig {
     /// Grace period after start before failures count toward `retries`.
     #[serde(default)]
     pub start_period: Duration,
+}
+
+impl Default for HealthConfig {
+    fn default() -> Self {
+        Self {
+            cmd: Vec::new(),
+            interval: default_health_interval(),
+            timeout: default_health_timeout(),
+            retries: default_health_retries(),
+            start_period: Duration::ZERO,
+        }
+    }
 }
 
 fn default_health_interval() -> Duration {
@@ -454,6 +487,47 @@ impl HealthConfig {
             && self.timeout.is_zero()
             && self.retries == 0
             && self.start_period.is_zero()
+    }
+
+    /// Rejects configurations that would never make progress or could not be
+    /// executed safely. Called before a container record is created so a bad
+    /// flag does not leave a dead container behind.
+    pub fn validate(&self) -> Result<(), VesselError> {
+        if self.cmd.is_empty() {
+            return Ok(());
+        }
+        if self.interval.is_zero() {
+            return Err(VesselError::InvalidArgument(
+                "health interval must be greater than zero".into(),
+            ));
+        }
+        if self.timeout.is_zero() {
+            return Err(VesselError::InvalidArgument(
+                "health timeout must be greater than zero".into(),
+            ));
+        }
+        if self.retries == 0 {
+            return Err(VesselError::InvalidArgument(
+                "health retries must be at least 1".into(),
+            ));
+        }
+        if self.cmd.iter().any(|part| part.is_empty()) {
+            return Err(VesselError::InvalidArgument(
+                "health command contains an empty argument".into(),
+            ));
+        }
+        if self.cmd.iter().any(|part| part.contains('\0')) {
+            return Err(VesselError::InvalidArgument(
+                "health command contains a NUL byte".into(),
+            ));
+        }
+        let length: usize = self.cmd.iter().map(String::len).sum();
+        if length > 64 * 1024 {
+            return Err(VesselError::InvalidArgument(
+                "health command is longer than 64 KiB".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -526,6 +600,9 @@ pub struct ContainerConfig {
     pub network_name: Option<String>,
     #[serde(default)]
     pub mounts: Vec<Mount>,
+    /// Secrets mounted into the container (names and targets only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<SecretRef>,
     /// Ports published to the host.
     #[serde(default)]
     pub ports: Vec<PortMapping>,
@@ -569,6 +646,9 @@ pub struct ContainerConfig {
     /// GID of the principal who created this container (for ownership scoping).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creator_gid: Option<u32>,
+    /// Rootless mode: run container in user namespace without root privileges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rootless: Option<bool>,
     /// Read-only lower layer for a storage-backed image. `None` means the
     /// legacy hand-extracted rootfs is used directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -692,5 +772,40 @@ impl Container {
             config,
             state,
         }
+    }
+}
+
+#[cfg(test)]
+mod phase8_config_tests {
+    use super::*;
+
+    #[test]
+    fn health_config_validation_rejects_zero_values() {
+        let mut health = HealthConfig {
+            cmd: vec!["true".into()],
+            ..HealthConfig::default()
+        };
+        assert!(health.validate().is_ok());
+        health.interval = Duration::ZERO;
+        assert!(health.validate().is_err());
+        health.interval = Duration::from_secs(1);
+        health.timeout = Duration::ZERO;
+        assert!(health.validate().is_err());
+        health.timeout = Duration::from_secs(1);
+        health.retries = 0;
+        assert!(health.validate().is_err());
+        health.retries = 1;
+        health.cmd = vec!["".into()];
+        assert!(health.validate().is_err());
+        health.cmd = vec!["true".into()];
+        assert!(health.validate().is_ok());
+    }
+
+    #[test]
+    fn secret_target_defaults_under_run_secrets() {
+        assert_eq!(
+            SecretRef::default_target("token"),
+            PathBuf::from("/run/secrets/token")
+        );
     }
 }

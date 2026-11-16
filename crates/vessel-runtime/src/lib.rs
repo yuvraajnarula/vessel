@@ -13,6 +13,7 @@ pub mod network;
 pub mod portproxy;
 pub mod process;
 pub mod rootfs;
+pub mod rootless_net;
 pub mod seccomp;
 pub mod security;
 pub mod spec;

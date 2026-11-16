@@ -1,12 +1,101 @@
 //! OCI mount option parsing (parent side, before `fork`).
 
+use std::ffi::CString;
+use std::fs::File;
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use nix::mount::MsFlags;
 
 use vessel_core::error::VesselError;
 
 use crate::spec::MountSpec;
+
+/// Opens a bind source without following symlinks and returns its path plus a
+/// handle that pins the inode through setup.
+pub fn pin_bind_source(source: &Path) -> Result<(PathBuf, Arc<File>), VesselError> {
+    if !source.is_absolute()
+        || source.components().any(|component| {
+            matches!(
+                component,
+                Component::CurDir | Component::ParentDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err(VesselError::InvalidArgument(format!(
+            "bind source {} must be an absolute path without . or .. components",
+            source.display()
+        )));
+    }
+
+    let mut current = match File::open("/") {
+        Ok(file) => file,
+        Err(error) => {
+            return Err(VesselError::Filesystem(format!(
+                "cannot open filesystem root for bind source: {error}"
+            )))
+        }
+    };
+    let components: Vec<_> = source
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part),
+            _ => None,
+        })
+        .collect();
+
+    for (index, component) in components.iter().enumerate() {
+        let name = match CString::new(component.as_bytes()) {
+            Ok(name) => name,
+            Err(_) => {
+                return Err(VesselError::InvalidArgument(format!(
+                    "bind source {} contains a NUL byte",
+                    source.display()
+                )))
+            }
+        };
+        let final_component = index + 1 == components.len();
+        let mut flags = libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+        if !final_component {
+            flags |= libc::O_DIRECTORY;
+        }
+        // SAFETY: the name is NUL-terminated and current is an open directory
+        // descriptor; openat does not retain either pointer.
+        let fd = unsafe { libc::openat(current.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            let error = std::io::Error::last_os_error();
+            return Err(VesselError::InvalidArgument(format!(
+                "bind source {} cannot be resolved without following symlinks: {error}",
+                source.display()
+            )));
+        }
+        // SAFETY: openat returned a new descriptor on success.
+        let next = unsafe { File::from_raw_fd(fd) };
+        if final_component {
+            let metadata = match next.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    return Err(VesselError::Filesystem(format!(
+                        "cannot inspect bind source {}: {error}",
+                        source.display()
+                    )))
+                }
+            };
+            if metadata.file_type().is_symlink() {
+                return Err(VesselError::InvalidArgument(format!(
+                    "bind source {} must not be a symlink",
+                    source.display()
+                )));
+            }
+        }
+        current = next;
+    }
+
+    let handle = Arc::new(current);
+    Ok((source.to_path_buf(), handle))
+}
 
 /// Parses one OCI mount entry. The destination must be an absolute path with no
 /// `..` components; it is later resolved under the container root.
@@ -102,6 +191,7 @@ pub fn parse_mount(
     Ok(MountSpec {
         destination: destination.to_path_buf(),
         source: source.map(Path::to_path_buf),
+        bind_source_fd: None,
         fstype: fstype
             .filter(|kind| !kind.is_empty() && *kind != "bind")
             .map(str::to_string),
@@ -126,6 +216,7 @@ pub fn under_root(root: &Path, destination: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn parses_proc_mount() {
@@ -211,5 +302,38 @@ mod tests {
     #[test]
     fn bind_mount_requires_a_source() {
         assert!(parse_mount(Path::new("/x"), None, Some("tmpfs"), &["bind".into()]).is_err());
+    }
+
+    #[test]
+    fn pinned_bind_source_cannot_be_redirected_by_a_symlink_swap() {
+        let root = std::env::temp_dir().join(format!(
+            "vessel-pinned-bind-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let source = root.join("source");
+        let moved_source = root.join("source-opened");
+        let outside = root.join("outside");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(source.join("marker"), "inside").unwrap();
+        fs::write(outside.join("marker"), "outside").unwrap();
+
+        let (_, handle) = pin_bind_source(&source).unwrap();
+        fs::rename(&source, &moved_source).unwrap();
+        std::os::unix::fs::symlink(&outside, &source).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(
+                PathBuf::from(format!("/proc/self/fd/{}", handle.as_raw_fd())).join("marker")
+            )
+            .unwrap(),
+            "inside"
+        );
+        assert!(pin_bind_source(&source).is_err());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

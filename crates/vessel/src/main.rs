@@ -10,9 +10,10 @@ use tracing_subscriber::EnvFilter;
 use vessel_core::caps;
 use vessel_core::config::{
     CgroupLimits, ContainerSecurity, Mount, NetworkMode, PortMapping, PortProtocol, RestartPolicy,
-    SeccompPolicy, UlimitSpec,
+    SeccompPolicy, SecretRef, UlimitSpec,
 };
 use vessel_core::error::{VesselError, E_INTERNAL};
+use vessel_core::name::validate_secret_name;
 use vessel_core::units::{parse_cpus, parse_memory_swap, parse_size};
 use vessel_runtime::security::validate_sysctls;
 
@@ -68,6 +69,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
             volume,
             mount,
             tmpfs,
+            secret,
             publish,
             label,
             restart,
@@ -88,6 +90,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
             landlock,
             privileged,
             time_namespace,
+            rootless,
             ulimits,
             sysctls,
             shm_size,
@@ -119,8 +122,12 @@ fn dispatch(cli: Cli) -> Result<i32> {
                 time_namespace,
             )?;
             let restart = RestartPolicy::parse(&restart)?;
-            let (network, network_name) = parse_network(&network)?;
+            let network = network
+                .as_deref()
+                .unwrap_or(if rootless { "none" } else { "bridge" });
+            let (network, network_name) = parse_network(network)?;
             let mounts = parse_mounts(&volume, &mount, &tmpfs)?;
+            let secrets = parse_secrets(&secret)?;
             let ports = parse_ports(&publish)?;
             let labels = vessel_core::labels::parse_all(&label)?;
             let parsed_ulimits = parse_ulimits(&ulimits)?;
@@ -154,6 +161,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
                 network,
                 network_name,
                 mounts,
+                secrets,
                 ports,
                 labels,
                 parsed_ulimits,
@@ -168,6 +176,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
                 &health_timeout,
                 health_retries,
                 &health_start_period,
+                rootless,
                 json,
             )?)
         }
@@ -306,8 +315,13 @@ fn dispatch(cli: Cli) -> Result<i32> {
         },
         Commands::Network { command } => commands::network::execute(command, json),
         Commands::Volume { command } => commands::volume::execute(command, json),
-        Commands::Pull { image, platform } => {
-            commands::pull::execute(&image, platform.as_deref(), json)?;
+        Commands::Secret { command } => commands::secret::execute(command, json),
+        Commands::Pull {
+            image,
+            platform,
+            rootless,
+        } => {
+            commands::pull::execute(&image, platform.as_deref(), rootless, json)?;
             Ok(0)
         }
         Commands::Ps { all, filter } => {
@@ -381,6 +395,49 @@ fn dispatch(cli: Cli) -> Result<i32> {
     }
 }
 
+/// Parses `--secret NAME[,target=/path]`. The value is never part of the CLI;
+/// it is read from the root-only store when the container starts.
+fn parse_secrets(values: &[String]) -> Result<Vec<SecretRef>> {
+    let mut secrets = Vec::new();
+    for value in values {
+        let mut parts = value.split(',');
+        let name = parts.next().unwrap_or("").trim();
+        validate_secret_name(name)?;
+        let mut target = SecretRef::default_target(name);
+        for option in parts {
+            let Some((key, option_value)) = option.split_once('=') else {
+                return Err(VesselError::InvalidArgument(format!(
+                    "secret option {option:?} must be key=value"
+                ))
+                .into());
+            };
+            match key.trim() {
+                "target" => {
+                    let path = option_value.trim();
+                    if path.is_empty() {
+                        return Err(VesselError::InvalidArgument(
+                            "secret target must not be empty".into(),
+                        )
+                        .into());
+                    }
+                    target = PathBuf::from(path);
+                }
+                other => {
+                    return Err(VesselError::InvalidArgument(format!(
+                        "unknown secret option {other:?}"
+                    ))
+                    .into())
+                }
+            }
+        }
+        secrets.push(SecretRef {
+            name: name.to_string(),
+            target,
+        });
+    }
+    Ok(secrets)
+}
+
 fn parse_network(value: &str) -> Result<(NetworkMode, Option<String>)> {
     match value {
         "bridge" | "default" => Ok((NetworkMode::Bridge, None)),
@@ -440,8 +497,14 @@ fn parse_volume_spec(value: &str) -> Result<Mount> {
         .split(',')
         .any(|option| matches!(option.trim(), "ro" | "readonly"));
     let dest = PathBuf::from(destination);
-    if source.starts_with('/') || source.starts_with('.') {
+    if source.starts_with('/') {
         return Ok(Mount::bind(source.to_string(), dest, read_only));
+    }
+    if source.starts_with('.') {
+        return Err(VesselError::InvalidArgument(format!(
+            "host bind source {source:?} must be absolute"
+        ))
+        .into());
     }
     vessel_core::name::validate_volume_name(source)?;
     Ok(Mount::named_volume(source.to_string(), dest, read_only))
@@ -505,6 +568,12 @@ fn parse_mount_spec(value: &str) -> Result<Mount> {
             let source = source.ok_or_else(|| {
                 VesselError::InvalidArgument(format!("bind mount {value:?} requires source=..."))
             })?;
+            if !PathBuf::from(&source).is_absolute() {
+                return Err(VesselError::InvalidArgument(format!(
+                    "bind mount source {source:?} must be absolute"
+                ))
+                .into());
+            }
             Ok(Mount::bind(source, dest, read_only))
         }
         "volume" => {
@@ -862,5 +931,66 @@ mod tests {
 
         let unlimited = parse_limits(Some("32m"), Some("-1"), None, None).unwrap();
         assert_eq!(unlimited.memory_swap_max, None);
+    }
+
+    #[test]
+    fn parses_container_network_mode() {
+        assert_eq!(
+            parse_network("container:target").unwrap(),
+            (NetworkMode::Container("target".into()), None)
+        );
+        assert!(parse_network("container:").is_err());
+    }
+
+    #[test]
+    fn parses_bind_named_volume_and_tmpfs_mount_forms() {
+        let mounts = parse_mounts(
+            &["/tmp/source:/host:ro".into(), "data:/volume".into()],
+            &[
+                "type=bind,source=/tmp/source,target=/mounted,readonly".into(),
+                "type=volume,source=data,target=/named".into(),
+                "type=tmpfs,target=/mounted-tmpfs,tmpfs-size=64k,tmpfs-mode=1777".into(),
+            ],
+            &["/tmpfs:size=32k,mode=1777".into()],
+        )
+        .unwrap();
+
+        assert_eq!(
+            mounts[0],
+            Mount::bind("/tmp/source", PathBuf::from("/host"), true)
+        );
+        assert_eq!(
+            mounts[1],
+            Mount::named_volume("data", PathBuf::from("/volume"), false)
+        );
+        assert_eq!(
+            mounts[2],
+            Mount::bind("/tmp/source", PathBuf::from("/mounted"), true)
+        );
+        assert_eq!(
+            mounts[3],
+            Mount::named_volume("data", PathBuf::from("/named"), false)
+        );
+        assert_eq!(
+            mounts[4],
+            Mount::tmpfs(
+                PathBuf::from("/mounted-tmpfs"),
+                Some("size=64k,mode=1777".into())
+            )
+        );
+        assert_eq!(
+            mounts[5],
+            Mount::tmpfs(PathBuf::from("/tmpfs"), Some("size=32k,mode=1777".into()))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_named_volume_and_relative_mount_targets() {
+        assert!(parse_volume_spec("../volume:/data").is_err());
+        assert!(parse_volume_spec("./relative:/data").is_err());
+        assert!(parse_volume_spec("volume:relative").is_err());
+        assert!(parse_mount_spec("type=bind,source=relative,target=/data").is_err());
+        assert!(parse_mount_spec("type=volume,source=bad/name,target=/data").is_err());
+        assert!(parse_tmpfs_spec("relative").is_err());
     }
 }

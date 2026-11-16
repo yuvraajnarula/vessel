@@ -3,7 +3,10 @@
 //! Modelled on the OCI `config.json` fields Vessel needs, so the CLI and the
 //! OCI runtime both drive the same post-fork implementation.
 
+use std::fs::File;
+use std::os::fd::RawFd;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use nix::mount::MsFlags;
 
@@ -19,12 +22,14 @@ pub enum MountPlan {
     Oci(Vec<MountSpec>),
 }
 
-/// A parsed OCI mount. Bind mounts are applied before `pivot_root` while the
-/// host source path is still reachable.
+/// A parsed OCI mount. Bind sources may be pinned descriptors used with the
+/// new mount API to avoid resolving host paths again after validation.
 #[derive(Debug, Clone)]
 pub struct MountSpec {
     pub destination: PathBuf,
     pub source: Option<PathBuf>,
+    /// Pinned source descriptor for bind mounts created by Vessel.
+    pub bind_source_fd: Option<RawFd>,
     pub fstype: Option<String>,
     pub flags: MsFlags,
     pub data: Option<String>,
@@ -98,6 +103,14 @@ pub struct OverlayMount {
     pub merged: PathBuf,
 }
 
+/// One secret to materialise in the container. `fd` is positioned at the start
+/// of the value when the spec is built.
+#[derive(Debug, Clone)]
+pub struct SecretMountSpec {
+    pub target: PathBuf,
+    pub fd: RawFd,
+}
+
 #[derive(Debug, Clone)]
 pub struct ContainerSpec {
     pub rootfs: PathBuf,
@@ -123,18 +136,28 @@ pub struct ContainerSpec {
     /// runtime configures networking itself.
     pub netns_gate: bool,
     /// For `container:<id>` network mode: the path to the target container's
-    /// network namespace (e.g., /proc/<pid>/ns/net). If set, the setup child
-    /// will join this namespace instead of creating a new one.
+    /// network namespace (e.g., /proc/<pid>/ns/net), retained for diagnostics.
     pub netns_target: Option<PathBuf>,
+    /// An already-open descriptor for the target network namespace. The
+    /// parent keeps the descriptor open through fork, avoiding a PID-reuse
+    /// race between resolving the target and joining its namespace.
+    pub netns_target_fd: Option<RawFd>,
     /// OCI `linux.rootfsPropagation`. `None` uses Vessel's private default.
     pub rootfs_propagation: Option<MsFlags>,
     /// Mount a per-container OverlayFS at `rootfs` in the child mount
     /// namespace instead of bind-mounting an image rootfs writable.
     pub overlay: Option<OverlayMount>,
     pub mounts: MountPlan,
-    /// Extra bind mounts applied after the default Vessel mounts. Sources are
-    /// absolute host paths; the child reaches them through the old root.
+    /// Extra bind mounts applied after the default Vessel mounts.
     pub extra_mounts: Vec<MountSpec>,
+    /// Secrets written into read-only tmpfs mounts after the default mounts.
+    pub secret_mounts: Vec<SecretMountSpec>,
+    /// File descriptors holding secret values for this start, kept alive until
+    /// the setup child has written them and exited.
+    pub secret_handles: Vec<Arc<File>>,
+    /// O_PATH source and detached mount descriptors backing bind mounts.
+    /// Close-on-exec prevents them reaching the payload.
+    pub bind_source_handles: Vec<Arc<File>>,
     pub masked_paths: Vec<PathBuf>,
     /// Allocate a controlling terminal for the payload's stdio.
     pub tty: bool,
@@ -177,6 +200,15 @@ pub struct ContainerSpec {
     pub start_hooks: Vec<HookSpec>,
     /// State document written to startContainer hooks on stdin.
     pub start_hook_state: Option<String>,
+    /// Rootless mode: run container in user namespace without root privileges.
+    pub rootless: bool,
+    /// Rootless bridge networking: start slirp4netns/pasta inside the child.
+    /// Only set for rootless `NetworkMode::Bridge` runs (not `none`/`host`).
+    pub rootless_net: bool,
+    /// UID map for rootless mode (written to /proc/self/uid_map).
+    pub uid_map: Option<String>,
+    /// GID map for rootless mode (written to /proc/self/gid_map).
+    pub gid_map: Option<String>,
 }
 
 /// Namespaces a normal `vessel run` container owns. Networking is an empty

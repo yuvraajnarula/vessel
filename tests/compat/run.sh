@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Phase 11: Docker API compatibility gateway conformance checks.
+#
+# Exercises the vessel-compat gateway over a unix socket with plain HTTP, so it
+# does not require the Docker CLI to be installed. Run it as root or as a user
+# with a writable VESSEL_ROOT; it uses an isolated data root and socket.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+VESSEL_BIN="${VESSEL_BIN:-$ROOT/target/debug/vessel}"
+COMPAT_BIN="${VESSEL_COMPAT_BIN:-$ROOT/target/debug/vessel-compat}"
+WORK="$(mktemp -d)"
+SOCKET="$WORK/docker.sock"
+DATA="$WORK/data"
+
+cleanup() {
+  if [[ -n "${COMPAT_PID:-}" ]]; then
+    kill "$COMPAT_PID" 2>/dev/null || true
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+pass() { echo "  ok: $*"; }
+fail() { echo "  FAIL: $*"; exit 1; }
+
+# Build a minimal alpine rootfs so a container can run without network.
+ALPINE="$DATA/images/alpine/rootfs"
+mkdir -p "$ALPINE"
+# A static /bin/true-ish payload: use the host's sh as a stand-in rootfs.
+mkdir -p "$ALPINE/bin"
+if [[ -x /bin/busybox ]]; then
+  cp /bin/busybox "$ALPINE/bin/sh" 2>/dev/null || true
+elif [[ -x /bin/dash ]]; then
+  cp /bin/dash "$ALPINE/bin/sh"
+elif [[ -x /bin/sh ]]; then
+  cp /bin/sh "$ALPINE/bin/sh"
+fi
+
+export VESSEL_ROOT="$DATA"
+export VESSEL_COMPAT_SOCKET="$SOCKET"
+export VESSEL_COMPAT_NO_IDLE=1
+export VESSEL_NO_IDLE=1
+"$COMPAT_BIN" >/dev/null 2>&1 &
+COMPAT_PID=$!
+for _ in $(seq 1 50); do
+  [[ -S "$SOCKET" ]] && break
+  sleep 0.1
+done
+[[ -S "$SOCKET" ]] || fail "vessel-compat did not create its socket"
+
+req() { # method path [body]
+  local method="$1" path="$2" body="${3:-}"
+  curl -s -o "$WORK/out" -w '%{http_code}' -X "$method" --unix-socket "$SOCKET" \
+    -H 'Content-Type: application/json' ${body:+-d "$body"} "http://vessel$path"
+}
+
+code=$(req GET /_ping)
+[[ "$code" == "200" ]] || fail "/_ping returned $code"
+pass "GET /_ping -> 200"
+
+code=$(req GET /version)
+[[ "$code" == "200" ]] || fail "/version returned $code"
+grep -q api_version "$WORK/out" || fail "/version body missing api_version"
+pass "GET /version -> 200"
+
+code=$(req GET /v1.24/info)
+[[ "$code" == "200" ]] || fail "/v1.24/info returned $code"
+pass "GET /v1.24/info -> 200 (version prefix stripped)"
+
+code=$(req GET /v1.24/containers/json)
+[[ "$code" == "200" ]] || fail "/containers/json returned $code"
+pass "GET /v1.24/containers/json -> 200"
+
+code=$(req GET /v1.24/containers/nope/json)
+[[ "$code" == "404" ]] || fail "unknown container returned $code"
+pass "GET /containers/nope/json -> 404"
+
+code=$(req POST /v1.24/containers/create '{"Image":"alpine","Cmd":["/bin/true"]}')
+[[ "$code" == "201" ]] || fail "container create returned $code"
+grep -q '"Id"' "$WORK/out" || fail "create response missing Id"
+CID=$(grep -o '"Id":"[^"]*"' "$WORK/out" | head -1 | cut -d'"' -f4)
+[[ -n "$CID" ]] || fail "empty container id"
+pass "POST /containers/create -> 201 (id=$CID)"
+
+code=$(req GET "/v1.24/containers/$CID/json")
+[[ "$code" == "200" ]] || fail "container inspect returned $code"
+pass "GET /containers/$CID/json -> 200"
+
+code=$(req POST "/v1.24/containers/$CID/start")
+[[ "$code" == "204" || "$code" == "200" ]] || fail "container start returned $code"
+pass "POST /containers/$CID/start -> $code"
+
+sleep 1
+code=$(req DELETE "/v1.24/containers/$CID?force=1")
+[[ "$code" == "204" || "$code" == "200" ]] || fail "container remove returned $code"
+pass "DELETE /containers/$CID -> $code"
+
+code=$(req GET /v1.24/unknown/endpoint)
+[[ "$code" == "501" ]] || fail "unknown endpoint returned $code"
+grep -q 'not supported' "$WORK/out" || fail "501 body missing 'not supported'"
+pass "GET /unknown/endpoint -> 501 with message"
+
+echo "compat: all checks passed"

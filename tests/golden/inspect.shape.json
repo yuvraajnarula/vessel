@@ -2,6 +2,10 @@
   "fields": {
     "config": {
       "fields": {
+        "add_hosts": {
+          "items": [],
+          "type": "array"
+        },
         "command": {
           "items": [
             {
@@ -13,12 +17,34 @@
         "created_at": {
           "type": "number"
         },
+        "creator_gid": {
+          "type": "number"
+        },
+        "creator_uid": {
+          "type": "number"
+        },
+        "dns": {
+          "items": [],
+          "type": "array"
+        },
+        "dns_opts": {
+          "items": [],
+          "type": "array"
+        },
+        "dns_search": {
+          "items": [],
+          "type": "array"
+        },
         "env": {
           "items": [
             {
               "type": "string"
             }
           ],
+          "type": "array"
+        },
+        "env_files": {
+          "items": [],
           "type": "array"
         },
         "hostname": {
@@ -75,6 +101,9 @@
         "rootfs": {
           "type": "string"
         },
+        "rootless": {
+          "type": "boolean"
+        },
         "security": {
           "fields": {
             "capabilities": {
@@ -111,8 +140,16 @@
           },
           "type": "object"
         },
+        "sysctls": {
+          "items": [],
+          "type": "array"
+        },
         "tty": {
           "type": "boolean"
+        },
+        "ulimits": {
+          "items": [],
+          "type": "array"
         },
         "working_dir": {
           "type": "string"
@@ -128,6 +165,12 @@
     },
     "state": {
       "fields": {
+        "health_check_count": {
+          "type": "number"
+        },
+        "health_consecutive_failures": {
+          "type": "number"
+        },
         "oom_killed": {
           "type": "boolean"
         },

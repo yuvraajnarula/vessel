@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::Result;
+use nix::unistd::Uid;
 use serde::Serialize;
 
 /// Controllers Vessel needs for `--memory`, `--cpus` and `--pids-limit`.
@@ -108,6 +109,7 @@ pub fn execute(json: bool) -> Result<bool> {
     let report = Report::from_checks(vec![
         check_kernel(),
         check_cgroup_v2(),
+        check_cgroup_delegation(),
         check_user_namespaces(),
         check_overlayfs(),
         check_nftables(),
@@ -188,6 +190,64 @@ fn check_cgroup_v2() -> Check {
             status: Status::Warn,
             detail: format!(
                 "cgroup2 mounted but missing controller(s): {}; available: {controllers}",
+                missing.join(", ")
+            ),
+        }
+    }
+}
+
+/// Checks whether the current user's systemd slice has the cgroup controllers
+/// needed for rootless resource limits (phase 10.5). Rootless cgroups live
+/// under `/sys/fs/cgroup/user.slice/user-<uid>.slice/user@<uid>.service`.
+fn check_cgroup_delegation() -> Check {
+    const NAME: &str = "cgroup_delegation";
+    let uid = Uid::effective().as_raw();
+    if uid == 0 {
+        return Check {
+            name: NAME,
+            status: Status::Ok,
+            detail: "running as root; cgroup delegation not required".into(),
+        };
+    }
+    let base = Path::new("/sys/fs/cgroup/user.slice");
+    let user_slice = base.join(format!("user-{uid}.slice"));
+    let service = user_slice.join(format!("user@{uid}.service"));
+    // The controllers available to the user service are listed in its own
+    // cgroup.controllers (delegated from the parent slice).
+    let controllers_path = service.join("cgroup.controllers");
+    let controllers = match fs::read_to_string(&controllers_path) {
+        Ok(value) => value.trim().to_string(),
+        Err(_) => {
+            return Check {
+                name: NAME,
+                status: Status::Warn,
+                detail: format!(
+                    "cannot read {}: systemd delegation may not be enabled; \
+                     rootless memory/pids limits will be unenforceable",
+                    controllers_path.display()
+                ),
+            }
+        }
+    };
+    let available: Vec<&str> = controllers.split_whitespace().collect();
+    let mut missing = Vec::new();
+    for needed in ["memory", "pids"] {
+        if !available.contains(&needed) {
+            missing.push(needed);
+        }
+    }
+    if missing.is_empty() {
+        Check {
+            name: NAME,
+            status: Status::Ok,
+            detail: format!("user cgroup delegation: controllers: {controllers}"),
+        }
+    } else {
+        Check {
+            name: NAME,
+            status: Status::Warn,
+            detail: format!(
+                "user cgroup delegation missing controller(s): {}; available: {controllers}",
                 missing.join(", ")
             ),
         }

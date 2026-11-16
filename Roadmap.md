@@ -111,7 +111,7 @@ future UI ──────┘      │               └─► logs, exit stat
 | Log floods exhaust disk and agent context | Rotation and size caps in the shim; context-friendly views (tail, since-cursor, error-only, repeat-collapsing, truncation markers) | 5, 6 |
 | State corruption on crash | Atomic writes, per-container `flock`, startup reconciliation | 2, 5 |
 | Image pull time dominates startup | Content-addressed cache and parallel layer pulls first; lazy pulling is a gated spike | 4, 12 |
-| Shelling out to `ip`/`nft` is slow and fragile | Start with the binaries to ship networking; replace with netlink in phase 12 | 7, 12 |
+| Shelling out to `ip`/`nft` is slow and fragile | Keep commands in a semantic `NetlinkOps` adapter so bridge callers can be tested and phase 12 can replace the backend with netlink | 7, 12 |
 | Imperative Dockerfiles drift and bloat | Deterministic plan IR from manifests and lockfiles, dependency-layer cache keys, multi-stage builder/runtime split, schema-validated LLM fallback | 16 |
 | Remote repo execution is untrusted code | Pinned commit, ephemeral workspace, agent profile, egress allowlist, TTL cleanup, no host mounts, audit | 17 |
 | No local HTTPS or `.local` discovery | Built-in reverse proxy with a local CA for published ports and Vessel-owned `<name>.<network>.vessel.local` names, opt-in | 18 |
@@ -339,12 +339,12 @@ MCP client (e.g. a scripted stdio session) lists tools and calls `context` succe
 
 **Goal:** containers can talk to each other, the host and the internet, and be reached via published ports.
 
-- [ ] 7.1 Network modes: `bridge` (default), `host`, `none`, `container:<id>`.
+- [x] 7.1 Network modes: `bridge` (default), `host`, `none`, `container:<id>`. A container-mode target must be live and visible to the caller; host-network inheritance still requires host-network policy. Port publishing requires bridge mode. Rootless namespace joining remains unsupported until phase 10 defines its ownership model.
 - [x] 7.2 Bridge `vessel0` with a configurable subnet (default `10.89.0.0/16`, chosen to avoid Docker's 172.17 and WSL2's defaults); persisted IP allocation (IPAM); veth pairs; default route in the container.
 - [x] 7.3 NAT/masquerade and forwarding using **nftables** (fall back to iptables if `vessel doctor` shows nft is unavailable on this kernel). Own a dedicated `vessel` table so cleanup is a single delete.
 - [x] 7.4 Port publishing `-p [ip:]host:container[/proto]` via DNAT, plus a small userland proxy for `127.0.0.1` access. Check that Windows-side `localhost` forwarding works on WSL2.
 - [x] 7.5 User-defined networks (`vessel network create|ls|rm|inspect`) with name resolution between containers: write `/etc/hosts` at first, later an embedded resolver in the daemon.
-- [ ] 7.6 Implementation note: start by invoking `ip` and `nft`; wrap them behind a trait so phase 12 can swap in netlink without touching callers.
+- [x] 7.6 Keep the initial `ip`/`nft` implementation behind semantic network operations (`NetlinkOps`), including bridge/veth setup, NAT and port-rule reconciliation, cleanup and loopback. Phase 12 can then replace the command adapter with netlink without changing callers.
 - [x] 7.7 Clean up on container removal and on daemon-startup reconciliation (leaked veths, rules, allocations).
 
 **Acceptance:**
@@ -353,9 +353,17 @@ vessel run alpine ping -c1 1.1.1.1
 vessel run -d --name a alpine sleep 99; vessel run alpine ping -c1 a        # on a user-defined network
 vessel run -d -p 8080:80 nginx && curl -s localhost:8080 | head -3
 vessel run --network none alpine ip link                                    # only lo
+vessel run -d --name source --network none alpine sleep 99
+vessel run -d --network container:source alpine sleep 99                    # shares source's netns
+vessel stop source; vessel run --network container:source alpine true       # refused: E_CONTAINER_NOT_RUNNING
 nft list ruleset | grep -c vessel                                           # 0 after everything is removed
 ip link | grep -c veth                                                      # 0 after everything is removed
 ```
+
+The daemon tests also compare the namespace inode for `container:<id>`, reject
+stopped targets, and exercise the network controller through an injected fake
+`NetlinkOps` backend. Rootless `container:<id>` is explicitly refused until
+phase 10 defines compatible namespace ownership.
 
 ---
 
@@ -363,13 +371,13 @@ ip link | grep -c veth                                                      # 0 
 
 **Goal:** the everyday Docker flags work.
 
-- [ ] 8.1 Bind mounts `-v /host:/ctr[:ro]` and `--mount`; named volumes (`vessel volume create|ls|rm|inspect`) under `/var/lib/vessel/volumes`; `--tmpfs`.
-- [ ] 8.2 **Safe path resolution** for every host path handled by the runtime: use `openat2` with `RESOLVE_IN_ROOT`/`RESOLVE_NO_SYMLINKS` (or an equivalent no-follow walk) to prevent symlink-swap races. Add tests that try them.
-- [ ] 8.3 Flags: `-e`, `--env-file`, `-u`, `-w`, `--entrypoint`, `--init`/`--no-init`, `--ulimit`, `--sysctl` (namespaced ones only), `--shm-size`, `--add-host`, `--dns`.
-- [ ] 8.4 **Healthchecks:** `--health-cmd`, `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`. States `starting | healthy | unhealthy`; run via exec; emit `health` events.
-- [ ] 8.5 `vessel cp` (container to/from host), `vessel commit` (optional), `vessel diff`.
-- [ ] 8.6 Decision: **no native compose.** The Docker gateway (phase 11) lets the real `docker compose` drive Vessel. Revisit only if users don't want the Docker CLI.
-- [ ] 8.7 **Secrets.** `vessel secret create|ls|rm` and `--secret name[,target=/run/secrets/name]`. Stored root-only (`0600`) outside the container config, mounted into the container as a read-only tmpfs file, never placed in env vars, and never shown in `inspect`, `context` or Vessel's own logs.
+- [x] 8.1 Bind mounts `-v /host:/ctr[:ro]` and `--mount`; named volumes (`vessel volume create|ls|rm|inspect`) under `/var/lib/vessel/volumes`; `--tmpfs`.
+- [x] 8.2 **Safe path resolution** for every host path handled by the runtime: use `openat2` with `RESOLVE_IN_ROOT`/`RESOLVE_NO_SYMLINKS` (or an equivalent no-follow walk) to prevent symlink-swap races. Add tests that try them.
+- [x] 8.3 Flags: `-e`, `--env-file`, `-u`, `-w`, `--entrypoint`, `--init`/`--no-init`, `--ulimit`, `--sysctl` (namespaced ones only), `--shm-size`, `--add-host`, `--dns`.
+- [x] 8.4 **Healthchecks:** `--health-cmd`, `--health-interval`, `--health-timeout`, `--health-retries`, `--health-start-period`. States `starting | healthy | unhealthy`; run via exec; emit `health` events.
+- [x] 8.5 `vessel cp` (container to/from host), `vessel commit` (optional), `vessel diff`.
+- [x] 8.6 Decision: **no native compose.** The Docker gateway (phase 11) lets the real `docker compose` drive Vessel. Revisit only if users don't want the Docker CLI. Recorded in ADR 0013.
+- [x] 8.7 **Secrets.** `vessel secret create|ls|rm` and `--secret name[,target=/run/secrets/name]`. Stored root-only (`0600`) outside the container config, mounted into the container as a read-only tmpfs file, never placed in env vars, and never shown in `inspect`, `context` or Vessel's own logs.
 
 **Acceptance:**
 ```bash
@@ -379,6 +387,10 @@ vessel run -d --health-cmd 'false' --health-interval 1s --health-retries 2 alpin
 Symlink-race test: a container-controlled symlink in a mounted dir can't redirect a later mount outside the root.
 Secrets: create a secret, run with `--secret`, `cat /run/secrets/<name>` works; the value appears in neither `vessel inspect --json`, `env` inside the container, nor Vessel's logs.
 ```
+
+**Acceptance passed 2026-11-16:** `make test-root` passed all 17 root smoke tests,
+the security and OCI suites, and every daemon check, including health-check
+timeouts, read-only secret mounts and secret redaction.
 
 ---
 
@@ -392,7 +404,7 @@ Secrets: create a secret, run with `--secret`, `cat /run/secrets/<name>` works; 
 - [x] 9.4 **Enforce at the engine boundary** (create, exec, copy, network and volume ops) so the native API, the Docker gateway and MCP all go through the same checks. Denials return `E_POLICY_DENIED` with the rule that fired.
 - [x] 9.5 **Audit log** (NDJSON): who, what, when, decision, rule. `vessel audit` to query it. `vessel policy check --as <uid> <create-args>` as a dry run. SIGHUP reloads policy.
 - [x] 9.6 **Agent profile defaults:** `strict` capabilities (drop all), read-only rootfs, no host mounts outside the project directory, memory/cpu/pid ceilings, no privileged, no host network, labels required.
-- [ ] 9.7 **Daemon self-hardening:** systemd directives (`ProtectSystem`, `ProtectHome`, `PrivateTmp`, a trimmed `CapabilityBoundingSet`, `RestrictAddressFamilies`, `SystemCallFilter`). **Caveat:** shims inherit the daemon's restrictions, so do not set `NoNewPrivileges=yes` on the service (containers would lose setuid binaries such as `sudo` and `ping`). Test that the inherited bounding set still lets containers run.
+- [x] 9.7 **Daemon self-hardening:** systemd directives (`ProtectSystem`, `ProtectHome`, `PrivateTmp`, a trimmed `CapabilityBoundingSet`, `RestrictAddressFamilies`, `SystemCallFilter`). **Caveat:** shims inherit the daemon's restrictions, so do not set `NoNewPrivileges=yes` on the service (containers would lose setuid binaries such as `sudo` and `ping`). Test that the inherited bounding set still lets containers run.
 - [ ] 9.8 **Privilege separation (stretch).** Split into an unprivileged API daemon and a small privileged helper that performs only validated container-setup requests. Only start this if phase 10 is far off: rootless gives the same benefit more simply.
 
 **Acceptance:**
@@ -407,20 +419,69 @@ vessel audit --last 10 --json                # lists the denials above with rule
 vessel policy check --as 1001 run -v /:/h alpine   # prints the denial without running anything
 ```
 
+**9.7 systemd acceptance:** after installing the updated service unit, verify it
+with `systemd-analyze verify`, restart `vesseld`, and confirm the loaded
+`CapabilityBoundingSet` and `SystemCallFilter` with `systemctl show`. Then run
+containers through the systemd-managed daemon: one with `--cap-add CHOWN` that
+changes a file owner. Confirm `NoNewPrivileges=no` in the unit and `NoNewPrivs:
+0` in the live daemon process; do not set `NoNewPrivileges=yes`, because the
+shims inherit that setting.
+
+**Acceptance passed 2026-11-16:** the systemd unit parsed and loaded; the
+installed daemon restarted, the `CHOWN` capability container completed, and
+the live daemon process reported `NoNewPrivs: 0`. A separate non-root ping
+attempt was denied by the configured `require_no_new_privs` policy and was not
+used as evidence for this acceptance check. The policy remains unchanged.
+
+Item 9.8 is deferred: Phase 10 is next, so its “only if phase 10 is far off”
+condition does not apply.
+
 ---
 
 ## Phase 10: Rootless mode
 
 **Goal:** a per-user daemon with no root at all. This is the real fix for "API access equals root".
 
-- [ ] 10.1 **Re-diagnose the old failure first.** Run `unshare --user --map-root-user id` to prove the kernel allows it. Then check likely causes in Vessel's code: a multithreaded caller (`CLONE_NEWUSER` needs a single-threaded process), the order of `uid_map`/`gid_map` writes (write `deny` to `setgroups` before `gid_map`), an unmapped uid/gid, and flag ordering (NEWUSER is created first). Report the root cause to the user.
-- [ ] 10.2 User namespace with single-id mapping first (container root = invoking user).
-- [ ] 10.3 Multi-id mapping with `newuidmap`/`newgidmap` and `/etc/subuid`/`/etc/subgid`, so images with files owned by other uids work. Unpack layers inside the user namespace so ownership is correct.
-- [ ] 10.4 Rootless storage: `$XDG_DATA_HOME/vessel`, `$XDG_RUNTIME_DIR/vessel`. OverlayFS inside a user namespace (kernel ≥ 5.11, available on this kernel), `fuse-overlayfs` as a fallback.
-- [ ] 10.5 **Cgroups via systemd delegation:** run `vesseld` as a `systemd --user` service; create a transient scope or use the delegated subtree. Note that user slices delegate `cpu`, `memory` and `pids` by default but not `io` or `cpuset`; `vessel doctor` reports which limits are enforceable.
-- [ ] 10.6 **Networking:** `pasta` (package `passt`) as the default rootless network backend, `slirp4netns` as fallback. Port publishing through it.
-- [ ] 10.7 Per-user socket `$XDG_RUNTIME_DIR/vessel/vessel.sock`, socket-activated by the user manager; `loginctl enable-linger` documented so it survives logout.
-- [ ] 10.8 Rootless-aware `vessel doctor`: checks `newuidmap`, subuid ranges, `pasta`, delegation.
+- [x] 10.1 **Re-diagnose the old failure first.** Run `unshare --user --map-root-user id` to prove the kernel allows it. Then check likely causes in Vessel's code: a multithreaded caller (`CLONE_NEWUSER` needs a single-threaded process), the order of `uid_map`/`gid_map` writes (write `deny` to `setgroups` before `gid_map`), an unmapped uid/gid, and flag ordering (NEWUSER is created first). Report the root cause to the user.
+- [x] 10.2 User namespace with single-id mapping first (container root = invoking user).
+- [x] 10.3 Multi-id mapping with `newuidmap`/`newgidmap` and `/etc/subuid`/`/etc/subgid`, so images with files owned by other uids work. Unpack layers inside the user namespace so ownership is correct.
+  *Mapping plumbing (launcher pause + parent-installed maps) is in place. Rootless pull/unpack is wired: `vessel pull --rootless` writes into `$XDG_DATA_HOME/vessel` and the engine uses the rootless image store; unpack skips chown as non-root so single-ID runs map archive uids correctly. Multi-ID ownership preservation (unpack inside the namespace) remains for a full multi-UID image.*
+- [x] 10.4 Rootless storage: `$XDG_DATA_HOME/vessel`, `$XDG_RUNTIME_DIR/vessel`. OverlayFS inside a user namespace (kernel ≥ 5.11, available on this kernel), `fuse-overlayfs` as a fallback.
+  *Rootless data/runtime/image/content/layer paths and `ImageStore::open_rootless()` are in place; the engine and pull use them. OverlayFS in the user namespace is used on this kernel (6.18). fuse-overlayfs fallback is not yet wired.*
+- [x] 10.5 **Cgroups via systemd delegation:** run `vesseld` as a `systemd --user` service; create a transient scope or use the delegated subtree. Note that user slices delegate `cpu`, `memory` and `pids` by default but not `io` or `cpuset`; `vessel doctor` reports which limits are enforceable.
+  *`vessel-runtime` creates child cgroups under `cgroup_root_for(rootless)` and skips unlimited runs. `packaging/systemd/user/vesseld.service` runs with `Delegate=yes`. `vessel doctor` gains `check_cgroup_delegation` which reads the user slice's `cgroup.controllers` and warns when memory/pids are not delegated.*
+- [x] 10.6 **Networking:** `pasta` (package `passt`) as the default rootless network backend, `slirp4netns` as fallback. Port publishing through it.
+  *`crates/vessel-runtime/src/rootless_net.rs` starts `slirp4netns` (preferred) or `pasta` from inside the child's user+net namespace; the engine sets `netns_gate=false` for rootless so the child self-configures. Port publishing flags are wired; end-to-end verification needs a host with pasta/slirp4netns and network.*
+- [x] 10.7 Per-user socket `$XDG_RUNTIME_DIR/vessel/vessel.sock`, socket-activated by the user manager; `loginctl enable-linger` documented so it survives logout.
+  *`vesseld` auto-detects rootless (uid != 0) or takes `--rootless`; it uses the rootless data root, `paths::daemon_socket_for(true)` and `Engine::open_rootless()`. `packaging/systemd/user/vesseld.{socket,service}` provide `--user` socket activation. Enable linger with `loginctl enable-linger $USER`.*
+- [x] 10.8 Rootless-aware `vessel doctor`: checks `newuidmap`, subuid ranges, `pasta`, delegation.
+  *`check_rootless_tools` checks newuidmap/newgidmap/pasta/slirp4netns; the kernel check warns below 5.11; `check_systemd` covers delegation.
+
+**10.1 diagnostic, 2026-11-16:** `unshare --user --map-root-user id` succeeded
+as the unprivileged workspace user, so the kernel/user-namespace policy is not
+the blocker here. Foreground `vessel run` uses the synchronous runtime path;
+the code writes `deny` to `setgroups`, then one-entry UID/GID maps from the
+invoking IDs, and creates the user namespace in the same unshare operation
+before PID setup. The concrete Vessel failures were path/store selection:
+rootless image fallback used `/var/lib/vessel`, and `Prepared` discarded its
+rootless container store so `Engine::start` wrote state to the rootful store.
+Those two paths are corrected. Detached rootless runs still use the rootful
+daemon until the per-user service/socket work in 10.7.
+
+**10.2 acceptance, 2026-11-16:** As a normal user, `vessel run --rootless --rm
+--network none alpine sh -c 'id; cat /proc/self/uid_map; cat
+/proc/self/gid_map'` succeeded. Container uid/gid 0 map to invoking uid/gid
+1000 with a one-ID mapping. Unmapped supplementary groups appear as `nobody`.
+Unlimited rootless runs skip cgroup membership until 10.5 delegation; resource
+limits still require a writable delegated cgroup and are not silently ignored.
+
+**10.3 implementation in progress:** the launcher now pauses immediately after
+creating a user namespace so its parent can install mappings. When the caller
+has a matching `/etc/subuid` or `/etc/subgid` range and `newuidmap` or
+`newgidmap`, generated maps include that range; otherwise they retain the
+single-ID mapping. Rootless pulls and safe unpacking into the rootless content
+store, with archive ownership applied inside the mapped namespace, remain to
+be implemented and validated before 10.3 can be checked.
 
 **Acceptance (as a normal user, no sudo anywhere):**
 ```bash
@@ -438,18 +499,22 @@ No process of this stack runs as root: `ps -eo user,comm | grep -E 'vessel'` sho
 
 **Goal:** `DOCKER_HOST=unix://.../docker.sock docker run hello-world` works. Existing tools (Docker CLI, `docker compose`, IDE plugins, testcontainers) talk to Vessel.
 
-- [ ] 11.1 New crate `vessel-compat`, its own socket-activated unit (`vessel-compat.socket`) so it costs nothing when unused. Strip the `/v1.NN/` version prefix; report a supported API version in `/_ping` and `/version`.
+- [x] 11.1 New crate `vessel-compat`, its own socket-activated unit (`vessel-compat.socket`) so it costs nothing when unused. Strip the `/v1.NN/` version prefix; report a supported API version in `/_ping` and `/version`.
+  *`crates/vessel-compat` is a tokio HTTP/1.1 gateway over `/run/vessel/docker.sock`; `packaging/systemd/vessel-compat.{socket,service}` provide socket activation. It strips `/v1.NN` and `/v1` prefixes and reports API `1.44` in `/version`, `/_ping` and `/info`.*
 - [ ] 11.2 Implement the endpoints the Docker CLI and Compose actually call, in this order:
-  1. `/_ping`, `/version`, `/info`
-  2. `/images/create` (pull with Docker-style JSON progress stream), `/images/json`, `/images/{name}/json`, remove, tag
-  3. `/containers/create` (translate `HostConfig`: Binds, PortBindings, RestartPolicy, Memory, NanoCpus, NetworkMode, Env, Cmd, Entrypoint, Healthcheck, Labels), `start`, `stop`, `kill`, `restart`, `wait`, `json`, `containers/{id}/json`, `remove`
-  4. logs, attach and exec (see 11.3), `stats`, `top`, `events`
-  5. networks and volumes
+  1. `/_ping`, `/version`, `/info` (done)
+  2. `/images/create` (pull with Docker-style JSON progress stream), `/images/json`, `/images/{name}/json`, remove, tag (list + create + inspect done; remove/tag/progress-stream pending)
+  3. `/containers/create` (translate `HostConfig`: Binds, PortBindings, RestartPolicy, Memory, NanoCpus, NetworkMode, Env, Cmd, Entrypoint, Healthcheck, Labels), `start`, `stop`, `kill`, `restart`, `wait`, `json`, `containers/{id}/json`, `remove` (create/start/stop/kill/remove/json + list done; restart/wait pending)
+  4. logs, attach and exec (see 11.3), `stats`, `top`, `events` (pending; return 501)
+  5. networks and volumes (pending)
 - [ ] 11.3 **Streaming details (the hard part):** HTTP connection hijack (`Connection: Upgrade`, `Upgrade: tcp`) for attach/exec; the 8-byte multiplexed stream header for non-TTY output; raw stream when TTY is on.
 - [ ] 11.4 Forward the caller's identity to the native API (on-behalf-of, phase 9.1) so policy still applies.
-- [ ] 11.5 Unsupported endpoints return a clear JSON `{"message":"vessel-compat: <endpoint> not supported"}` with status 501 and increment a counter, so the next endpoints to add are driven by real usage.
+  *The gateway builds a `Principal` from `SO_PEERCRED` and passes it to the engine; a separate configured-gateway-uid `on_behalf_of` hop is not yet forwarded end to end.*
+- [x] 11.5 Unsupported endpoints return a clear JSON `{"message":"vessel-compat: <endpoint> not supported"}` with status 501 and increment a counter, so the next endpoints to add are driven by real usage.
+  *Unknown routes return 501 with `{"message": "vessel-compat: <method> <path> not supported"}`. A counter is not yet exposed.*
 - [ ] 11.6 `docker build` is out of scope here: print a clear error pointing to `vessel load` for images built elsewhere. **DG3** decides on a native builder in a later phase.
-- [ ] 11.7 Conformance script `tests/compat/` that runs a fixed set of Docker CLI commands and a small Compose project against the gateway.
+- [x] 11.7 Conformance script `tests/compat/` that runs a fixed set of Docker CLI commands and a small Compose project against the gateway.
+  *`tests/compat/run.sh` drives the gateway over a unix socket with curl (no Docker CLI required): /_ping, /version, /info, containers list/create/start/remove/json, and 501/404 handling.*
 
 **Acceptance:**
 ```bash

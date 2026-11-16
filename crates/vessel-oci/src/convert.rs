@@ -5,7 +5,10 @@
 //! container.
 
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::os::fd::AsRawFd;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use oci_spec::runtime::{
@@ -157,7 +160,7 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
     let rlimits = rlimits_from(process.rlimits().as_ref())?;
     let oom_score_adj = process.oom_score_adj();
 
-    let mount_specs = mounts_from(spec.mounts().as_ref())?;
+    let (mount_specs, bind_source_handles) = mounts_from(spec.mounts().as_ref())?;
     let devices = devices_from(linux)?;
     let sysctls = linux
         .and_then(|linux| linux.sysctl().as_ref())
@@ -227,10 +230,14 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         namespace_flags,
         netns_gate: false,
         netns_target: None,
+        netns_target_fd: None,
         rootfs_propagation,
         overlay: None,
         mounts: MountPlan::Oci(mount_specs),
         extra_mounts: Vec::new(),
+        secret_mounts: Vec::new(),
+        secret_handles: Vec::new(),
+        bind_source_handles,
         tty: false,
         masked_paths,
         readonly_paths,
@@ -255,6 +262,9 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         create_container_hook_state: Some(creating_state.to_json()?),
         start_hooks,
         start_hook_state: Some(creating_state.to_json()?),
+        rootless: false,
+        uid_map: None,
+        gid_map: None,
     };
 
     Ok(Prepared {
@@ -352,23 +362,33 @@ fn rootfs_propagation(linux: Option<&Linux>) -> Result<Option<nix::mount::MsFlag
     Ok(Some(flags))
 }
 
-fn mounts_from(mounts: Option<&Vec<Mount>>) -> Result<Vec<MountSpec>> {
+fn mounts_from(mounts: Option<&Vec<Mount>>) -> Result<(Vec<MountSpec>, Vec<Arc<File>>)> {
     let Some(mounts) = mounts else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
-    mounts
-        .iter()
-        .map(|mount| {
-            let options = mount.options().clone().unwrap_or_default();
-            mounts::parse_mount(
-                mount.destination(),
-                mount.source().as_deref(),
-                mount.typ().as_deref(),
-                &options,
-            )
-            .with_context(|| format!("invalid mount {}", mount.destination().display()))
-        })
-        .collect()
+    let mut specs = Vec::with_capacity(mounts.len());
+    let mut bind_source_handles = Vec::new();
+    for mount in mounts {
+        let options = mount.options().clone().unwrap_or_default();
+        let mut parsed = mounts::parse_mount(
+            mount.destination(),
+            mount.source().as_deref(),
+            mount.typ().as_deref(),
+            &options,
+        )
+        .with_context(|| format!("invalid mount {}", mount.destination().display()))?;
+        if parsed.bind {
+            let source = parsed.source.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("bind mount {} has no source", parsed.destination.display())
+            })?;
+            let (pinned_source, source_handle) = mounts::pin_bind_source(source)?;
+            parsed.source = Some(pinned_source);
+            parsed.bind_source_fd = Some(source_handle.as_raw_fd());
+            bind_source_handles.push(source_handle);
+        }
+        specs.push(parsed);
+    }
+    Ok((specs, bind_source_handles))
 }
 
 fn devices_from(linux: Option<&Linux>) -> Result<Vec<DeviceSpec>> {

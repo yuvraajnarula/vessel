@@ -15,7 +15,13 @@ use vessel_engine::RunOptions;
 use crate::client::Client;
 
 pub fn run_detached(options: RunOptions, json_output: bool) -> Result<()> {
-    let value = Client::new().request(
+    let rootless = options.rootless.unwrap_or(false);
+    let client = if rootless {
+        Client::new_rootless()
+    } else {
+        Client::new()
+    };
+    let value = client.request(
         "POST",
         "/v1/containers",
         Some(&serde_json::to_value(&options)?),

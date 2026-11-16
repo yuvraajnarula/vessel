@@ -15,6 +15,7 @@ use landlock::{
 use nix::unistd::{setgid, setuid, Gid, Uid};
 use vessel_core::error::VesselError;
 
+use crate::seccomp::CompiledSeccomp;
 use crate::spec::{CapabilitySpec, ContainerSpec, UserSpec};
 
 const CAP_VERSION_3: u32 = 0x2008_0522;
@@ -55,10 +56,16 @@ pub fn apply(spec: &ContainerSpec) -> Result<(), VesselError> {
         security_try!("cannot set PR_SET_NO_NEW_PRIVS", set_no_new_privs());
     }
     if !spec.landlock_writable.is_empty() {
-        security_try!("cannot apply Landlock", apply_landlock(spec));
+        security_try!(
+            "cannot apply Landlock",
+            apply_landlock_paths(&spec.landlock_writable, spec.no_new_privs)
+        );
     }
     if spec.seccomp.is_some() && !spec.no_new_privs {
-        security_try!("cannot install seccomp filter", apply_seccomp(spec));
+        security_try!(
+            "cannot install seccomp filter",
+            apply_seccomp(spec.seccomp.as_ref())
+        );
     }
     if let Some(user) = &spec.user {
         security_try!("cannot switch user", switch_user(user));
@@ -68,13 +75,79 @@ pub fn apply(spec: &ContainerSpec) -> Result<(), VesselError> {
         apply_capabilities(spec.capabilities)
     );
     if spec.seccomp.is_some() && spec.no_new_privs {
-        security_try!("cannot install seccomp filter", apply_seccomp(spec));
+        security_try!(
+            "cannot install seccomp filter",
+            apply_seccomp(spec.seccomp.as_ref())
+        );
     }
     Ok(())
 }
 
-fn apply_seccomp(spec: &ContainerSpec) -> Result<(), String> {
-    match &spec.seccomp {
+/// The subset of a container's security policy that also applies to helper
+/// processes started inside its namespaces (health checks). It deliberately
+/// omits rlimits and OOM adjustments, which belong to the container payload.
+#[derive(Debug, Clone)]
+pub struct ExecSecurity {
+    pub user: Option<UserSpec>,
+    pub capabilities: CapabilitySpec,
+    pub no_new_privs: bool,
+    pub seccomp: Option<CompiledSeccomp>,
+    pub landlock_writable: Vec<std::path::PathBuf>,
+}
+
+impl ContainerSpec {
+    /// Captures the policy that health-check and exec helpers must inherit.
+    pub fn exec_security(&self) -> ExecSecurity {
+        ExecSecurity {
+            user: self.user.clone(),
+            capabilities: self.capabilities,
+            no_new_privs: self.no_new_privs,
+            seccomp: self.seccomp.clone(),
+            landlock_writable: self.landlock_writable.clone(),
+        }
+    }
+}
+
+/// Applies [`ExecSecurity`] in a forked helper. It intentionally does not
+/// allocate and never panics; it runs after a fork.
+pub fn apply_exec(security: &ExecSecurity) -> Result<(), VesselError> {
+    security_try!(
+        "cannot reduce capability bounding set",
+        drop_bounding_set(security.capabilities)
+    );
+    if security.no_new_privs {
+        security_try!("cannot set PR_SET_NO_NEW_PRIVS", set_no_new_privs());
+    }
+    if !security.landlock_writable.is_empty() {
+        security_try!(
+            "cannot apply Landlock",
+            apply_landlock_paths(&security.landlock_writable, security.no_new_privs)
+        );
+    }
+    if security.seccomp.is_some() && !security.no_new_privs {
+        security_try!(
+            "cannot install seccomp filter",
+            apply_seccomp(security.seccomp.as_ref())
+        );
+    }
+    if let Some(user) = &security.user {
+        security_try!("cannot switch user", switch_user(user));
+    }
+    security_try!(
+        "cannot set capabilities",
+        apply_capabilities(security.capabilities)
+    );
+    if security.seccomp.is_some() && security.no_new_privs {
+        security_try!(
+            "cannot install seccomp filter",
+            apply_seccomp(security.seccomp.as_ref())
+        );
+    }
+    Ok(())
+}
+
+fn apply_seccomp(seccomp: Option<&CompiledSeccomp>) -> Result<(), String> {
+    match seccomp {
         Some(compiled) => crate::seccomp::apply(compiled),
         None => Ok(()),
     }
@@ -313,7 +386,10 @@ fn cap_data(capabilities: CapabilitySpec) -> [CapData; 2] {
     ]
 }
 
-fn apply_landlock(spec: &ContainerSpec) -> Result<(), VesselError> {
+fn apply_landlock_paths(
+    writable: &[std::path::PathBuf],
+    no_new_privs: bool,
+) -> Result<(), VesselError> {
     let access = AccessFs::from_write(ABI::V1);
     let mut created = Ruleset::default()
         .handle_access(access)
@@ -321,7 +397,7 @@ fn apply_landlock(spec: &ContainerSpec) -> Result<(), VesselError> {
         .create()
         .map_err(|error| VesselError::RuntimeSetup(format!("landlock create: {error}")))?;
 
-    for path in &spec.landlock_writable {
+    for path in writable {
         if !path.exists() {
             continue;
         }
@@ -336,7 +412,7 @@ fn apply_landlock(spec: &ContainerSpec) -> Result<(), VesselError> {
     }
 
     let status: RestrictionStatus = created
-        .no_new_privs(spec.no_new_privs)
+        .no_new_privs(no_new_privs)
         .restrict_self()
         .map_err(|error| VesselError::RuntimeSetup(format!("landlock restrict_self: {error}")))?;
     if status.ruleset != RulesetStatus::FullyEnforced {

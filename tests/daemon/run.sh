@@ -309,6 +309,231 @@ if [[ $rc -ne 0 ]]; then
 else
     fail "write through a read-only bind mount succeeded"
 fi
+
+out=$("$bin" run --rm --mount "type=bind,source=$work/share,target=/mounted,readonly" alpine cat /mounted/hello 2>&1)
+rc=$?
+if [[ $rc -eq 0 && $out == *bind-ok* ]]; then
+    pass "--mount creates a read-only host bind"
+else
+    fail "--mount bind: rc=$rc output=$out"
+fi
+
+phase8_volume="phase8-$BASHPID"
+out=$("$bin" volume create "$phase8_volume" 2>&1)
+rc=$?
+if [[ $rc -eq 0 ]]; then
+    pass "volume create creates a named volume"
+else
+    fail "volume create: rc=$rc output=$out"
+fi
+
+if "$bin" volume ls 2>/dev/null | grep -q "^$phase8_volume"; then
+    pass "volume ls lists named volumes"
+else
+    fail "volume ls omitted $phase8_volume"
+fi
+
+if "$bin" volume inspect "$phase8_volume" 2>/dev/null | grep -q "$VESSEL_ROOT/volumes/$phase8_volume/_data"; then
+    pass "volume inspect reports the persistent mountpoint"
+else
+    fail "volume inspect returned an unexpected mountpoint"
+fi
+
+out=$("$bin" run --rm -v "$phase8_volume:/persist" alpine sh -c 'echo persisted > /persist/value' 2>&1)
+rc=$?
+if [[ $rc -eq 0 ]]; then
+    out=$("$bin" run --rm --mount "type=volume,source=$phase8_volume,target=/persist,readonly" alpine cat /persist/value 2>&1)
+    rc=$?
+fi
+if [[ $rc -eq 0 && $out == *persisted* ]]; then
+    pass "named volume data persists across -v and --mount"
+else
+    fail "named volume persistence: rc=$rc output=$out"
+fi
+
+out=$("$bin" run --rm --tmpfs /scratch:size=64k --mount type=tmpfs,target=/other,tmpfs-size=64k alpine sh -c 'echo tmpfs-ok > /scratch/value; cat /scratch/value > /other/value; cat /other/value' 2>&1)
+rc=$?
+if [[ $rc -eq 0 && $out == *tmpfs-ok* ]]; then
+    pass "--tmpfs and --mount type=tmpfs are writable"
+else
+    fail "tmpfs mounts: rc=$rc output=$out"
+fi
+
+out=$("$bin" volume rm "$phase8_volume" 2>&1)
+rc=$?
+if [[ $rc -eq 0 ]]; then
+    pass "volume rm removes a named volume"
+else
+    fail "volume rm: rc=$rc output=$out"
+fi
+
+# Phase 8 runtime flags, health, secrets and filesystem tooling.
+printf 'FILE_VALUE=from-file\nOVERRIDE=from-file\n' >"$work/phase8.env"
+out=$("$bin" run --rm --env-file "$work/phase8.env" -e OVERRIDE=from-flag \
+    -e INLINE=value -w /tmp --user 123:456 --entrypoint /bin/sh alpine \
+    -c 'test "$FILE_VALUE" = from-file && test "$OVERRIDE" = from-flag && test "$INLINE" = value && test "$PWD" = /tmp && test "$(id -u)" = 123 && echo flags-ok' 2>&1)
+rc=$?
+if [[ $rc -eq 0 && $out == *flags-ok* ]]; then
+    pass "env-file precedence, -e, user, workdir and entrypoint"
+else
+    fail "runtime flags: rc=$rc output=$out"
+fi
+out=$("$bin" run --rm --no-init alpine sh -c 'test "$$" = 1 && echo no-init-ok' 2>&1)
+rc=$?
+if [[ $rc -eq 0 && $out == *no-init-ok* ]]; then
+    pass "--no-init makes the payload PID 1"
+else
+    fail "--no-init: rc=$rc output=$out"
+fi
+out=$("$bin" run --rm --init alpine sh -c 'test "$$" = 2 && echo init-ok' 2>&1)
+rc=$?
+if [[ $rc -eq 0 && $out == *init-ok* ]]; then
+    pass "--init runs the Vessel init stub as PID 1"
+else
+    fail "--init: rc=$rc output=$out"
+fi
+
+out=$("$bin" run --rm --ulimit nofile=64:64 --shm-size 128k \
+    --add-host phase8.test:192.0.2.9 --sysctl net.ipv4.ip_unprivileged_port_start=1234 \
+    alpine sh -c 'test "$(ulimit -n)" = 64 || { echo "ulimit=$(ulimit -n)"; exit 11; }; grep -Eq "192.0.2.9[[:space:]]+phase8.test" /etc/hosts || { echo hosts-missing; cat /etc/hosts; exit 12; }; test "$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start)" = 1234 || { echo "sysctl=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start 2>&1)"; exit 13; }; df -k /dev/shm; df -k /dev/shm | tail -1 | grep -q 128 || exit 14; echo kernel-flags-ok' 2>&1)
+rc=$?
+if [[ $rc -eq 0 && $out == *kernel-flags-ok* ]]; then
+    pass "ulimit, namespaced sysctl, shm-size and add-host"
+else
+    fail "kernel runtime flags: rc=$rc output=$out"
+fi
+
+out=$("$bin" run --rm --dns 192.0.2.53 --dns-search example.test --dns-opt ndots:2 \
+    alpine sh -c 'grep -q "nameserver 192.0.2.53" /etc/resolv.conf && grep -q "search example.test" /etc/resolv.conf && grep -q "options ndots:2" /etc/resolv.conf && echo dns-ok' 2>&1)
+rc=$?
+if [[ $rc -eq 0 && $out == *dns-ok* ]]; then
+    pass "custom DNS, search and resolver options"
+else
+    fail "DNS flags: rc=$rc output=$out"
+fi
+
+health_name="phase8-health-$BASHPID"
+out=$("$bin" run -d --name "$health_name" \
+    --health-cmd false --health-interval 1s --health-timeout 1s \
+    --health-retries 2 alpine sleep 60 2>&1)
+rc=$?
+if [[ $rc -eq 0 ]]; then
+    health_status=starting
+    for _ in {1..30}; do
+        health_json=$("$bin" inspect "$health_name" --json 2>/dev/null)
+        health_status=$(jq -r '.state.health // "missing"' <<<"$health_json" 2>/dev/null)
+        [[ $health_status == unhealthy ]] && break
+        sleep 0.25
+    done
+    health_events=$("$bin" events --json 2>/dev/null | grep -F "$health_name" || true)
+    if [[ $health_status == unhealthy && $health_events == *'"health"'* ]]; then
+        pass "health checks become unhealthy and emit health events"
+    else
+        fail "health check: status=$health_status events=$health_events inspect=$health_json"
+    fi
+else
+    fail "health-check container start: rc=$rc output=$out"
+fi
+
+health_timeout_name="phase8-health-timeout-$BASHPID"
+out=$("$bin" run -d --name "$health_timeout_name" \
+    --health-cmd 'exec 1>&- 2>&-; sleep 5' --health-interval 1s \
+    --health-timeout 1s --health-retries 1 alpine sleep 60 2>&1)
+rc=$?
+if [[ $rc -eq 0 ]]; then
+    timeout_status=starting
+    for _ in {1..30}; do
+        timeout_json=$("$bin" inspect "$health_timeout_name" --json 2>/dev/null)
+        timeout_status=$(jq -r '.state.health // "missing"' <<<"$timeout_json" 2>/dev/null)
+        [[ $timeout_status == unhealthy ]] && break
+        sleep 0.25
+    done
+    timeout_exit=$(jq -r '.state.health_last_exit_code // 0' <<<"$timeout_json" 2>/dev/null)
+    if [[ $timeout_status == unhealthy && $timeout_exit == -1 ]]; then
+        pass "health timeout is enforced after output closes"
+    else
+        fail "health timeout: status=$timeout_status exit=$timeout_exit inspect=$timeout_json"
+    fi
+else
+    fail "health-timeout container start: rc=$rc output=$out"
+fi
+
+printf 'phase8-secret-value' >"$work/phase8.secret"
+phase8_secret="phase8-$BASHPID"
+out=$("$bin" secret create "$phase8_secret" --file "$work/phase8.secret" 2>&1)
+rc=$?
+if [[ $rc -eq 0 ]]; then
+    secret_container="phase8-secret-$BASHPID"
+    out=$("$bin" run -d --name "$secret_container" --secret "$phase8_secret" alpine sh -c \
+        'test "$(cat "/run/secrets/'"$phase8_secret"'")" = "$(printf cGhhc2U4LXNlY3JldC12YWx1ZQ== | base64 -d)" && ! env | grep -q "$(printf cGhhc2U4LXNlY3JldC12YWx1ZQ== | base64 -d)" && ! sh -c "echo changed > /run/secrets/'"$phase8_secret"'" 2>/dev/null && echo secret-ok && sleep 60' 2>&1)
+    rc=$?
+fi
+secret_logs=""
+for _ in {1..20}; do
+    secret_logs=$("$bin" logs "${secret_container:-missing}" 2>/dev/null || true)
+    [[ $secret_logs == *secret-ok* ]] && break
+    sleep 0.1
+done
+secret_inspect_leak=0
+if "$bin" inspect "${secret_container:-missing}" --json 2>/dev/null | grep -q phase8-secret-value; then
+    secret_inspect_leak=1
+fi
+secret_logs_leak=0
+if grep -q phase8-secret-value <<<"$secret_logs"; then
+    secret_logs_leak=1
+fi
+if [[ $rc -eq 0 && $secret_logs == *secret-ok* && $secret_inspect_leak -eq 0 && $secret_logs_leak -eq 0 ]]; then
+    pass "secrets mount read-only without env, inspect or log exposure"
+else
+    fail "secret handling: rc=$rc command_ok=$([[ $secret_logs == *secret-ok* ]] && echo yes || echo no) inspect_leak=$secret_inspect_leak logs_leak=$secret_logs_leak"
+fi
+"$bin" secret rm "$phase8_secret" >/dev/null 2>&1 || fail "secret rm failed"
+
+phase8_base="phase8-alpine-$BASHPID:latest"
+out=$("$bin" import "$VESSEL_ROOT/images/alpine/rootfs" "$phase8_base" 2>&1)
+rc=$?
+if [[ $rc -ne 0 ]]; then
+    fail "cannot import storage-backed Phase 8 test image: $out"
+fi
+copy_name="phase8-copy-$BASHPID"
+"$bin" run -d --name "$copy_name" --network none "$phase8_base" sleep 60 >/dev/null 2>&1
+printf 'copy-roundtrip\n' >"$work/copy.source"
+out=$("$bin" cp "$work/copy.source" "$copy_name:/tmp/copied" 2>&1)
+rc=$?
+if [[ $rc -eq 0 ]]; then
+    out=$("$bin" cp "$copy_name:/tmp/copied" "$work/copy.result" 2>&1)
+    rc=$?
+fi
+if [[ $rc -eq 0 && $(cat "$work/copy.result" 2>/dev/null) == copy-roundtrip ]]; then
+    pass "vessel cp copies files in both directions"
+else
+    fail "vessel cp: rc=$rc output=$out"
+fi
+
+out=$("$bin" exec "$copy_name" sh -c 'echo diff-marker > /diff-marker' 2>&1)
+rc=$?
+diff_json=$("$bin" diff "$copy_name" --json 2>&1)
+if [[ $rc -eq 0 ]] && grep -q 'diff-marker' <<<"$diff_json"; then
+    pass "vessel diff reports upper-layer changes"
+else
+    fail "vessel diff: rc=$rc exec=$out diff=$diff_json"
+fi
+
+commit_reference="phase8-commit-$BASHPID:latest"
+out=$("$bin" commit "$copy_name" "$commit_reference" 2>&1)
+rc=$?
+if [[ $rc -eq 0 ]]; then
+    out=$("$bin" run --rm "$commit_reference" cat /diff-marker 2>&1)
+    rc=$?
+fi
+if [[ $rc -eq 0 && $out == *diff-marker* ]]; then
+    pass "vessel commit creates a runnable image"
+else
+    fail "vessel commit: rc=$rc output=$out"
+fi
+"$bin" rm -f "$health_name" "$health_timeout_name" "$copy_name" "${secret_container:-missing}" >/dev/null 2>&1
+"$bin" rmi -f "$commit_reference" "$phase8_base" >/dev/null 2>&1 || fail "Phase 8 test image cleanup failed"
+
 out=$("$bin" --json run -d --network host --name hostnet alpine true 2>&1)
 rc=$?
 if [[ $rc -eq 125 ]] && grep -q 'E_POLICY_DENIED' <<<"$out"; then
@@ -547,7 +772,7 @@ if [[ -n $net_addr ]] && nft list table ip vessel 2>/dev/null | grep -q "dnat to
 else
     fail "DNAT rule is missing"
 fi
-net_if=$(sed -n 's/.*"host_if": "\([^"]*\)".*/\1/p' "$VESSEL_ROOT/networks/bridge.json" 2>/dev/null | head -1)
+net_if=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["allocations"].get(sys.argv[2], {}).get("host_if", ""))' "$VESSEL_ROOT/networks/bridge.json" "$net_id" 2>/dev/null)
 if "$bin" rm -f net >/dev/null 2>&1; then
     sleep 1
     if ss -ltn 2>/dev/null | grep -q ':18080 '; then
@@ -560,8 +785,16 @@ if "$bin" rm -f net >/dev/null 2>&1; then
     else
         pass "rm removes the DNAT rules"
     fi
-    if [[ -n $net_if ]] && ip link show "$net_if" >/dev/null 2>&1; then
-        fail "container veth survives rm"
+    if [[ -n $net_if ]]; then
+        for _ in {1..20}; do
+            ! ip link show "$net_if" >/dev/null 2>&1 && break
+            sleep 0.1
+        done
+    fi
+    if [[ -z $net_if ]]; then
+        fail "cannot find the bridge veth allocated to container $net_id"
+    elif ip link show "$net_if" >/dev/null 2>&1; then
+        fail "container veth $net_if survives rm"
     else
         pass "rm removes the container veth"
     fi
@@ -590,6 +823,35 @@ else
     pass "--network none has no eth0"
 fi
 "$bin" rm -f nonebox >/dev/null 2>&1 || true
+
+# 12c.5. Container networking joins the target namespace and rejects stale targets.
+"$bin" run -d --name netns-source --network none alpine sleep 30 >/dev/null 2>&1
+if "$bin" run -d --name netns-shared --network container:netns-source alpine sleep 30 >/dev/null 2>&1; then
+    source_pid=$("$bin" inspect netns-source --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"]["pid"])')
+    shared_pid=$("$bin" inspect netns-shared --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"]["pid"])')
+    source_netns=$(stat -Lc '%i' "/proc/$source_pid/ns/net" 2>/dev/null)
+    shared_netns=$(stat -Lc '%i' "/proc/$shared_pid/ns/net" 2>/dev/null)
+    if [[ -n $source_netns && $source_netns == "$shared_netns" ]]; then
+        pass "container network mode joins the target network namespace"
+    else
+        fail "container network mode did not share the target namespace"
+    fi
+else
+    fail "container network mode could not start"
+fi
+"$bin" stop netns-source >/dev/null 2>&1 || true
+if "$bin" run -d --name netns-stale --network container:netns-source alpine sleep 30 \
+    >"$work/netns-stale.out" 2>&1; then
+    fail "container network mode accepted a stopped target"
+    "$bin" rm -f netns-stale >/dev/null 2>&1 || true
+else
+    if grep -q 'E_CONTAINER_NOT_RUNNING' "$work/netns-stale.out"; then
+        pass "container network mode refuses a stopped target"
+    else
+        fail "stopped network target failed without E_CONTAINER_NOT_RUNNING: $(cat "$work/netns-stale.out")"
+    fi
+fi
+"$bin" rm -f netns-shared netns-source >/dev/null 2>&1 || true
 
 # 12d. User-defined networks and name resolution.
 "$bin" network create testnet --subnet 10.90.0.0/16 >/dev/null 2>&1
@@ -642,6 +904,17 @@ if [[ -f $VESSEL_RUNTIME_DIR/vesseld.pid ]]; then
 fi
 pkill -9 vessel-shim 2>/dev/null || true
 sleep 1
+if [[ ${leaky_id:-} =~ ^[0-9a-f]{64}$ ]]; then
+    cgroup="/sys/fs/cgroup/vessel/$leaky_id"
+    for _ in {1..100}; do
+        [[ -d $cgroup ]] || break
+        rmdir "$cgroup" 2>/dev/null && break
+        sleep 0.05
+    done
+    if [[ -d $cgroup ]]; then
+        fail "startup reconciliation test left cgroup $leaky_id behind"
+    fi
+fi
 rm -rf "$VESSEL_ROOT/containers/$leaky_id"
 "$bin" daemon start >/dev/null 2>&1
 sleep 1

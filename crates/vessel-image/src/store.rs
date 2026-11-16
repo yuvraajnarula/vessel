@@ -106,21 +106,34 @@ pub struct ImageStore {
 }
 
 impl ImageStore {
+    /// Opens a content-addressed store rooted at `root`, creating the
+    /// directories it needs (content blobs, layer snapshots and image records).
     pub fn open(root: PathBuf) -> Result<Self, VesselError> {
-        paths::ensure_data_root()?;
+        for directory in [
+            root.join("content").join("sha256"),
+            root.join("layers"),
+            root.join("images").join("records"),
+        ] {
+            fs::create_dir_all(&directory).map_err(|error| {
+                VesselError::Filesystem(format!(
+                    "cannot create image store directory {}: {error}",
+                    directory.display()
+                ))
+            })?;
+        }
         let store = ImageStore { root };
-        fs::create_dir_all(paths::image_records_dir()).map_err(|error| {
-            VesselError::Filesystem(format!(
-                "cannot create image record directory {}: {error}",
-                paths::image_records_dir().display()
-            ))
-        })?;
         store.load_index()?;
         Ok(store)
     }
 
+    /// Opens the default (rootful) data root.
     pub fn open_default() -> Result<Self, VesselError> {
         ImageStore::open(paths::data_root())
+    }
+
+    /// Opens the rootless data root (`$XDG_DATA_HOME/vessel`).
+    pub fn open_rootless() -> Result<Self, VesselError> {
+        ImageStore::open(paths::rootless_data_root())
     }
 
     pub fn root(&self) -> &Path {
@@ -231,11 +244,13 @@ impl ImageStore {
     }
 
     pub fn blob_path(&self, digest: &str) -> Result<PathBuf, VesselError> {
-        paths::blob_path(digest)
+        let hex = paths::digest_hex(digest)?;
+        Ok(self.root.join("content").join("sha256").join(hex))
     }
 
     pub fn layer_path(&self, chain_id: &str) -> Result<PathBuf, VesselError> {
-        paths::layer_dir(chain_id)
+        let hex = paths::digest_hex(chain_id)?;
+        Ok(self.root.join("layers").join(hex))
     }
 
     pub fn blob_exists(&self, digest: &str) -> bool {
@@ -262,10 +277,11 @@ impl ImageStore {
     /// Creates all overlay directories for a container. They live under the
     /// container state directory so `rm` removes them with the record.
     pub fn prepare_overlay(&self, id: &str) -> Result<PathBuf, VesselError> {
+        let overlay = self.root.join("containers").join(id).join("overlay");
         for directory in [
-            paths::overlay_upper(id),
-            paths::overlay_work(id),
-            paths::overlay_merged(id),
+            overlay.join("upper"),
+            overlay.join("work"),
+            overlay.join("merged"),
         ] {
             fs::create_dir_all(&directory).map_err(|error| {
                 VesselError::Filesystem(format!(
@@ -274,7 +290,7 @@ impl ImageStore {
                 ))
             })?;
         }
-        Ok(paths::overlay_merged(id))
+        Ok(overlay.join("merged"))
     }
 
     /// Deletes layer snapshots that no remaining image record references. Two
@@ -307,12 +323,16 @@ impl ImageStore {
 
     fn record_path(&self, digest: &str) -> Result<PathBuf, VesselError> {
         let hex = paths::digest_hex(digest)?;
-        Ok(paths::image_records_dir().join(format!("{hex}.json")))
+        Ok(self
+            .root
+            .join("images")
+            .join("records")
+            .join(format!("{hex}.json")))
     }
 
     fn all_records(&self) -> Result<Vec<ImageRecord>, VesselError> {
         let mut records = Vec::new();
-        let directory = paths::image_records_dir();
+        let directory = self.root.join("images").join("records");
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(records),
@@ -341,7 +361,7 @@ impl ImageStore {
     }
 
     fn load_index(&self) -> Result<ImageIndex, VesselError> {
-        let path = paths::image_index_path();
+        let path = self.root.join("images").join("index.json");
         if !path.is_file() {
             return Ok(ImageIndex::default());
         }
@@ -360,7 +380,7 @@ impl ImageStore {
         let bytes = serde_json::to_vec_pretty(index).map_err(|error| {
             VesselError::Internal(format!("cannot encode image index: {error}"))
         })?;
-        write_atomic(&paths::image_index_path(), &bytes)
+        write_atomic(&self.root.join("images").join("index.json"), &bytes)
     }
 }
 

@@ -1,8 +1,8 @@
-//! cgroup v2 management for the rootful runtime.
+//! cgroup v2 management for the rootful and rootless runtime.
 //!
-//! The parent cgroup (`/sys/fs/cgroup/vessel`) holds no processes; every
-//! container gets its own child cgroup. Controllers are enabled in the parent
-//! before a child is created, as cgroup v2 requires.
+//! The parent cgroup holds no processes; every container gets its own child
+//! cgroup. Controllers are enabled in the parent before a child is created, as
+//! cgroup v2 requires.
 
 use std::fs;
 use std::io::Write;
@@ -12,37 +12,56 @@ use std::time::Duration;
 
 use vessel_core::config::CgroupLimits;
 use vessel_core::error::VesselError;
-use vessel_core::paths::CGROUP_ROOT;
+use vessel_core::paths::{cgroup_root_for, CGROUP_ROOT};
 
-const NEEDED_CONTROLLERS: [&str; 3] = ["cpu", "memory", "pids"];
 const REMOVE_ATTEMPTS: usize = 100;
 const REMOVE_DELAY: Duration = Duration::from_millis(20);
 
+fn needed_controllers(rootless: bool) -> Vec<&'static str> {
+    let mut controllers = vec!["memory", "pids"];
+    if !rootless {
+        controllers.push("cpu");
+    }
+    controllers
+}
+
 #[derive(Debug, Clone)]
 pub struct Cgroup {
-    path: PathBuf,
+    path: Option<PathBuf>,
 }
 
 impl Cgroup {
-    /// Creates `/sys/fs/cgroup/vessel/<id>` and applies limits.
+    /// Creates the container cgroup and applies limits.
     ///
     /// The caller must have validated `id` (the runtime uses generated IDs, and
     /// the state store only accepts 64 hex characters).
-    pub fn create(id: &str, limits: &CgroupLimits) -> Result<Self, VesselError> {
+    /// `rootless` indicates whether to use the rootless cgroup root (systemd delegation).
+    pub fn create(id: &str, limits: &CgroupLimits, rootless: bool) -> Result<Self, VesselError> {
         if !is_valid_id(id) {
             return Err(VesselError::InvalidArgument(format!(
                 "invalid container id {id:?}"
             )));
         }
 
-        let parent = PathBuf::from(CGROUP_ROOT);
+        let parent = cgroup_root_for(rootless);
+        if rootless && !has_limits(limits) {
+            // User cgroup delegation is implemented in phase 10.5. Until
+            // then, an unlimited rootless run does not join a child cgroup;
+            // writing cgroup.procs may be denied even when mkdir succeeds.
+            return Ok(Cgroup { path: None });
+        }
         fs::create_dir_all(&parent).map_err(|error| {
             VesselError::Cgroup(format!("cannot create {}: {error}", parent.display()))
         })?;
 
-        let available = fs::read_to_string("/sys/fs/cgroup/cgroup.controllers").unwrap_or_default();
+        let root = if rootless {
+            parent.parent().unwrap_or(Path::new("/sys/fs/cgroup"))
+        } else {
+            Path::new("/sys/fs/cgroup")
+        };
+        let available = fs::read_to_string(root.join("cgroup.controllers")).unwrap_or_default();
         let available: Vec<&str> = available.split_whitespace().collect();
-        let missing: Vec<&str> = NEEDED_CONTROLLERS
+        let missing: Vec<&str> = needed_controllers(rootless)
             .iter()
             .copied()
             .filter(|controller| !available.contains(controller))
@@ -63,14 +82,14 @@ impl Cgroup {
             )));
         }
 
-        ensure_controllers(&parent, limits)?;
+        ensure_controllers(&parent, limits, rootless)?;
 
         let path = parent.join(id);
         fs::create_dir(&path).map_err(|error| {
             VesselError::Cgroup(format!("cannot create cgroup {}: {error}", path.display()))
         })?;
 
-        let cgroup = Cgroup { path };
+        let cgroup = Cgroup { path: Some(path) };
         if let Err(error) = cgroup.apply(limits) {
             let _ = cgroup.remove();
             return Err(error);
@@ -79,7 +98,13 @@ impl Cgroup {
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        self.path.as_deref().expect("unmanaged cgroup has no path")
+    }
+
+    /// Path for the runtime child to join, or `None` when rootless execution
+    /// is allowed without delegated cgroups and no limits were requested.
+    pub fn runtime_path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     fn apply(&self, limits: &CgroupLimits) -> Result<(), VesselError> {
@@ -102,12 +127,20 @@ impl Cgroup {
     }
 
     fn write(&self, file: &str, value: &str) -> Result<(), VesselError> {
-        write_file(&self.path.join(file), value, file)
+        let Some(path) = &self.path else {
+            return Err(VesselError::Cgroup(
+                "cannot apply a resource limit without a delegated cgroup".into(),
+            ));
+        };
+        write_file(&path.join(file), value, file)
     }
 
     /// True when the kernel recorded at least one OOM kill for this cgroup.
     pub fn oom_killed(&self) -> Result<bool, VesselError> {
-        let path = self.path.join("memory.events");
+        let Some(cgroup) = &self.path else {
+            return Ok(false);
+        };
+        let path = cgroup.join("memory.events");
         let events = fs::read_to_string(&path).map_err(|error| {
             VesselError::Cgroup(format!("cannot read {}: {error}", path.display()))
         })?;
@@ -126,8 +159,18 @@ impl Cgroup {
 
     /// Removes the cgroup, retrying while processes are still exiting.
     pub fn remove(&self) -> Result<(), VesselError> {
-        remove_path(&self.path)
+        match &self.path {
+            Some(path) => remove_path(path),
+            None => Ok(()),
+        }
     }
+}
+
+fn has_limits(limits: &CgroupLimits) -> bool {
+    limits.memory_max.is_some()
+        || limits.memory_swap_max.is_some()
+        || limits.cpu_quota.is_some()
+        || limits.pids_max.is_some()
 }
 
 /// Removes a cgroup by ID without requiring a `Cgroup` value. Used by the state
@@ -150,7 +193,11 @@ pub fn remove_by_id(id: &str) -> Result<(), VesselError> {
 /// controllers at the root first. Controllers that are not needed by this
 /// container are best-effort: a host may forbid enabling them, and that must
 /// not block a run that did not ask for them.
-fn ensure_controllers(parent: &Path, limits: &CgroupLimits) -> Result<(), VesselError> {
+fn ensure_controllers(
+    parent: &Path,
+    limits: &CgroupLimits,
+    rootless: bool,
+) -> Result<(), VesselError> {
     let needed = |controller: &str| match controller {
         "memory" => limits.memory_max.is_some() || limits.memory_swap_max.is_some(),
         "cpu" => limits.cpu_quota.is_some(),
@@ -158,8 +205,15 @@ fn ensure_controllers(parent: &Path, limits: &CgroupLimits) -> Result<(), Vessel
         _ => false,
     };
 
+    let root = if rootless {
+        // For rootless, the user's cgroup is the effective root
+        parent.parent().unwrap_or(Path::new("/sys/fs/cgroup"))
+    } else {
+        Path::new("/sys/fs/cgroup")
+    };
+
     for controller in ["memory", "pids", "cpu"] {
-        if let Err(error) = enable_controller(Path::new("/sys/fs/cgroup"), parent, controller) {
+        if let Err(error) = enable_controller(root, parent, controller) {
             if needed(controller) {
                 return Err(VesselError::Cgroup(format!(
                     "cannot enable {controller} controller: {error}"

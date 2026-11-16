@@ -58,9 +58,10 @@ pub enum Commands {
         #[arg(short = 't', long)]
         tty: bool,
 
-        /// Network: `bridge` (default), `host`, `none`, or a user-defined name.
-        #[arg(long, default_value = "bridge", value_name = "NETWORK")]
-        network: String,
+        /// Network: `bridge` (rootful default), `host`, `none`, or a user-defined name.
+        /// Rootless runs default to `none` until the pasta backend is available.
+        #[arg(long, value_name = "NETWORK")]
+        network: Option<String>,
 
         /// Bind-mount a host path or named volume: `SOURCE:DEST[:ro]` (repeatable).
         #[arg(short = 'v', long = "volume", value_name = "SOURCE:DEST[:ro]", action = clap::ArgAction::Append)]
@@ -73,6 +74,11 @@ pub enum Commands {
         /// Mount a tmpfs at TARGET, optionally with options: `TARGET[:OPTIONS]`.
         #[arg(long = "tmpfs", value_name = "TARGET[:OPTIONS]", action = clap::ArgAction::Append)]
         tmpfs: Vec<String>,
+
+        /// Mount a secret from the root-only store: `NAME[,target=/path]`
+        /// (repeatable). Default target: `/run/secrets/NAME`.
+        #[arg(long = "secret", value_name = "NAME[,target=PATH]", action = clap::ArgAction::Append)]
+        secret: Vec<String>,
 
         /// Publish a container port: `[ip:]host:container[/proto]` (repeatable).
         #[arg(short = 'p', long = "publish", value_name = "IP:HOST:CONTAINER/PROTO", action = clap::ArgAction::Append)]
@@ -160,6 +166,10 @@ pub enum Commands {
         #[arg(long = "time-namespace")]
         time_namespace: bool,
 
+        /// Run the container in rootless mode (user namespace, no root required).
+        #[arg(long)]
+        rootless: bool,
+
         /// Set a process resource limit: `name=soft:hard` or `name=value`
         /// (repeatable).
         #[arg(long = "ulimit", value_name = "ULIMIT", action = clap::ArgAction::Append)]
@@ -231,6 +241,10 @@ pub enum Commands {
         /// Platform to pull (e.g., linux/amd64, linux/arm64)
         #[arg(long)]
         platform: Option<String>,
+
+        /// Pull into the rootless (per-user) image store.
+        #[arg(long)]
+        rootless: bool,
     },
     /// List containers.
     Ps {
@@ -483,6 +497,11 @@ pub enum Commands {
         #[command(subcommand)]
         command: VolumeCommands,
     },
+    /// Manage secrets stored outside container configuration.
+    Secret {
+        #[command(subcommand)]
+        command: SecretCommands,
+    },
     /// Check whether this host can run Vessel containers.
     Doctor,
     /// Inspect and check security policy.
@@ -511,6 +530,26 @@ pub enum VolumeCommands {
     Inspect {
         /// Volume name.
         name: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SecretCommands {
+    /// Create a secret from a file or stdin. The value is never echoed.
+    Create {
+        /// Secret name.
+        name: String,
+        /// Read the value from this file instead of stdin.
+        #[arg(long, value_name = "FILE")]
+        file: Option<PathBuf>,
+    },
+    /// List secret names (never values).
+    Ls,
+    /// Remove one or more secrets.
+    Rm {
+        /// Secret names.
+        #[arg(required = true)]
+        names: Vec<String>,
     },
 }
 

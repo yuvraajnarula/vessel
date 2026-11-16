@@ -23,6 +23,15 @@ PrivateTmp=yes
 ReadWritePaths=/var/lib/vessel /run/vessel
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 RestrictNamespaces=no
+# Keep setup and the documented container capability set available to shims,
+# while withholding capabilities that affect host boot, modules, raw devices,
+# ptrace, audit policy and kernel MAC policy.
+CapabilityBoundingSet=~CAP_SYS_MODULE CAP_SYS_BOOT CAP_SYS_RAWIO CAP_SYS_PTRACE CAP_AUDIT_CONTROL CAP_MAC_ADMIN CAP_MAC_OVERRIDE CAP_SYSLOG
+# Block syscall groups for host debugging, module loading, raw I/O, reboot,
+# swap and obsolete interfaces. Namespace, mount, network and ordinary
+# container application syscalls remain available to the inherited shim.
+SystemCallFilter=~@debug @module @raw-io @reboot @swap @obsolete
+SystemCallErrorNumber=EPERM
 LimitNOFILE=1048576
 
 [Install]

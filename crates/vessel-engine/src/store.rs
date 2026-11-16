@@ -38,6 +38,10 @@ impl ContainerStore {
         ContainerStore::new(vessel_core::paths::containers_dir())
     }
 
+    pub fn open_rootless() -> Self {
+        ContainerStore::new(vessel_core::paths::rootless_containers_dir())
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -429,6 +433,7 @@ mod tests {
             network: vessel_core::config::NetworkMode::default(),
             network_name: None,
             mounts: Vec::new(),
+            secrets: Vec::new(),
             ports: Vec::new(),
             labels: std::collections::BTreeMap::new(),
             env_files: Vec::new(),
@@ -442,6 +447,9 @@ mod tests {
             dns_search: Vec::new(),
             health: None,
             overlay_lowerdir: None,
+            creator_uid: None,
+            creator_gid: None,
+            rootless: None,
         }
     }
 

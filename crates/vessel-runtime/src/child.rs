@@ -10,12 +10,13 @@ use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
 
 use nix::errno::Errno;
 use nix::mount::{mount, umount2, MntFlags, MsFlags};
@@ -34,7 +35,9 @@ const PROC_SUPER_MAGIC: i64 = 0x9fa0;
 const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-use crate::spec::{ContainerSpec, DeviceKind, DeviceSpec, MountPlan, MountSpec, OverlayMount};
+use crate::spec::{
+    ContainerSpec, DeviceKind, DeviceSpec, MountPlan, MountSpec, OverlayMount, SecretMountSpec,
+};
 
 static FORWARD_PID: AtomicI32 = AtomicI32::new(0);
 
@@ -101,12 +104,6 @@ pub fn run(
             );
         }
     }
-    if let Err(error) = set_dumpable_false() {
-        fail(
-            &error_pipe,
-            &VesselError::Internal(format!("PR_SET_DUMPABLE failed: {error}")),
-        );
-    }
     if let Some(cgroup) = &spec.cgroup_path {
         if let Err(error) = join_cgroup(cgroup) {
             fail(
@@ -126,12 +123,44 @@ pub fn run(
         );
     }
 
+    // Create the user namespace separately. The launcher parent must install
+    // uid/gid maps while this child waits; helper binaries need to run outside
+    // the new namespace to map subordinate IDs.
+    if spec.namespace_flags & libc::CLONE_NEWUSER != 0 {
+        // SAFETY: unshare(2) takes only an integer flag word.
+        if unsafe { libc::unshare(libc::CLONE_NEWUSER) } != 0 {
+            fail(
+                &error_pipe,
+                &VesselError::Namespace(format!(
+                    "unshare user namespace failed: {}",
+                    std::io::Error::last_os_error()
+                )),
+            );
+        }
+        write_message(status_pipe.as_raw_fd(), b"userns\n");
+        let mut byte = [0_u8; 1];
+        loop {
+            // SAFETY: byte is a valid one-byte writable buffer.
+            let read = unsafe { libc::read(gate_pipe.as_raw_fd(), byte.as_mut_ptr().cast(), 1) };
+            if read == 1 {
+                break;
+            }
+            if read < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            fail(
+                &error_pipe,
+                &VesselError::Namespace("user namespace mapping was not completed".into()),
+            );
+        }
+    }
+
     // Create every namespace except PID first, so the loopback helper runs in
     // the container's network namespace without becoming the first PID of the
     // new PID namespace (which would make later forks fail with ENOMEM).
     // Use the raw syscall: nix's CloneFlags has no CLONE_NEWTIME bit, so
     // from_bits_truncate would silently drop the optional time namespace.
-    let without_pid = spec.namespace_flags & !libc::CLONE_NEWPID;
+    let without_pid = spec.namespace_flags & !(libc::CLONE_NEWPID | libc::CLONE_NEWUSER);
     if without_pid != 0 {
         // SAFETY: unshare(2) takes only an integer flag word.
         let result = unsafe { libc::unshare(without_pid) };
@@ -146,17 +175,35 @@ pub fn run(
         }
     }
 
+    // UID/GID maps have been installed by the launcher while we waited above.
+    if let Err(error) = set_dumpable_false() {
+        fail(
+            &error_pipe,
+            &VesselError::Internal(format!("PR_SET_DUMPABLE failed: {error}")),
+        );
+    }
+
     // If netns_target is set, join the target container's network namespace
     // instead of creating a new one. This is used for `container:<id>` network mode.
-    if let Some(ref target) = spec.netns_target {
-        if let Err(error) = join_netns(target) {
+    if let Some(target_fd) = spec.netns_target_fd {
+        if let Err(error) = join_netns(target_fd) {
             fail(
                 &error_pipe,
                 &VesselError::Network(format!(
                     "cannot join network namespace {}: {error}",
-                    target.display()
+                    spec.netns_target
+                        .as_deref()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| format!("fd {target_fd}"))
                 )),
             );
+        }
+        // The setup child has joined the namespace. Do not retain a namespace
+        // descriptor in PID 1 or the payload.
+        // SAFETY: this descriptor was opened by the parent and is inherited
+        // across fork; no Rust owner in this child will close it later.
+        unsafe {
+            libc::close(target_fd);
         }
     }
 
@@ -171,11 +218,18 @@ pub fn run(
     // Only bring up loopback if we created a new network namespace (CLONE_NEWNET).
     // When joining an existing namespace, the loopback is already configured.
     if spec.namespace_flags & libc::CLONE_NEWNET != 0 {
-        if let Err(error) = bring_up_loopback() {
-            fail(
-                &error_pipe,
-                &VesselError::Network(format!("cannot bring up loopback: {error}")),
-            );
+        if let Err(error) = crate::network::bring_up_loopback() {
+            fail(&error_pipe, &error);
+        }
+    }
+
+    // Rootless bridge runs: the parent cannot configure this netns (it lives
+    // in the child's user namespace), so start slirp4netns/pasta here. The
+    // engine leaves netns_gate false for rootless, so no parent-side attach.
+    // Only bridge mode needs a helper; `none`/`host` do not.
+    if spec.rootless_net {
+        if let Err(error) = crate::rootless_net::start(&[]) {
+            fail(&error_pipe, &error);
         }
     }
 
@@ -285,9 +339,14 @@ fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, status_pipe: OwnedFd, set
         Err(message) => fail(&error_pipe, &VesselError::RuntimeSetup(message)),
     };
 
-    if let Err(error) = setup_mounts(spec) {
+    let mut mount_spec = spec.clone();
+    if let Err(error) = prepare_bind_mounts(&mut mount_spec) {
         fail(&error_pipe, &error);
     }
+    if let Err(error) = setup_mounts(&mount_spec) {
+        fail(&error_pipe, &error);
+    }
+    drop(mount_spec);
     // /proc/sys is still writable here. Namespaced sysctls must be applied
     // before read-only paths lock the sysctl tree down.
     if let Err(error) = security::apply_sysctls(spec) {
@@ -564,10 +623,18 @@ fn setup_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
     }
 
     // Explicit bind mounts from the run flags. They are applied after the
-    // default mounts so a shared /tmp or /dev cannot shadow them, and before
-    // the old root is detached because host sources are reached through it.
+    // default mounts so a shared /tmp or /dev cannot shadow them.
     if !spec.extra_mounts.is_empty() {
         if let Err(error) = setup_oci_mounts(&spec.extra_mounts, &old_root) {
+            return Err(error);
+        }
+    }
+
+    // Secrets are mounted after every image/flag mount so a bind mount cannot
+    // replace the read-only tmpfs with a writable path. The values never touch
+    // the container's overlay upper layer.
+    if !spec.secret_mounts.is_empty() {
+        if let Err(error) = setup_secret_mounts(spec) {
             return Err(error);
         }
     }
@@ -775,8 +842,9 @@ fn setup_vessel_mounts(spec: &ContainerSpec, old_root: &str) -> Result<(), Vesse
     Ok(())
 }
 
-/// Applies an OCI `config.json` mount list after `pivot_root`. Bind sources are
-/// host paths, so they are reached through the still-mounted old root.
+/// Applies an OCI `config.json` mount list after `pivot_root`. Pinned bind
+/// sources are mounted by descriptor; other host paths use the still-mounted
+/// old root.
 fn setup_oci_mounts(mounts: &[MountSpec], old_root: &str) -> Result<(), VesselError> {
     for entry in mounts {
         let destination = entry.destination.as_path();
@@ -795,12 +863,18 @@ fn setup_oci_mounts(mounts: &[MountSpec], old_root: &str) -> Result<(), VesselEr
                         source.display()
                     )));
                 }
-                Some(host_path(old_root, source))
+                if entry.bind_source_fd.is_some() {
+                    Some(source.clone())
+                } else {
+                    Some(host_path(old_root, source))
+                }
             }
             _ => entry.source.clone(),
         };
 
-        if let Err(error) = ensure_mount_destination(destination, host_source.as_deref()) {
+        if let Err(error) =
+            ensure_mount_destination(destination, host_source.as_deref(), entry.bind_source_fd)
+        {
             return Err(error);
         }
 
@@ -818,10 +892,20 @@ fn setup_oci_mounts(mounts: &[MountSpec], old_root: &str) -> Result<(), VesselEr
             if entry.recursive {
                 flags |= MsFlags::MS_REC;
             }
-            fs_try!(
-                format!("bind {} to {}", source.display(), destination.display()),
-                mount(Some(source), destination, None::<&str>, flags, None::<&str>,)
-            );
+            if let Some(source_fd) = entry.bind_source_fd {
+                if let Err(error) = move_mount_from_fd(source_fd, destination) {
+                    return Err(VesselError::Filesystem(format!(
+                        "bind {} to {}: {error}",
+                        source.display(),
+                        destination.display()
+                    )));
+                }
+            } else {
+                fs_try!(
+                    format!("bind {} to {}", source.display(), destination.display()),
+                    mount(Some(source), destination, None::<&str>, flags, None::<&str>,)
+                );
+            }
             if let Some(propagation) = entry.propagation {
                 fs_try!(
                     format!("set propagation on {}", destination.display()),
@@ -838,7 +922,7 @@ fn setup_oci_mounts(mounts: &[MountSpec], old_root: &str) -> Result<(), VesselEr
                 fs_try!(
                     format!("make {} read-only", destination.display()),
                     mount(
-                        Some(source),
+                        Some(destination),
                         destination,
                         None::<&str>,
                         MsFlags::MS_BIND | MsFlags::MS_REMOUNT | entry.flags,
@@ -908,14 +992,503 @@ fn host_path(old_root: &str, source: &Path) -> PathBuf {
     PathBuf::from(old_root).join(source.strip_prefix("/").unwrap_or(source))
 }
 
-fn ensure_mount_destination(destination: &Path, source: Option<&Path>) -> Result<(), VesselError> {
+fn prepare_bind_mounts(spec: &mut ContainerSpec) -> Result<(), VesselError> {
+    let mut source_handles = Vec::new();
+    let mut mount_handles = Vec::new();
+    if let MountPlan::Oci(mounts) = &mut spec.mounts {
+        if let Err(error) = prepare_mount_specs(mounts, &mut source_handles, &mut mount_handles) {
+            return Err(error);
+        }
+    }
+    if let Err(error) = prepare_mount_specs(
+        &mut spec.extra_mounts,
+        &mut source_handles,
+        &mut mount_handles,
+    ) {
+        return Err(error);
+    }
+    spec.bind_source_handles.extend(source_handles);
+    spec.bind_source_handles.extend(
+        mount_handles
+            .into_iter()
+            .map(|handle| Arc::new(File::from(handle))),
+    );
+    Ok(())
+}
+
+fn prepare_mount_specs(
+    mounts: &mut [MountSpec],
+    source_handles: &mut Vec<Arc<File>>,
+    mount_handles: &mut Vec<OwnedFd>,
+) -> Result<(), VesselError> {
+    for mount in mounts {
+        let Some(pinned_source_fd) = mount.bind_source_fd else {
+            continue;
+        };
+        let source = match mount.source.as_deref() {
+            Some(source) => source,
+            None => {
+                return Err(VesselError::InvalidArgument(format!(
+                    "bind mount {} has no source",
+                    mount.destination.display()
+                )))
+            }
+        };
+        let (_, source_handle) = match crate::mounts::pin_bind_source(source) {
+            Ok(pinned) => pinned,
+            Err(error) => return Err(error),
+        };
+        let same = match same_inode(pinned_source_fd, source_handle.as_raw_fd()) {
+            Ok(same) => same,
+            Err(error) => return Err(error),
+        };
+        if !same {
+            return Err(VesselError::InvalidArgument(format!(
+                "bind source {} changed while preparing the mount",
+                source.display()
+            )));
+        }
+        let mount_fd = match open_tree_from_fd(source_handle.as_raw_fd(), mount.recursive) {
+            Ok(mount_fd) => mount_fd,
+            Err(error) => return Err(error),
+        };
+        mount.bind_source_fd = Some(mount_fd.as_raw_fd());
+        source_handles.push(source_handle);
+        mount_handles.push(mount_fd);
+    }
+    Ok(())
+}
+
+fn same_inode(first_fd: RawFd, second_fd: RawFd) -> Result<bool, VesselError> {
+    // SAFETY: libc::stat is a plain C output struct and zero is a valid
+    // initial value before fstat fills it.
+    let mut first: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: libc::stat is a plain C output struct and zero is a valid
+    // initial value before fstat fills it.
+    let mut second: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: both descriptors are live and both stat structs are writable.
+    if unsafe { libc::fstat(first_fd, &mut first) } != 0 {
+        return Err(VesselError::Filesystem(format!(
+            "cannot inspect pinned bind source fd {first_fd}: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: both descriptors are live and both stat structs are writable.
+    if unsafe { libc::fstat(second_fd, &mut second) } != 0 {
+        return Err(VesselError::Filesystem(format!(
+            "cannot inspect resolved bind source fd {second_fd}: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(first.st_dev == second.st_dev
+        && first.st_ino == second.st_ino
+        && first.st_mode & libc::S_IFMT == second.st_mode & libc::S_IFMT)
+}
+
+fn open_tree_from_fd(source_fd: RawFd, recursive: bool) -> Result<OwnedFd, VesselError> {
+    const OPEN_TREE_CLONE: libc::c_uint = 1;
+    const OPEN_TREE_CLOEXEC: libc::c_uint = libc::O_CLOEXEC as libc::c_uint;
+    const AT_EMPTY_PATH: libc::c_uint = 0x1000;
+    const AT_RECURSIVE: libc::c_uint = 0x8000;
+
+    let empty_path = c"".as_ptr();
+    let mut tree_flags = OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_EMPTY_PATH;
+    if recursive {
+        // SAFETY: libc::stat is a plain C output struct and zero is a valid
+        // initial value before fstat fills it.
+        let mut metadata: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: source_fd is the live pinned source, and metadata points to
+        // writable storage for fstat.
+        if unsafe { libc::fstat(source_fd, &mut metadata) } != 0 {
+            return Err(VesselError::Filesystem(format!(
+                "cannot inspect bind source fd {source_fd}: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        if metadata.st_mode & libc::S_IFMT == libc::S_IFDIR {
+            tree_flags |= AT_RECURSIVE;
+        }
+    }
+
+    // SAFETY: source_fd is a live O_PATH descriptor retained through setup;
+    // empty_path is NUL-terminated and the flags request a detached clone.
+    let tree_fd =
+        unsafe { libc::syscall(libc::SYS_open_tree, source_fd, empty_path, tree_flags) as RawFd };
+    if tree_fd < 0 {
+        return Err(VesselError::Filesystem(format!(
+            "open_tree failed: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: open_tree returned a new descriptor on success.
+    Ok(unsafe { OwnedFd::from_raw_fd(tree_fd) })
+}
+
+fn move_mount_from_fd(mount_fd: RawFd, destination: &Path) -> Result<(), VesselError> {
+    const MOVE_MOUNT_F_EMPTY_PATH: libc::c_uint = 0x4;
+
+    let destination = match CString::new(destination.as_os_str().as_bytes()) {
+        Ok(destination) => destination,
+        Err(error) => {
+            return Err(VesselError::InvalidArgument(format!(
+                "mount destination contains NUL: {error}"
+            )))
+        }
+    };
+    let empty_path = c"".as_ptr();
+    // SAFETY: mount_fd is the detached mount returned by open_tree; destination
+    // is a NUL-terminated absolute path in the current mount namespace.
+    let moved = unsafe {
+        libc::syscall(
+            libc::SYS_move_mount,
+            mount_fd,
+            empty_path,
+            libc::AT_FDCWD,
+            destination.as_ptr(),
+            MOVE_MOUNT_F_EMPTY_PATH,
+        )
+    };
+    let move_error = if moved < 0 {
+        Some(std::io::Error::last_os_error())
+    } else {
+        None
+    };
+    if let Some(error) = move_error {
+        return Err(VesselError::Filesystem(format!(
+            "move_mount failed: {error}"
+        )));
+    }
+    Ok(())
+}
+
+/// Opens a directory under the container root, creating missing components
+/// without following symlinks. Used for secret mount targets.
+fn open_create_dir_nofollow(path: &Path) -> Result<File, VesselError> {
+    if !path.is_absolute() {
+        return Err(VesselError::InvalidArgument(format!(
+            "secret target parent {} is not absolute",
+            path.display()
+        )));
+    }
+
+    // SAFETY: the path is a static NUL-terminated string and open does not
+    // retain the pointer.
+    let root_fd = unsafe {
+        libc::open(
+            c"/".as_ptr(),
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if root_fd < 0 {
+        return Err(VesselError::RuntimeSetup(format!(
+            "cannot open / for secret mount: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: open returned a new descriptor on success.
+    let mut current = unsafe { File::from_raw_fd(root_fd) };
+
+    for component in path.components() {
+        let name = match component {
+            std::path::Component::RootDir => continue,
+            std::path::Component::Normal(name) => name,
+            _ => {
+                return Err(VesselError::InvalidArgument(format!(
+                    "secret target parent {} contains . or ..",
+                    path.display()
+                )))
+            }
+        };
+        let c_name = match CString::new(name.as_bytes()) {
+            Ok(name) => name,
+            Err(_) => {
+                return Err(VesselError::InvalidArgument(format!(
+                    "secret target parent {} contains a NUL byte",
+                    path.display()
+                )))
+            }
+        };
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: current is an open directory descriptor and c_name is
+        // NUL-terminated; openat does not retain either pointer.
+        let mut fd = unsafe { libc::openat(current.as_raw_fd(), c_name.as_ptr(), flags) };
+        if fd < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ENOENT) {
+                return Err(VesselError::RuntimeSetup(format!(
+                    "cannot open secret mount parent component {}: {error}",
+                    name.to_string_lossy()
+                )));
+            }
+            // SAFETY: current and c_name are valid and owned for this call.
+            let created = unsafe { libc::mkdirat(current.as_raw_fd(), c_name.as_ptr(), 0o755) };
+            if created != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::EEXIST) {
+                    return Err(VesselError::RuntimeSetup(format!(
+                        "cannot create secret mount parent {}: {error}",
+                        path.display()
+                    )));
+                }
+            }
+            // SAFETY: same as above; this now targets the directory we just
+            // created (or one created concurrently).
+            fd = unsafe { libc::openat(current.as_raw_fd(), c_name.as_ptr(), flags) };
+            if fd < 0 {
+                return Err(VesselError::RuntimeSetup(format!(
+                    "cannot open secret mount parent {}: {}",
+                    path.display(),
+                    std::io::Error::last_os_error()
+                )));
+            }
+        }
+        // SAFETY: openat returned a new descriptor on success.
+        current = unsafe { File::from_raw_fd(fd) };
+    }
+
+    Ok(current)
+}
+
+/// Copies one secret value from its memfd into the tmpfs file. Runs after fork
+/// and therefore avoids `?`, `panic!`, `unwrap` and `expect`.
+fn copy_secret_value(source: RawFd, destination: RawFd) -> Result<(), VesselError> {
+    // SAFETY: source is a live descriptor owned by the spec.
+    if unsafe { libc::lseek(source, 0, libc::SEEK_SET) } < 0 {
+        return Err(VesselError::RuntimeSetup(format!(
+            "cannot rewind secret value: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        // SAFETY: buffer is writable and its length is passed exactly.
+        let read = unsafe { libc::read(source, buffer.as_mut_ptr().cast(), buffer.len()) };
+        if read < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Err(VesselError::RuntimeSetup(format!(
+                "cannot read secret value: {error}"
+            )));
+        }
+        if read == 0 {
+            return Ok(());
+        }
+        let mut written = 0usize;
+        while written < read as usize {
+            // SAFETY: the slice starts at written and has the remaining length.
+            let count = unsafe {
+                libc::write(
+                    destination,
+                    buffer.as_ptr().add(written).cast(),
+                    read as usize - written,
+                )
+            };
+            if count < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                return Err(VesselError::RuntimeSetup(format!(
+                    "cannot write secret value: {error}"
+                )));
+            }
+            if count == 0 {
+                return Err(VesselError::RuntimeSetup(
+                    "short write while storing a secret".into(),
+                ));
+            }
+            written += count as usize;
+        }
+    }
+}
+
+/// Mounts each secret target's parent as a small read-only tmpfs and writes the
+/// secret file with mode 0400. Grouping by parent avoids hiding an earlier
+/// secret when two targets share `/run/secrets`.
+fn setup_secret_mounts(spec: &ContainerSpec) -> Result<(), VesselError> {
+    let mut groups: Vec<(PathBuf, Vec<&SecretMountSpec>)> = Vec::new();
+    for secret in &spec.secret_mounts {
+        if !secret.target.is_absolute() {
+            return Err(VesselError::InvalidArgument(format!(
+                "secret target {} is not absolute",
+                secret.target.display()
+            )));
+        }
+        if secret.target.components().any(|component| {
+            !matches!(
+                component,
+                std::path::Component::RootDir | std::path::Component::Normal(_)
+            )
+        }) {
+            return Err(VesselError::InvalidArgument(format!(
+                "secret target {} contains . or ..",
+                secret.target.display()
+            )));
+        }
+        let parent = match secret.target.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => {
+                return Err(VesselError::InvalidArgument(format!(
+                    "secret target {} has no file name",
+                    secret.target.display()
+                )))
+            }
+        };
+        match groups
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == parent)
+        {
+            Some((_, entries)) => entries.push(secret),
+            None => groups.push((parent, vec![secret])),
+        }
+    }
+
+    for (parent, secrets) in groups {
+        let original = match open_create_dir_nofollow(&parent) {
+            Ok(directory) => directory,
+            Err(error) => return Err(error),
+        };
+        // /proc is mounted by setup_vessel_mounts before secrets. The magic
+        // link lets us mount on the exact inode we validated, so a renamed or
+        // replaced directory in the image cannot redirect the mount.
+        let mount_target = format!("/proc/self/fd/{}", original.as_raw_fd());
+        fs_try!(
+            format!("mount secret tmpfs at {}", parent.display()),
+            mount(
+                Some("tmpfs"),
+                mount_target.as_str(),
+                Some("tmpfs"),
+                MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC,
+                Some("mode=0755,size=16m"),
+            )
+        );
+        // Resolve the path after mounting. The fd magic link still names the
+        // original directory inode, now hidden beneath the tmpfs mount.
+        let mounted = match File::open(&parent) {
+            Ok(file) => file,
+            Err(error) => {
+                return Err(VesselError::RuntimeSetup(format!(
+                    "cannot open secret tmpfs at {}: {error}",
+                    parent.display()
+                )))
+            }
+        };
+
+        for secret in secrets {
+            let name = match secret.target.file_name() {
+                Some(name) => name,
+                None => {
+                    return Err(VesselError::InvalidArgument(format!(
+                        "secret target {} has no file name",
+                        secret.target.display()
+                    )))
+                }
+            };
+            if name == "." || name == ".." {
+                return Err(VesselError::InvalidArgument(format!(
+                    "secret target {} is not a file name",
+                    secret.target.display()
+                )));
+            }
+            let c_name = match CString::new(name.as_bytes()) {
+                Ok(name) => name,
+                Err(_) => {
+                    return Err(VesselError::InvalidArgument(format!(
+                        "secret target {} contains a NUL byte",
+                        secret.target.display()
+                    )))
+                }
+            };
+            // SAFETY: mounted is an open directory descriptor and c_name is
+            // NUL-terminated; openat does not retain either pointer.
+            let fd = unsafe {
+                libc::openat(
+                    mounted.as_raw_fd(),
+                    c_name.as_ptr(),
+                    libc::O_WRONLY
+                        | libc::O_CREAT
+                        | libc::O_EXCL
+                        | libc::O_NOFOLLOW
+                        | libc::O_CLOEXEC,
+                    0o400,
+                )
+            };
+            if fd < 0 {
+                return Err(VesselError::RuntimeSetup(format!(
+                    "cannot create secret file {}: {}",
+                    secret.target.display(),
+                    std::io::Error::last_os_error()
+                )));
+            }
+            // SAFETY: openat returned a new descriptor on success.
+            let file = unsafe { File::from_raw_fd(fd) };
+            if let Err(error) = copy_secret_value(secret.fd, file.as_raw_fd()) {
+                return Err(error);
+            }
+            // The mode passed to openat is filtered by the process umask.
+            // Force exactly 0400 so the container user cannot widen it.
+            // SAFETY: file is a live descriptor.
+            if unsafe { libc::fchmod(file.as_raw_fd(), 0o400) } != 0 {
+                return Err(VesselError::RuntimeSetup(format!(
+                    "cannot set secret file mode {}: {}",
+                    secret.target.display(),
+                    std::io::Error::last_os_error()
+                )));
+            }
+        }
+
+        // The validated parent path cannot be modified by a payload until
+        // setup completes. Use it for remount: `/proc/self/fd/<original>`
+        // refers to the covered directory, which some kernels reject as a
+        // remount target even though it was accepted for the initial mount.
+        fs_try!(
+            format!("make secret tmpfs read-only at {}", parent.display()),
+            mount(
+                None::<&str>,
+                parent.as_path(),
+                None::<&str>,
+                MsFlags::MS_REMOUNT
+                    | MsFlags::MS_RDONLY
+                    | MsFlags::MS_NOSUID
+                    | MsFlags::MS_NODEV
+                    | MsFlags::MS_NOEXEC,
+                None::<&str>,
+            )
+        );
+    }
+
+    Ok(())
+}
+
+fn ensure_mount_destination(
+    destination: &Path,
+    source: Option<&Path>,
+    source_fd: Option<RawFd>,
+) -> Result<(), VesselError> {
     if destination.exists() {
         return Ok(());
     }
-    let source_is_file = source
-        .and_then(|path| fs::metadata(path).ok())
-        .map(|meta| meta.is_file())
-        .unwrap_or(false);
+    let source_is_file = if let Some(fd) = source_fd {
+        // SAFETY: libc::stat is a plain C output struct and zero is a valid
+        // initial value before fstat fills it.
+        let mut metadata: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: fd is a live pinned source descriptor, and metadata points
+        // to writable storage for fstat.
+        if unsafe { libc::fstat(fd, &mut metadata) } != 0 {
+            return Err(VesselError::Filesystem(format!(
+                "cannot inspect bind source fd {fd}: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        metadata.st_mode & libc::S_IFMT == libc::S_IFREG
+    } else {
+        source
+            .and_then(|path| fs::metadata(path).ok())
+            .map(|meta| meta.is_file())
+            .unwrap_or(false)
+    };
     if let Some(parent) = destination.parent() {
         fs_try!(
             format!("create mount parent {}", parent.display()),
@@ -1343,32 +1916,6 @@ fn wait_for_start(file: &File) -> Result<(), String> {
     }
 }
 
-/// Brings the loopback interface up in the new network namespace. Runs before
-/// `pivot_root` while the host's `ip` binary is still reachable; it operates on
-/// the container's netns because this process has already unshared
-/// `CLONE_NEWNET`. Phase 12 replaces this subprocess with netlink.
-pub fn bring_up_loopback() -> std::io::Result<()> {
-    let status = match Command::new("ip")
-        .args(["link", "set", "lo", "up"])
-        .status()
-    {
-        Ok(status) => status,
-        Err(error) => {
-            return Err(std::io::Error::new(
-                error.kind(),
-                format!("cannot run `ip link set lo up`: {error}"),
-            ))
-        }
-    };
-    if status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(format!(
-            "`ip link set lo up` exited with {status}"
-        )))
-    }
-}
-
 /// Asks the kernel to SIGKILL this process when `expected` (its parent) dies.
 /// The `getppid` check closes the race where the parent died before `prctl`.
 fn die_with_parent(expected: Pid) -> std::io::Result<()> {
@@ -1404,13 +1951,11 @@ fn join_cgroup(path: &Path) -> std::io::Result<()> {
     file.write_all(b"0\n")
 }
 
-/// Joins an existing network namespace by opening its ns file and calling setns.
-/// Used for `container:<id>` network mode.
-fn join_netns(path: &Path) -> std::io::Result<()> {
-    let ns_file = File::open(path)?;
+/// Joins an already-open network namespace descriptor.
+fn join_netns(fd: RawFd) -> std::io::Result<()> {
     // SAFETY: setns takes an fd and a flag. CLONE_NEWNET (0x4000000) tells
     // the kernel to join the network namespace.
-    let result = unsafe { libc::setns(ns_file.as_raw_fd(), libc::CLONE_NEWNET) };
+    let result = unsafe { libc::setns(fd, libc::CLONE_NEWNET) };
     if result == 0 {
         Ok(())
     } else {

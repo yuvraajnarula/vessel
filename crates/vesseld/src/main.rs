@@ -17,6 +17,10 @@ struct Cli {
     /// `0` disables idle exit.
     #[arg(long = "idle-timeout")]
     idle_timeout: Option<u64>,
+
+    /// Force rootless mode (per-user data root and socket).
+    #[arg(long)]
+    rootless: bool,
 }
 
 fn main() -> ExitCode {
@@ -35,6 +39,7 @@ fn main() -> ExitCode {
         builder.init();
     }
 
+    let had_socket_flag = cli.socket.is_some();
     let mut config = vesseld::Config::from_env();
     if let Some(socket) = cli.socket {
         config.socket = socket;
@@ -45,6 +50,14 @@ fn main() -> ExitCode {
         } else {
             Some(Duration::from_secs(seconds))
         };
+    }
+    if cli.rootless {
+        config.rootless = true;
+        // In rootless mode the default socket must be the per-user one unless
+        // the caller overrode it explicitly.
+        if !had_socket_flag && std::env::var_os("VESSEL_SOCKET").is_none() {
+            config.socket = vessel_core::paths::daemon_socket_for(true);
+        }
     }
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()

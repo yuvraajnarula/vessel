@@ -25,13 +25,19 @@ use tokio::time::sleep;
 
 use vessel_core::config::{Container, ContainerStatus, RestartMode};
 use vessel_core::error::{code_from_wire, VesselError};
-use vessel_core::policy::Principal;
 use vessel_core::{events::EventLog, id, paths};
-use vessel_engine::{Engine, PolicyEngine, PolicyDecision, RunOptions};
+use vessel_engine::{Engine, PolicyDecision, PolicyEngine, RunOptions};
 
 pub mod http;
 
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
+static ROOTLESS: AtomicBool = AtomicBool::new(false);
+
+/// Returns an engine bound to the correct store for this daemon's mode.
+/// Set once at startup from the daemon config.
+fn daemon_engine() -> Engine {
+    Engine::open_for(ROOTLESS.load(Ordering::Relaxed))
+}
 
 const CREATE_TIMEOUT: Duration = Duration::from_secs(30);
 const STATUS_POLL: Duration = Duration::from_millis(50);
@@ -40,13 +46,20 @@ const IDLE_TICK: Duration = Duration::from_secs(5);
 pub struct Config {
     pub socket: PathBuf,
     pub idle_timeout: Option<Duration>,
+    /// Run in rootless mode: use the per-user data root, socket and engine.
+    pub rootless: bool,
 }
 
 impl Config {
     pub fn from_env() -> Self {
+        // Rootless is auto-detected from the effective uid unless overridden.
+        let rootless = match std::env::var("VESSEL_ROOTLESS") {
+            Ok(value) => matches!(value.as_str(), "1" | "true" | "yes"),
+            Err(_) => !nix::unistd::Uid::effective().is_root(),
+        };
         let socket = std::env::var_os("VESSEL_SOCKET")
             .map(PathBuf::from)
-            .unwrap_or_else(paths::daemon_socket);
+            .unwrap_or_else(|| paths::daemon_socket_for(rootless));
         let idle_timeout = match std::env::var("VESSEL_IDLE_TIMEOUT") {
             Ok(value) => match value.parse::<u64>() {
                 Ok(0) => None,
@@ -64,6 +77,7 @@ impl Config {
         Config {
             socket,
             idle_timeout,
+            rootless,
         }
     }
 }
@@ -119,7 +133,11 @@ pub async fn run(config: Config) -> Result<()> {
     // and keeps a controlling TTY. Under systemd the call fails harmlessly
     // because the service process is already a session leader.
     let _ = nix::unistd::setsid();
-    paths::ensure_data_root()?;
+    if config.rootless {
+        paths::ensure_rootless_data_root()?;
+    } else {
+        paths::ensure_data_root()?;
+    }
     paths::ensure_runtime_dir()?;
     if let Some(parent) = config.socket.parent() {
         fs::create_dir_all(parent)?;
@@ -150,10 +168,11 @@ pub async fn run(config: Config) -> Result<()> {
             listener
         }
     };
-    write_pid_file()?;
+    write_pid_file(config.rootless)?;
 
     let state = Arc::new(DaemonState::new(config.idle_timeout));
-    let engine = Engine::open_default();
+    ROOTLESS.store(config.rootless, Ordering::Relaxed);
+    let engine = Engine::open_for(config.rootless);
     if let Err(error) = engine.reconcile() {
         tracing::warn!(%error, "startup reconciliation failed");
     }
@@ -218,7 +237,7 @@ fn should_exit(state: &DaemonState) -> bool {
     if Duration::from_secs(idle) < timeout {
         return false;
     }
-    let engine = Engine::open_default();
+    let engine = daemon_engine();
     match engine.store().list() {
         Ok(containers) => !containers.iter().any(|container| {
             container.state.status == ContainerStatus::Running
@@ -305,13 +324,13 @@ async fn serve(mut stream: UnixStream, state: Arc<DaemonState>) {
     );
 
     // Build principal from SO_PEERCRED
-    let principal = peer_cred.map(|cred| {
-        vessel_core::policy::Principal {
-            uid: cred.uid(),
-            gid: cred.gid(),
-            profile: vessel_core::policy::PolicyEngine::global().config.resolve_profile(cred.uid(), cred.gid()).to_string(),
-            on_behalf_of: None,
-        }
+    let principal = peer_cred.map(|cred| vessel_core::policy::Principal {
+        uid: cred.uid(),
+        gid: cred.gid(),
+        profile: vessel_engine::PolicyEngine::global()
+            .resolve_profile_name(cred.uid(), cred.gid())
+            .to_string(),
+        on_behalf_of: None,
     });
 
     if let Err(error) = route(&mut stream, &request, &state, principal).await {
@@ -350,7 +369,7 @@ async fn route(
         .await
         .map_err(VesselError::Io),
         ("GET", ["v1", "info"]) => {
-            let containers = Engine::open_default().list(true)?;
+            let containers = daemon_engine().list(true)?;
             let running = containers
                 .iter()
                 .filter(|container| container.state.status == ContainerStatus::Running)
@@ -381,7 +400,7 @@ async fn route(
                 .query
                 .get("label")
                 .map(|value| percent_decode(value));
-            let containers = Engine::open_default()
+            let containers = daemon_engine()
                 .list(request.query_bool("all"))?
                 .into_iter()
                 .filter(|container| {
@@ -399,9 +418,10 @@ async fn route(
                 .map_err(VesselError::Io)
         }
         ("POST", ["v1", "containers"]) => {
-            let mut options: RunOptions = serde_json::from_slice(&request.body).map_err(|error| {
-                VesselError::InvalidArgument(format!("invalid create request: {error}"))
-            })?;
+            let mut options: RunOptions =
+                serde_json::from_slice(&request.body).map_err(|error| {
+                    VesselError::InvalidArgument(format!("invalid create request: {error}"))
+                })?;
             // Set principal from peer credentials
             options.principal = principal;
             check_policy(&options)?;
@@ -411,13 +431,13 @@ async fn route(
                 .map_err(VesselError::Io)
         }
         ("GET", ["v1", "containers", selector]) => {
-            let container = redacted_container(Engine::open_default().inspect(selector)?);
+            let container = redacted_container(daemon_engine().inspect(selector)?);
             http::send_json(stream, 200, &container)
                 .await
                 .map_err(VesselError::Io)
         }
         ("GET", ["v1", "containers", selector, "stats"]) => {
-            let container = Engine::open_default().inspect(selector)?;
+            let container = daemon_engine().inspect(selector)?;
             let stats = collect_stats(&container);
             http::send_json(stream, 200, &stats)
                 .await
@@ -428,7 +448,7 @@ async fn route(
         }
         ("DELETE", ["v1", "containers", selector]) => {
             let force = request.query_bool("force");
-            Engine::open_default().remove(selector, force)?;
+            daemon_engine().remove(selector, force)?;
             http::send_json(stream, 200, &json!({"ok": true}))
                 .await
                 .map_err(VesselError::Io)
@@ -442,7 +462,7 @@ async fn route(
         ("GET", ["v1", "containers", selector, "wait"]) => wait_container(stream, selector).await,
         ("GET", ["v1", "containers", selector, "top"]) => top(stream, selector).await,
         ("GET", ["v1", "containers", selector, "exec", token]) => {
-            let container = Engine::open_default().inspect(selector)?;
+            let container = daemon_engine().inspect(selector)?;
             match vessel_shim::read_exec_status(&container.id, token) {
                 Some(value) => http::send_json(stream, 200, &value)
                     .await
@@ -480,7 +500,7 @@ async fn handle_action(
     action: &str,
     principal: Option<vessel_core::policy::Principal>,
 ) -> Result<(), VesselError> {
-    let engine = Engine::open_default();
+    let engine = daemon_engine();
     match action {
         "stop" => {
             let timeout = request.query_u64("timeout").unwrap_or(10);
@@ -534,9 +554,14 @@ async fn handle_action(
             if let Some(ref principal) = principal {
                 let policy_engine = PolicyEngine::global();
                 let decision = policy_engine.check_exec(principal, container.config.creator_uid);
-                policy_engine.audit(principal, action.to_string(), serde_json::json!({
-                    "container": selector,
-                }), &decision);
+                policy_engine.audit(
+                    principal,
+                    action.to_string(),
+                    serde_json::json!({
+                        "container": selector,
+                    }),
+                    &decision,
+                );
                 if let PolicyDecision::Deny { rule } = decision {
                     return Err(VesselError::PolicyDenied(format!(
                         "policy denied: {}",
@@ -618,7 +643,7 @@ async fn handle_action(
 }
 
 async fn wait_container(stream: &mut UnixStream, selector: &str) -> Result<(), VesselError> {
-    let engine = Engine::open_default();
+    let engine = daemon_engine();
     loop {
         let container = engine.inspect(selector)?;
         match container.state.status {
@@ -653,7 +678,7 @@ async fn wait_container(stream: &mut UnixStream, selector: &str) -> Result<(), V
 }
 
 async fn top(stream: &mut UnixStream, selector: &str) -> Result<(), VesselError> {
-    let container = Engine::open_default().inspect(selector)?;
+    let container = daemon_engine().inspect(selector)?;
     if container.state.status != ContainerStatus::Running {
         return Err(VesselError::ContainerNotRunning(container.name));
     }
@@ -891,7 +916,7 @@ async fn stream_logs(
     request: &http::Request,
     selector: &str,
 ) -> Result<(), VesselError> {
-    let container = Engine::open_default().inspect(selector)?;
+    let container = daemon_engine().inspect(selector)?;
     if let Some(filter) = request.query.get("label") {
         let filter = percent_decode(filter);
         if !vessel_core::labels::matches(&container.config.labels, &filter) {
@@ -985,7 +1010,7 @@ async fn stream_logs(
             }
         }
         let _ = stream.flush().await;
-        if let Ok(current) = Engine::open_default().inspect(&container.id) {
+        if let Ok(current) = daemon_engine().inspect(&container.id) {
             if current.state.status != ContainerStatus::Running
                 && fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0) <= cursor
             {
@@ -1000,7 +1025,7 @@ async fn container_context(
     request: &http::Request,
     selector: &str,
 ) -> Result<(), VesselError> {
-    let container = Engine::open_default().inspect(selector)?;
+    let container = daemon_engine().inspect(selector)?;
     let entries = read_log_entries(&paths::container_log_path(&container.id));
     let mut options = LogViewOptions::from_request(request);
     if options.tail.is_none() {
@@ -1169,7 +1194,7 @@ async fn stream_events(
     // current container records. Events of already-removed containers are
     // excluded when a label filter is active.
     let matching: Option<BTreeSet<String>> = label_filter.map(|filter| {
-        Engine::open_default()
+        daemon_engine()
             .list(true)
             .unwrap_or_default()
             .into_iter()
@@ -1218,7 +1243,7 @@ async fn create_container(
     options: RunOptions,
 ) -> Result<Container, VesselError> {
     let id = id::full_id()?;
-    paths::ensure_data_root()?;
+    paths::ensure_data_root_for(ROOTLESS.load(Ordering::Relaxed))?;
     let request_path = paths::shim_request_path(&id);
     if let Some(parent) = request_path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
@@ -1251,7 +1276,7 @@ async fn create_container(
 
     // The container record is written before the shim reports running. Retry
     // briefly so a very fast exit cannot race the response.
-    let engine = Engine::open_default();
+    let engine = daemon_engine();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match engine.store().find(&id) {
@@ -1352,7 +1377,7 @@ async fn shim_request(id: &str, command: Value) -> Option<Value> {
 }
 
 async fn wait_stopped(id: &str, timeout: Duration) -> Result<(), VesselError> {
-    let engine = Engine::open_default();
+    let engine = daemon_engine();
     let deadline = Instant::now() + timeout;
     loop {
         let container = engine.inspect(id)?;
@@ -1419,20 +1444,6 @@ fn check_policy(options: &RunOptions) -> Result<(), VesselError> {
             "--network host is disabled by policy (set VESSEL_ALLOW_HOST_NETWORK=1 to override)"
                 .into(),
         ));
-    }
-
-    // Container networking joins another container's network namespace.
-    // The target container must exist and be running.
-    if let vessel_core::config::NetworkMode::Container(target_id) = &options.network {
-        let engine = Engine::open_default();
-        let target = engine.inspect(target_id)?;
-        if target.state.status != ContainerStatus::Running {
-            return Err(VesselError::InvalidArgument(format!(
-                "target container {} is not running",
-                target.name
-            )));
-        }
-        // TODO: Add policy check for whether the caller can join this container's netns
     }
 
     // Bind mounts can rewrite the host's own configuration. Refuse the paths
@@ -1525,8 +1536,12 @@ fn set_socket_permissions(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn write_pid_file() -> Result<()> {
-    let path = paths::daemon_pid_path();
+fn write_pid_file(rootless: bool) -> Result<()> {
+    let path = if rootless {
+        paths::runtime_dir_for(true).join("vesseld.pid")
+    } else {
+        paths::daemon_pid_path()
+    };
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

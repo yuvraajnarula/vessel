@@ -13,5 +13,7 @@ pub mod policy;
 pub mod ps;
 pub mod pull;
 pub mod rm;
+pub mod rootfs;
 pub mod run;
+pub mod secret;
 pub mod volume;

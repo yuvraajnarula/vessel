@@ -1,7 +1,7 @@
 //! Security policy types and Principal identity.
 
-use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Identity of the caller making an engine request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,10 +120,31 @@ impl Profile {
             name: "developer".to_string(),
             allow_privileged: false,
             allow_host_network: false,
-            allowed_bind_mounts: vec!["/home/".to_string(), "/tmp/".to_string(), "/var/tmp/".to_string()],
+            allowed_bind_mounts: vec![
+                "/home/".to_string(),
+                "/tmp/".to_string(),
+                "/var/tmp/".to_string(),
+            ],
             allowed_registries: vec!["*".to_string()],
             allowed_images: vec!["*".to_string()],
-            cap_add_allowlist: vec!["SYS_ADMIN".to_string(), "SYS_RESOURCE".to_string()],
+            cap_add_allowlist: vec![
+                "CHOWN".to_string(),
+                "DAC_OVERRIDE".to_string(),
+                "FSETID".to_string(),
+                "FOWNER".to_string(),
+                "MKNOD".to_string(),
+                "NET_RAW".to_string(),
+                "SETGID".to_string(),
+                "SETUID".to_string(),
+                "SETFCAP".to_string(),
+                "SETPCAP".to_string(),
+                "NET_BIND_SERVICE".to_string(),
+                "SYS_CHROOT".to_string(),
+                "KILL".to_string(),
+                "AUDIT_WRITE".to_string(),
+                "SYS_ADMIN".to_string(),
+                "SYS_RESOURCE".to_string(),
+            ],
             require_read_only_rootfs: false,
             require_no_new_privs: true,
             max_memory: None,
@@ -223,10 +244,18 @@ impl PolicyConfig {
         if !path.exists() {
             // Return default config with built-in profiles
             let mut config = PolicyConfig::default();
-            config.profiles.insert("admin".to_string(), Profile::admin());
-            config.profiles.insert("developer".to_string(), Profile::developer());
-            config.profiles.insert("agent".to_string(), Profile::agent());
-            config.profiles.insert("readonly".to_string(), Profile::readonly());
+            config
+                .profiles
+                .insert("admin".to_string(), Profile::admin());
+            config
+                .profiles
+                .insert("developer".to_string(), Profile::developer());
+            config
+                .profiles
+                .insert("agent".to_string(), Profile::agent());
+            config
+                .profiles
+                .insert("readonly".to_string(), Profile::readonly());
             return Ok(config);
         }
         let content = std::fs::read_to_string(path).map_err(|e| {
@@ -236,10 +265,22 @@ impl PolicyConfig {
             crate::error::VesselError::InvalidArgument(format!("invalid policy.toml: {e}"))
         })?;
         // Ensure built-in profiles exist
-        config.profiles.entry("admin".to_string()).or_insert_with(Profile::admin);
-        config.profiles.entry("developer".to_string()).or_insert_with(Profile::developer);
-        config.profiles.entry("agent".to_string()).or_insert_with(Profile::agent);
-        config.profiles.entry("readonly".to_string()).or_insert_with(Profile::readonly);
+        config
+            .profiles
+            .entry("admin".to_string())
+            .or_insert_with(Profile::admin);
+        config
+            .profiles
+            .entry("developer".to_string())
+            .or_insert_with(Profile::developer);
+        config
+            .profiles
+            .entry("agent".to_string())
+            .or_insert_with(Profile::agent);
+        config
+            .profiles
+            .entry("readonly".to_string())
+            .or_insert_with(Profile::readonly);
         Ok(config)
     }
 }
@@ -298,13 +339,15 @@ mod tests {
 
     #[test]
     fn test_principal_on_behalf_of_requires_gateway() {
-        let err = Principal::from_peercred(1000, 1000, "developer".to_string(), Some(2000), None).unwrap_err();
+        let err = Principal::from_peercred(1000, 1000, "developer".to_string(), Some(2000), None)
+            .unwrap_err();
         assert!(err.to_string().contains("gateway"));
     }
 
     #[test]
     fn test_principal_on_behalf_of_allowed_from_gateway() {
-        let p = Principal::from_peercred(999, 999, "developer".to_string(), Some(2000), Some(999)).unwrap();
+        let p = Principal::from_peercred(999, 999, "developer".to_string(), Some(2000), Some(999))
+            .unwrap();
         assert_eq!(p.uid, 2000);
         assert_eq!(p.on_behalf_of, Some(2000));
     }

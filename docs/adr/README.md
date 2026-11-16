@@ -16,3 +16,5 @@ Keep entries short. Number monotonically.
 | [0009](0009-oci-runtime-interface.md) | OCI runtime interface | Accepted |
 | [0010](0010-image-store-and-overlayfs.md) | Image store and per-container overlayfs | Accepted |
 | [0011](0011-daemon-shim-supervision.md) | Daemon plus one shim per container | Accepted |
+| [0012](0012-network-backend-and-container-netns.md) | Network backend boundary and container network namespaces | Accepted |
+| [0013](0013-compose-via-docker-gateway.md) | Use Docker Compose through the compatibility gateway | Accepted |

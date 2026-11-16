@@ -2,9 +2,11 @@
 
 pub mod engine;
 pub mod policy;
+pub mod secret;
 pub mod store;
 pub mod volume;
 
 pub use engine::{run, Engine, Prepared, RunOptions, Running};
-pub use policy::PolicyEngine;
+pub use policy::{PolicyDecision, PolicyEngine};
+pub use secret::SecretInfo;
 pub use store::ContainerStore;

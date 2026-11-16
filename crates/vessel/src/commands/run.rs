@@ -10,7 +10,7 @@ use vessel_core::config::{
     CgroupLimits, ContainerSecurity, HealthConfig, Mount, NetworkMode, PortMapping, RestartMode,
     RestartPolicy, UlimitSpec,
 };
-use vessel_core::policy::Principal;
+use vessel_core::policy::{PolicyConfig, Principal};
 use vessel_core::units::parse_duration;
 use vessel_engine::{Engine, RunOptions};
 
@@ -35,6 +35,7 @@ pub fn execute(
     network: NetworkMode,
     network_name: Option<String>,
     mounts: Vec<Mount>,
+    secrets: Vec<vessel_core::config::SecretRef>,
     ports: Vec<PortMapping>,
     labels: BTreeMap<String, String>,
     ulimits: Vec<UlimitSpec>,
@@ -49,6 +50,7 @@ pub fn execute(
     health_timeout: &str,
     health_retries: u32,
     health_start_period: &str,
+    rootless: bool,
     json_output: bool,
 ) -> Result<i32> {
     let health = if !health_cmd.is_empty() {
@@ -64,13 +66,13 @@ pub fn execute(
     };
 
     // Create principal from current process credentials
+    let config = PolicyConfig::load().unwrap_or_default();
+    let current_uid = nix::unistd::Uid::current().as_raw();
+    let current_gid = nix::unistd::Gid::current().as_raw();
     let principal = Principal {
-        uid: nix::unistd::Uid::current().as_raw(),
-        gid: nix::unistd::Gid::current().as_raw(),
-        profile: vessel_core::policy::PolicyEngine::global().config.resolve_profile(
-            nix::unistd::Uid::current().as_raw(),
-            nix::unistd::Gid::current().as_raw(),
-        ).to_string(),
+        uid: current_uid,
+        gid: current_gid,
+        profile: config.resolve_profile(current_uid, current_gid).to_string(),
         on_behalf_of: None,
     };
 
@@ -95,6 +97,7 @@ pub fn execute(
         network,
         network_name,
         mounts,
+        secrets,
         ports,
         labels,
         ulimits,
@@ -106,6 +109,7 @@ pub fn execute(
         dns_search,
         health,
         principal: Some(principal),
+        rootless: Some(rootless),
     };
 
     if detach {
@@ -115,5 +119,5 @@ pub fn execute(
     if options.restart.mode != RestartMode::No {
         bail!("--restart requires --detach; a foreground run has no supervisor");
     }
-    Ok(Engine::open_default().run(options)?)
+    Ok(Engine::open_for(rootless).run(options)?)
 }

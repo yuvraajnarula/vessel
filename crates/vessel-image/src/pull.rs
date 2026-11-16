@@ -99,9 +99,8 @@ struct Rootfs {
     diff_ids: Vec<String>,
 }
 
-pub fn pull(options: &PullOptions) -> Result<PullResult, VesselError> {
+pub fn pull(store: &ImageStore, options: &PullOptions) -> Result<PullResult, VesselError> {
     let reference = normalize_reference(&options.reference)?;
-    let store = ImageStore::open_default()?;
     let mut client = RegistryClient::new(reference.clone(), options.config.clone())?;
     let host_platform = options
         .platform
@@ -202,7 +201,7 @@ pub fn pull(options: &PullOptions) -> Result<PullResult, VesselError> {
         let final_dir = store.layer_path(&job.chain_id)?;
         if !final_dir.is_dir() {
             let blob = store.blob_path(&job.descriptor.digest)?;
-            let temp = paths::layers_dir().join(format!(
+            let temp = store.root().join("layers").join(format!(
                 ".tmp-{}-{}-{}",
                 paths::digest_hex(&job.chain_id)?,
                 std::process::id(),

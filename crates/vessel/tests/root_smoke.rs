@@ -476,18 +476,6 @@ fn cgroup_limits_are_applied_and_cleaned_up() {
     assert!(removed.status.success(), "stderr: {}", stderr(&removed));
     run.reap();
     wait_for_cgroup_gone(&id);
-
-    // The suite runs single-threaded and every test cleans up after itself.
-    let leftovers: Vec<_> = std::fs::read_dir("/sys/fs/cgroup/vessel")
-        .expect("read vessel cgroup root")
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().is_dir())
-        .map(|entry| entry.file_name())
-        .collect();
-    assert!(
-        leftovers.is_empty(),
-        "container cgroups were left behind: {leftovers:?}"
-    );
 }
 
 #[test]

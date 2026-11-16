@@ -2,8 +2,8 @@
 
 use anyhow::{bail, Result};
 use serde_json::json;
-use vessel_core::policy::{PolicyEngine, Principal};
-use vessel_engine::PolicyEngine as EnginePolicyEngine;
+use vessel_core::policy::{PolicyConfig, Principal};
+use vessel_engine::PolicyEngine;
 
 pub fn execute(command: crate::cli::PolicyCommands, json_output: bool) -> Result<i32> {
     match command {
@@ -18,8 +18,7 @@ pub fn execute(command: crate::cli::PolicyCommands, json_output: bool) -> Result
 }
 
 fn show_policy(json_output: bool) -> Result<i32> {
-    let engine = EnginePolicyEngine::global();
-    let config = &engine.config;
+    let config = PolicyConfig::load()?;
 
     // Get current user's profile
     let current_uid = nix::unistd::Uid::current().as_raw();
@@ -40,7 +39,10 @@ fn show_policy(json_output: bool) -> Result<i32> {
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
         println!("Gateway UID: {:?}", config.gateway_uid);
-        println!("Current user: uid={}, gid={}, profile={}", current_uid, current_gid, profile_name);
+        println!(
+            "Current user: uid={}, gid={}, profile={}",
+            current_uid, current_gid, profile_name
+        );
         println!();
         println!("Profile '{}':", profile_name);
         println!("  allow_privileged: {}", profile.allow_privileged);
@@ -49,7 +51,10 @@ fn show_policy(json_output: bool) -> Result<i32> {
         println!("  allowed_registries: {:?}", profile.allowed_registries);
         println!("  allowed_images: {:?}", profile.allowed_images);
         println!("  cap_add_allowlist: {:?}", profile.cap_add_allowlist);
-        println!("  require_read_only_rootfs: {}", profile.require_read_only_rootfs);
+        println!(
+            "  require_read_only_rootfs: {}",
+            profile.require_read_only_rootfs
+        );
         println!("  require_no_new_privs: {}", profile.require_no_new_privs);
         println!("  max_memory: {:?}", profile.max_memory);
         println!("  max_cpus: {:?}", profile.max_cpus);
@@ -66,7 +71,8 @@ fn check_policy(
     args: Vec<String>,
     json_output: bool,
 ) -> Result<i32> {
-    let engine = EnginePolicyEngine::global();
+    let engine = PolicyEngine::global();
+    let config = PolicyConfig::load()?;
 
     // Parse arguments
     let mut arg_map = std::collections::BTreeMap::new();
@@ -81,12 +87,12 @@ fn check_policy(
         // Only admin can check as another user
         let current_uid = nix::unistd::Uid::current().as_raw();
         let current_gid = nix::unistd::Gid::current().as_raw();
-        let current_profile = engine.config.resolve_profile(current_uid, current_gid);
+        let current_profile = config.resolve_profile(current_uid, current_gid);
         if current_profile != "admin" {
             bail!("only admin can check policy as another user");
         }
         let gid = nix::unistd::Gid::current().as_raw(); // approximate
-        let profile_name = engine.config.resolve_profile(uid, gid);
+        let profile_name = config.resolve_profile(uid, gid);
         Principal {
             uid,
             gid,
@@ -96,7 +102,7 @@ fn check_policy(
     } else {
         let current_uid = nix::unistd::Uid::current().as_raw();
         let current_gid = nix::unistd::Gid::current().as_raw();
-        let profile_name = engine.config.resolve_profile(current_uid, current_gid);
+        let profile_name = config.resolve_profile(current_uid, current_gid);
         Principal {
             uid: current_uid,
             gid: current_gid,
@@ -106,10 +112,8 @@ fn check_policy(
     };
 
     let profile = engine.resolve_profile(&principal);
-    let mut decision = vessel_engine::policy::PolicyDecision::Allow;
-    let mut rule = "unknown".to_string();
 
-    match operation.as_str() {
+    let decision = match operation.as_str() {
         "create" => {
             // Parse create arguments
             let security = vessel_core::config::ContainerSecurity::default();
@@ -118,35 +122,33 @@ fn check_policy(
             let limits = vessel_core::config::CgroupLimits::default();
             let image = arg_map.get("image").map(|s| s.as_str()).unwrap_or("alpine");
 
-            decision = engine.check_create(&principal, &security, &network, &mounts, &limits, image);
+            engine.check_create(&principal, &security, &network, &mounts, &limits, image)
         }
         "exec" => {
             let container_creator_uid = arg_map.get("creator_uid").and_then(|s| s.parse().ok());
-            decision = engine.check_exec(&principal, container_creator_uid);
+            engine.check_exec(&principal, container_creator_uid)
         }
         "cp" => {
             let container_creator_uid = arg_map.get("creator_uid").and_then(|s| s.parse().ok());
-            decision = engine.check_cp(&principal, container_creator_uid);
+            engine.check_cp(&principal, container_creator_uid)
         }
         "commit" => {
             let container_creator_uid = arg_map.get("creator_uid").and_then(|s| s.parse().ok());
-            decision = engine.check_commit(&principal, container_creator_uid);
+            engine.check_commit(&principal, container_creator_uid)
         }
         "diff" => {
             let container_creator_uid = arg_map.get("creator_uid").and_then(|s| s.parse().ok());
-            decision = engine.check_diff(&principal, container_creator_uid);
+            engine.check_diff(&principal, container_creator_uid)
         }
         "network" => {
             let network = vessel_core::config::NetworkMode::Bridge;
-            decision = engine.check_network(&principal, &network);
+            engine.check_network(&principal, &network)
         }
-        "volume" => {
-            decision = engine.check_volume(&principal, "create");
-        }
+        "volume" => engine.check_volume(&principal, "create"),
         _ => {
             bail!("unknown operation: {}", operation);
         }
-    }
+    };
 
     match decision {
         vessel_engine::policy::PolicyDecision::Allow => {
@@ -157,11 +159,13 @@ fn check_policy(
             }
         }
         vessel_engine::policy::PolicyDecision::Deny { rule: r } => {
-            rule = r;
             if json_output {
-                println!("{}", json!({"allowed": false, "profile": profile.name, "rule": rule}));
+                println!(
+                    "{}",
+                    json!({"allowed": false, "profile": profile.name, "rule": r})
+                );
             } else {
-                println!("DENIED (profile: {}, rule: {})", profile.name, rule);
+                println!("DENIED (profile: {}, rule: {})", profile.name, r);
             }
         }
     }
@@ -170,7 +174,7 @@ fn check_policy(
 }
 
 fn show_audit(limit: usize, json_output: bool) -> Result<i32> {
-    let engine = EnginePolicyEngine::global();
+    let engine = PolicyEngine::global();
     let entries = engine.audit_entries(limit);
 
     if json_output {
@@ -180,7 +184,11 @@ fn show_audit(limit: usize, json_output: bool) -> Result<i32> {
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
         for entry in entries {
-            let decision_str = if entry.decision == "allow" { "ALLOW" } else { "DENY" };
+            let decision_str = if entry.decision == "allow" {
+                "ALLOW"
+            } else {
+                "DENY"
+            };
             println!(
                 "{} {} {} uid={} gid={} profile={} rule={}",
                 entry.timestamp,

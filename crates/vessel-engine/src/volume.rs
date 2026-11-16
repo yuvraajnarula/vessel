@@ -105,10 +105,7 @@ pub fn list() -> Result<Vec<VolumeInfo>, VesselError> {
         if validate_volume_name(&name).is_err() {
             continue;
         }
-        out.push(inspect(&name).unwrap_or(VolumeInfo {
-            name: name.clone(),
-            mountpoint: data_dir(&name).to_string_lossy().to_string(),
-        }));
+        out.push(inspect(&name)?);
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
@@ -123,11 +120,21 @@ pub fn inspect(name: &str) -> Result<VolumeInfo, VesselError> {
         )));
     }
     let path = meta_path(name);
-    if path.exists() {
-        if let Ok(text) = fs::read_to_string(&path) {
-            if let Ok(info) = serde_json::from_str::<VolumeInfo>(&text) {
-                return Ok(info);
-            }
+    match fs::read_to_string(&path) {
+        Ok(text) => {
+            return serde_json::from_str::<VolumeInfo>(&text).map_err(|error| {
+                VesselError::Internal(format!(
+                    "cannot decode volume metadata {}: {error}",
+                    path.display()
+                ))
+            });
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(VesselError::Filesystem(format!(
+                "cannot read volume metadata {}: {error}",
+                path.display()
+            )))
         }
     }
     Ok(VolumeInfo {
@@ -144,78 +151,29 @@ pub fn remove(name: &str) -> Result<(), VesselError> {
             "volume {name} not found"
         )));
     }
+    // Refuse to delete data that a container record still references, even a
+    // stopped one: restarting that container must not silently get a fresh
+    // volume.
+    for container in crate::store::ContainerStore::open_default().list()? {
+        for mount in &container.config.mounts {
+            if let vessel_core::config::Mount::Bind {
+                source,
+                named: true,
+                ..
+            } = mount
+            {
+                if source == name {
+                    return Err(VesselError::InvalidArgument(format!(
+                        "volume {name} is in use by container {} ({})",
+                        container.name, container.id
+                    )));
+                }
+            }
+        }
+    }
     fs::remove_dir_all(&dir).map_err(|error| {
         VesselError::Filesystem(format!("cannot remove volume {}: {error}", dir.display()))
     })
-}
-
-/// Best-effort safe resolution for host bind sources.
-/// Tries `openat2` with `RESOLVE_IN_ROOT|RESOLVE_NO_SYMLINKS` when available;
-/// falls back to canonicalization (rejects non-existent paths).
-pub fn resolve_bind_source(source: &std::path::Path) -> Result<PathBuf, VesselError> {
-    if !source.is_absolute() {
-        return Err(VesselError::InvalidArgument(format!(
-            "bind source {} must be an absolute path",
-            source.display()
-        )));
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(resolved) = resolve_with_openat2(source) {
-            return Ok(resolved);
-        }
-    }
-    source.canonicalize().map_err(|error| {
-        VesselError::InvalidArgument(format!(
-            "bind source {} cannot be resolved safely: {error}",
-            source.display()
-        ))
-    })
-}
-
-#[cfg(target_os = "linux")]
-fn resolve_with_openat2(path: &std::path::Path) -> Result<PathBuf, std::io::Error> {
-    use std::ffi::CString;
-    use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::ffi::OsStrExt;
-
-    const RESOLVE_NO_SYMLINKS: u64 = 0x04;
-    const RESOLVE_IN_ROOT: u64 = 0x10;
-    const SYS_OPENAT2: libc::c_long = 437;
-
-    #[repr(C)]
-    struct OpenHow {
-        flags: u64,
-        mode: u64,
-        resolve: u64,
-    }
-
-    let dir = std::fs::File::open("/")?;
-    let rel = path.strip_prefix("/").unwrap_or(path);
-    let c_path = CString::new(rel.as_os_str().as_bytes())
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL"))?;
-    let how = OpenHow {
-        flags: (libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
-        mode: 0,
-        resolve: RESOLVE_NO_SYMLINKS | RESOLVE_IN_ROOT,
-    };
-    // SAFETY: syscall arguments are valid for the duration of the call.
-    let fd = unsafe {
-        libc::syscall(
-            SYS_OPENAT2,
-            dir.as_raw_fd(),
-            c_path.as_ptr(),
-            &how as *const OpenHow,
-            std::mem::size_of::<OpenHow>(),
-        )
-    };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: fd is a valid open descriptor on success.
-    let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) };
-    let proc_path = format!("/proc/self/fd/{}", owned.as_raw_fd());
-    std::fs::canonicalize(proc_path)
 }
 
 pub fn is_named_volume_source(source: &str) -> bool {

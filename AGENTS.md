@@ -28,17 +28,43 @@ log views with cursor/truncation markers, repeat collapsing,
 environment redaction, JSON daemon logs with request ids, container labels, and
 the `vessel-mcp` tools. Golden JSON shapes live in `tests/golden/`.
 
-**Phase 7 (networking) is in progress.** Bridge `vessel0` (default
+**Phase 7 is complete.** The 2026-11-15 `make test-root` run passed all 17 root
+smoke tests, the security and OCI suites, and every daemon check. `cargo test`
+also passed. This includes `container:<id>` namespace sharing and stopped-target
+denial, plus the semantic `NetlinkOps` test backend.
+
+**Phase 8 (volumes, runtime flags and healthchecks) is complete.** The
+2026-11-16 `make test-root` run passed all 17 root smoke tests, the security
+and OCI suites, and every daemon check. Coverage includes bind mounts and
+volumes, runtime flags, health state transitions and timeouts, `cp`/`diff`/
+`commit`, and read-only secret mounts with inspect/log/environment redaction.
+**Phase 9 is complete through required item 9.7.** On 2026-11-16, the
+systemd-managed daemon restarted with the hardened unit, the `CHOWN`
+capability container completed, and the live daemon reported `NoNewPrivs: 0`.
+The separate non-root ping attempt was denied by policy and was not used as
+acceptance evidence. Item 9.8 is a stretch task and is deferred because Phase
+10 is next.
+
+**Phase 10 is complete (code).** All items 10.1-10.8 are done. Rootless pull/unpack is wired (`vessel pull --rootless` → `$XDG_DATA_HOME/vessel`). `vesseld` auto-detects rootless (uid != 0) or takes `--rootless`, using the rootless data root, `daemon_socket_for(true)` and `Engine::open_rootless()`. Rootless networking starts `slirp4netns`/`pasta` from inside the child's user+net namespace (`crates/vessel-runtime/src/rootless_net.rs`); the engine sets `netns_gate=false` for rootless. `packaging/systemd/user/vesseld.{socket,service}` provide `--user` socket activation with `Delegate=yes` for cgroup delegation. `vessel doctor` gains `check_cgroup_delegation`. Full Phase 10 acceptance (networked rootless pull/run) still needs a normal-user run with Docker Hub access and `systemd --user` delegation, which this environment could not verify. DG4 (files vs SQLite) remains on the phase 2 decision in ADR 0007 until querying actually hurts.
+
+**Phase 11 is in progress.** `vessel-compat` is a tokio HTTP/1.1 Docker API
+gateway over `/run/vessel/docker.sock` (socket-activated via
+`packaging/systemd/vessel-compat.{socket,service}`). It strips `/v1.NN`
+prefixes and reports API `1.44`. Core endpoints work: `/_ping`, `/version`,
+`/info`, container list/create/start/stop/kill/remove/inspect, image
+list/create/inspect, and 501/404 handling (`tests/compat/run.sh`). Streaming
+(logs/attach/exec), `stats`, `events`, networks/volumes, and the on-behalf-of
+identity hop remain (11.2-11.4).
+
+The completed Phase 7 networking includes bridge `vessel0` (default
 `10.89.0.0/16`, persisted IPAM, veth pairs, container default route), nftables
 NAT/masquerade in the dedicated `vessel` table, port publishing (`-p`
 `[ip:]host:container[/proto]` via DNAT plus a loopback userland proxy), and
 user-defined networks (`vessel network create|ls|rm|inspect`) with generated
 `/etc/hosts` name resolution, and startup reconciliation of leaked veths,
-rules and allocations are implemented and covered by the network section of
-`tests/daemon/run.sh`. Windows-side `localhost` forwarding was verified on
-WSL2 on 2026-11-13. Still open: 7.1 `container:<id>` mode and 7.6 the `ip`/`nft`
-trait wrapper. DG1 was answered on 2026-11-10 (ADR 0005); DG4 (files vs SQLite)
-remains on the phase 2 decision in ADR 0007 until querying actually hurts.
+rules and allocations, and is covered by `tests/daemon/run.sh`. Windows-side
+`localhost` forwarding was verified on WSL2 on 2026-11-13. DG1 was answered
+on 2026-11-10 (ADR 0005).
 
 ## Repository layout
 
@@ -52,7 +78,7 @@ remains on the phase 2 decision in ADR 0007 until querying actually hurts.
 | `crates/vessel-oci/` | OCI runtime binary (`create`, `start`, `state`, `kill`, `delete`, `features`) |
 | `crates/vesseld/` | daemon stub (phase 5) |
 | `crates/vessel-shim/` | container shim stub (phase 5) |
-| `crates/vessel-compat/` | Docker API stub (phase 6) |
+| `crates/vessel-compat/` | Docker API compatibility gateway (phase 11) |
 | `crates/vessel-mcp/` | MCP stdio server (`context`, `stats`, `logs`) |
 | `crates/vessel/tests/root_smoke.rs` | root-only tests, marked `#[ignore]` |
 | `tests/e2e/run.sh` | unprivileged CLI end-to-end checks |

@@ -19,6 +19,7 @@ use vessel_core::paths;
 
 pub struct Client {
     socket: PathBuf,
+    rootless: bool,
 }
 
 impl Client {
@@ -26,7 +27,21 @@ impl Client {
         let socket = std::env::var_os("VESSEL_SOCKET")
             .map(PathBuf::from)
             .unwrap_or_else(paths::daemon_socket);
-        Client { socket }
+        Client {
+            socket,
+            rootless: false,
+        }
+    }
+
+    /// Client for the per-user (rootless) daemon socket.
+    pub fn new_rootless() -> Self {
+        let socket = std::env::var_os("VESSEL_SOCKET")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| paths::daemon_socket_for(true));
+        Client {
+            socket,
+            rootless: true,
+        }
     }
 
     /// Returns a parsed JSON response, starting the daemon if needed.
@@ -115,7 +130,7 @@ impl Client {
         if self.is_alive() {
             return Ok(());
         }
-        spawn_daemon()?;
+        spawn_daemon(self.rootless)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             if self.is_alive() {
@@ -200,20 +215,25 @@ fn daemon_binary() -> PathBuf {
     PathBuf::from("vesseld")
 }
 
-fn spawn_daemon() -> Result<()> {
-    paths::ensure_runtime_dir()?;
-    if let Some(parent) = paths::data_root().parent() {
-        let _ = parent;
-    }
-    std::fs::create_dir_all(paths::data_root())?;
-    let log_path = paths::data_root().join("vesseld.log");
+fn spawn_daemon(rootless: bool) -> Result<()> {
+    let data_root = if rootless {
+        paths::rootless_data_root()
+    } else {
+        paths::data_root()
+    };
+    std::fs::create_dir_all(&data_root)?;
+    let log_path = data_root.join("vesseld.log");
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&log_path)
         .with_context(|| format!("cannot open {}", log_path.display()))?;
     let error_log = log.try_clone()?;
-    Command::new(daemon_binary())
+    let mut command = Command::new(daemon_binary());
+    if rootless {
+        command.arg("--rootless");
+    }
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(error_log))

@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
@@ -73,11 +74,11 @@ impl ChildHandle {
                 Err(_) => self.fail_ready_err("container setup reported an invalid init pid"),
             },
             ReadOutcome::Eof => {
-                self.fail_ready_err("container setup exited before reporting a pid")
+                Err(self.fail_ready_error("container setup exited before reporting a pid"))
             }
             ReadOutcome::Timeout => {
                 let _ = kill(self.pid, Signal::SIGKILL);
-                self.fail_ready_err("timed out waiting for container setup")
+                Err(self.fail_ready_error("timed out waiting for container setup"))
             }
         }
     }
@@ -197,18 +198,20 @@ impl ChildHandle {
     }
 
     fn fail_ready(&mut self, context: &str) -> Result<(), VesselError> {
+        Err(self.fail_ready_error(context))
+    }
+
+    fn fail_ready_error(&mut self, context: &str) -> VesselError {
         let mut error_bytes = Vec::new();
         let read_error = self.error_pipe.read_to_end(&mut error_bytes);
         let _ = waitpid(self.pid, None);
         if let Some(error) = child::parse_child_error(&error_bytes) {
-            return Err(error);
+            return error;
         }
         if let Err(error) = read_error {
-            return Err(VesselError::Internal(format!(
-                "cannot read setup error pipe: {error}"
-            )));
+            return VesselError::Internal(format!("cannot read setup error pipe: {error}"));
         }
-        Err(VesselError::RuntimeSetup(context.to_string()))
+        VesselError::RuntimeSetup(context.to_string())
     }
 }
 
@@ -244,14 +247,43 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
             drop(ready_write);
             drop(status_write);
             drop(gate_read);
+            let mut status_file = File::from(status_read);
+            let mut gate_file = File::from(gate_write);
+            if spec.rootless {
+                let mapping = match read_line(&mut status_file, READY_TIMEOUT) {
+                    ReadOutcome::Line(line) if line.trim() == "userns" => {
+                        install_userns_maps(child.as_raw(), spec)
+                    }
+                    ReadOutcome::Line(line) => Err(VesselError::Namespace(format!(
+                        "unexpected user namespace setup message: {}",
+                        line.trim()
+                    ))),
+                    ReadOutcome::Eof => Err(VesselError::Namespace(
+                        "setup child exited before creating its user namespace".into(),
+                    )),
+                    ReadOutcome::Timeout => Err(VesselError::Namespace(
+                        "timed out waiting for user namespace setup".into(),
+                    )),
+                };
+                if let Err(error) = mapping {
+                    let _ = kill(child, Signal::SIGKILL);
+                    let _ = waitpid(child, None);
+                    return Err(error);
+                }
+                gate_file.write_all(b"m").map_err(|error| {
+                    let _ = kill(child, Signal::SIGKILL);
+                    let _ = waitpid(child, None);
+                    VesselError::Namespace(format!("cannot release user namespace setup: {error}"))
+                })?;
+            }
             Ok(ChildHandle {
                 pid: child,
                 init_pid: None,
                 start_time: process::start_time(child.as_raw()),
                 error_pipe: File::from(read_fd),
                 ready_pipe: File::from(ready_read),
-                status_pipe: File::from(status_read),
-                gate_pipe: File::from(gate_write),
+                status_pipe: status_file,
+                gate_pipe: gate_file,
                 reaped: false,
             })
         }
@@ -263,6 +295,60 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
             child::run(spec, write_fd, ready_write, status_write, gate_read)
         }
     }
+}
+
+fn install_userns_maps(pid: i32, spec: &ContainerSpec) -> Result<(), VesselError> {
+    let proc = format!("/proc/{pid}");
+    let setgroups = format!("{proc}/setgroups");
+    if std::path::Path::new(&setgroups).exists() {
+        std::fs::write(&setgroups, "deny").map_err(|error| {
+            VesselError::Namespace(format!("cannot deny setgroups for namespace: {error}"))
+        })?;
+    }
+    install_one_map(pid, "uid_map", "newuidmap", spec.uid_map.as_deref())?;
+    install_one_map(pid, "gid_map", "newgidmap", spec.gid_map.as_deref())
+}
+
+fn install_one_map(
+    pid: i32,
+    proc_file: &str,
+    helper: &str,
+    mapping: Option<&str>,
+) -> Result<(), VesselError> {
+    let mapping = mapping.ok_or_else(|| {
+        VesselError::Namespace(format!("rootless setup has no {proc_file} mapping"))
+    })?;
+    let fields: Vec<&str> = mapping.split_whitespace().collect();
+    if fields.is_empty()
+        || !fields.len().is_multiple_of(3)
+        || fields.iter().any(|field| field.parse::<u32>().is_err())
+    {
+        return Err(VesselError::Namespace(format!(
+            "invalid {proc_file} mapping {mapping:?}"
+        )));
+    }
+    let path = format!("/proc/{pid}/{proc_file}");
+    if fields.len() == 3 {
+        return std::fs::write(path, format!("{} {} {}\n", fields[0], fields[1], fields[2]))
+            .map_err(|error| {
+                VesselError::Namespace(format!("cannot write {proc_file} for pid {pid}: {error}"))
+            });
+    }
+
+    let output = Command::new(helper)
+        .arg(pid.to_string())
+        .args(&fields)
+        .output()
+        .map_err(|error| {
+            VesselError::Namespace(format!("cannot run {helper} for subordinate IDs: {error}"))
+        })?;
+    if !output.status.success() {
+        return Err(VesselError::Namespace(format!(
+            "{helper} rejected the {proc_file} mapping: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
 }
 
 fn wait_for(child: Pid) -> Result<Exit, VesselError> {

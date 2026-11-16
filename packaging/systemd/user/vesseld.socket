@@ -1,0 +1,13 @@
+[Unit]
+Description=Vessel rootless container daemon socket
+Documentation=https://github.com/vessel-project/vessel
+
+[Socket]
+# Per-user socket under the user's runtime directory (set by systemd --user).
+ListenStream=%t/vessel/vessel.sock
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

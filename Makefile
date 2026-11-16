@@ -1,4 +1,4 @@
-.PHONY: all build release test test-unit test-e2e test-root test-daemon test-persist test-images lint fmt fmt-check clippy doctor baseline clean
+.PHONY: all build release test test-unit test-e2e test-root test-daemon test-persist test-images test-compat install-user lint fmt fmt-check clippy doctor baseline clean
 
 CARGO ?= cargo
 VESSEL_TEST_ROOT ?= /var/lib/vessel-test
@@ -46,6 +46,20 @@ test-persist: build
 # registry; run it explicitly with `make test-images`.
 test-images: build
 	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) PATH="$(PATH)" VESSEL_BIN=$(CURDIR)/target/debug/vessel bash tests/images/run.sh
+
+# Phase 11 Docker-compatibility gateway conformance. Uses an isolated data root
+# and socket; needs root to actually create containers.
+test-compat: build
+	sudo -E env VESSEL_COMPAT_BIN=$(CURDIR)/target/debug/vessel-compat VESSEL_BIN=$(CURDIR)/target/debug/vessel PATH="$(PATH)" bash tests/compat/run.sh
+
+# Install the rootless (--user) binaries into ~/.local/bin so the systemd
+# --user units can find them. Run as your normal user.
+install-user: build
+	mkdir -p $(HOME)/.local/bin
+	cp target/debug/vessel $(HOME)/.local/bin/vessel
+	cp target/debug/vesseld $(HOME)/.local/bin/vesseld
+	cp target/debug/vessel-compat $(HOME)/.local/bin/vessel-compat
+	@echo "Installed to ~/.local/bin; ensure ~/.local/bin is on your PATH"
 
 lint: fmt-check clippy
 

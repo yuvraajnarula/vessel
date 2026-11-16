@@ -1,0 +1,12 @@
+[Unit]
+Description=Vessel rootless Docker API compatibility socket
+Documentation=https://github.com/vessel-project/vessel
+
+[Socket]
+ListenStream=%t/vessel/docker.sock
+SocketMode=0600
+DirectoryMode=0700
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

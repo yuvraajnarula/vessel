@@ -149,6 +149,36 @@ pub fn validate_volume_name(name: &str) -> Result<(), VesselError> {
     Ok(())
 }
 
+/// Secrets are stored as one file under `<data-root>/secrets`, so the name must
+/// be a single safe path component. Unlike volume names, a leading dot is
+/// refused so a secret can never collide with the store's own metadata files.
+pub fn validate_secret_name(name: &str) -> Result<(), VesselError> {
+    let invalid = |reason: &str| {
+        Err(VesselError::InvalidArgument(format!(
+            "secret name {name:?} {reason}"
+        )))
+    };
+    if name.is_empty() {
+        return invalid("is empty");
+    }
+    if name.len() > 128 {
+        return invalid("is longer than 128 bytes");
+    }
+    if name.starts_with('.') {
+        return invalid("must not start with a dot");
+    }
+    if name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return invalid("contains a forbidden character");
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return invalid("contains a forbidden character");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,5 +277,25 @@ mod tests {
         for name in ["", ".", "..", "a/b", "a\\b"] {
             assert!(validate_volume_name(name).is_err(), "{name:?}");
         }
+    }
+
+    #[test]
+    fn secret_names_are_single_safe_components() {
+        for name in ["token", "db-password", "api.key_1", "A9"] {
+            assert!(validate_secret_name(name).is_ok(), "{name}");
+        }
+        for name in [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "a/b",
+            "a\\b",
+            "has space",
+            "nul\0",
+        ] {
+            assert!(validate_secret_name(name).is_err(), "{name:?}");
+        }
+        assert!(validate_secret_name(&"a".repeat(129)).is_err());
     }
 }

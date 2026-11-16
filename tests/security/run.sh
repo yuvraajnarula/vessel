@@ -122,7 +122,10 @@ fi
 
 in_container --allow-new-privs alpine /bin/sh -c 'grep NoNewPrivs /proc/self/status'
 if [[ $rc -eq 0 ]] && grep -q 'NoNewPrivs:[[:space:]]*0' <<<"$out"; then
-    pass "--allow-new-privs disables no_new_privs"
+    pass "--allow-new-privs disables no_new_privs when the active policy permits it"
+elif [[ $rc -eq 125 ]] && grep -q 'E_POLICY_DENIED' <<<"$out" &&
+    grep -q 'require_no_new_privs' <<<"$out"; then
+    pass "active policy denies disabling no_new_privs"
 else
     fail "--allow-new-privs did not take effect: $out"
 fi
@@ -141,14 +144,18 @@ else
     fail "--landlock blocked the allow-list (rc=$rc, output: $out)"
 fi
 
-# 11. --privileged is allowed for now but must announce itself loudly.
+# 11. --privileged must announce itself loudly when policy permits it; otherwise
+# the active profile must reject it explicitly.
 # Use the default log level: the warning is a normal WARN diagnostic.
 out=$(VESSEL_LOG=warn "$bin" run --rm --privileged alpine /bin/sh -c 'grep -E "^(CapEff|NoNewPrivs|Seccomp):" /proc/self/status' 2>&1)
 rc=$?
 if [[ $rc -eq 0 ]] &&
     grep -qi 'privileged disables container isolation' <<<"$out" &&
     grep -q 'Seccomp:[[:space:]]*0' <<<"$out"; then
-    pass "--privileged warns loudly and disables isolation"
+    pass "--privileged warns loudly and disables isolation when policy permits it"
+elif [[ $rc -eq 125 ]] && grep -q 'E_POLICY_DENIED' <<<"$out" &&
+    grep -q 'allow_privileged' <<<"$out"; then
+    pass "active policy denies privileged containers"
 else
     fail "--privileged warning or behaviour is wrong: $out"
 fi
