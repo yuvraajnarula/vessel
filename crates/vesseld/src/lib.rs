@@ -32,6 +32,7 @@ pub mod http;
 
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
 static ROOTLESS: AtomicBool = AtomicBool::new(false);
+static GATEWAY_UID: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// Returns an engine bound to the correct store for this daemon's mode.
 /// Set once at startup from the daemon config.
@@ -48,6 +49,10 @@ pub struct Config {
     pub idle_timeout: Option<Duration>,
     /// Run in rootless mode: use the per-user data root, socket and engine.
     pub rootless: bool,
+    /// UID of the compatibility gateway for on-behalf-of identity forwarding.
+    /// When set, a principal connecting as this UID may carry an
+    /// `on_behalf_of` UID that policy evaluates instead of its own.
+    pub gateway_uid: Option<u32>,
 }
 
 impl Config {
@@ -74,10 +79,14 @@ impl Config {
                 }
             }
         };
+        let gateway_uid = std::env::var("VESSEL_GATEWAY_UID")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok());
         Config {
             socket,
             idle_timeout,
             rootless,
+            gateway_uid,
         }
     }
 }
@@ -172,6 +181,10 @@ pub async fn run(config: Config) -> Result<()> {
 
     let state = Arc::new(DaemonState::new(config.idle_timeout));
     ROOTLESS.store(config.rootless, Ordering::Relaxed);
+    GATEWAY_UID.store(
+        config.gateway_uid.map(|uid| uid as u64).unwrap_or(u64::MAX),
+        Ordering::Relaxed,
+    );
     let engine = Engine::open_for(config.rootless);
     if let Err(error) = engine.reconcile() {
         tracing::warn!(%error, "startup reconciliation failed");
@@ -323,15 +336,37 @@ async fn serve(mut stream: UnixStream, state: Arc<DaemonState>) {
         "request"
     );
 
-    // Build principal from SO_PEERCRED
-    let principal = peer_cred.map(|cred| vessel_core::policy::Principal {
-        uid: cred.uid(),
-        gid: cred.gid(),
-        profile: vessel_engine::PolicyEngine::global()
-            .resolve_profile_name(cred.uid(), cred.gid())
-            .to_string(),
-        on_behalf_of: None,
-    });
+    // Build principal from SO_PEERCRED, honoring an optional on-behalf-of UID
+    // passed in the request query. The hop is only accepted when the connecting
+    // UID equals the configured gateway UID (VESSEL_GATEWAY_UID).
+    let gateway_uid = if GATEWAY_UID.load(Ordering::Relaxed) == u64::MAX {
+        None
+    } else {
+        Some(GATEWAY_UID.load(Ordering::Relaxed) as u32)
+    };
+    let on_behalf_of = request
+        .query
+        .get("on_behalf_of")
+        .and_then(|value| value.parse::<u32>().ok());
+    let principal = match peer_cred {
+        Some(cred) => match vessel_core::policy::Principal::from_peercred(
+            cred.uid(),
+            cred.gid(),
+            vessel_engine::PolicyEngine::global()
+                .resolve_profile_name(cred.uid(), cred.gid())
+                .to_string(),
+            on_behalf_of,
+            gateway_uid,
+        ) {
+            Ok(principal) => Some(principal),
+            Err(error) => {
+                let _ = http::send_error(&mut stream, &error).await;
+                state.connections.fetch_sub(1, Ordering::Relaxed);
+                return;
+            }
+        },
+        None => None,
+    };
 
     if let Err(error) = route(&mut stream, &request, &state, principal).await {
         let _ = http::send_error(&mut stream, &error).await;

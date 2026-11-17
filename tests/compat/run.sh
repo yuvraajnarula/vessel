@@ -38,6 +38,8 @@ elif [[ -x /bin/sh ]]; then
 fi
 
 export VESSEL_ROOT="$DATA"
+export VESSEL_ROOTLESS=0
+export VESSEL_COMPAT_ROOTLESS=0
 export VESSEL_COMPAT_SOCKET="$SOCKET"
 export VESSEL_COMPAT_NO_IDLE=1
 export VESSEL_NO_IDLE=1
@@ -95,6 +97,54 @@ sleep 1
 code=$(req DELETE "/v1.24/containers/$CID?force=1")
 [[ "$code" == "204" || "$code" == "200" ]] || fail "container remove returned $code"
 pass "DELETE /containers/$CID -> $code"
+
+# Image tag + remove round-trip.
+code=$(req POST "/v1.24/containers/create" '{"Image":"alpine","Cmd":["/bin/true"],"name":"tagme"}')
+[[ "$code" == "201" ]] || fail "named container create returned $code"
+pass "POST /containers/create (name=tagme) -> 201"
+
+code=$(req POST "/v1.24/images/alpine/tag?tag=local")
+[[ "$code" == "201" || "$code" == "200" ]] || fail "image tag returned $code"
+pass "POST /images/alpine/tag -> $code"
+
+code=$(req GET "/v1.24/images/alpine:local/json")
+[[ "$code" == "200" ]] || fail "tagged image inspect returned $code"
+pass "GET /images/alpine:local/json -> 200"
+
+code=$(req DELETE "/v1.24/images/alpine:local")
+[[ "$code" == "200" || "$code" == "204" ]] || fail "image remove returned $code"
+pass "DELETE /images/alpine:local -> $code"
+
+# Restart + wait on a daemon container.
+code=$(req POST "/v1.24/containers/create" '{"Image":"alpine","Cmd":["sleep","1"]}')
+[[ "$code" == "201" ]] || fail "sleep container create returned $code"
+CID2=$(grep -o '"Id":"[^"]*"' "$WORK/out" | head -1 | cut -d'"' -f4)
+code=$(req POST "/v1.24/containers/$CID2/start")
+[[ "$code" == "204" || "$code" == "200" ]] || fail "sleep container start returned $code"
+pass "POST /containers/$CID2/start -> $code"
+
+code=$(req POST "/v1.24/containers/$CID2/restart")
+[[ "$code" == "200" || "$code" == "204" ]] || fail "container restart returned $code"
+pass "POST /containers/$CID2/restart -> $code"
+
+code=$(req POST "/v1.24/containers/$CID2/wait?t=10")
+[[ "$code" == "200" ]] || fail "container wait returned $code"
+grep -q '"StatusCode"' "$WORK/out" || fail "wait body missing StatusCode"
+pass "POST /containers/$CID2/wait -> 200"
+
+code=$(req DELETE "/v1.24/containers/$CID2?force=1")
+[[ "$code" == "204" || "$code" == "200" ]] || fail "sleep container remove returned $code"
+pass "DELETE /containers/$CID2 -> $code"
+
+# Out-of-scope endpoints return a clear message.
+code=$(req POST /v1.24/build)
+[[ "$code" == "500" || "$code" == "501" ]] || fail "docker build returned $code"
+grep -qi 'vessel load' "$WORK/out" || fail "build error did not mention vessel load"
+pass "POST /build -> $code (points to vessel load)"
+
+code=$(req POST "/v1.24/images/alpine/push")
+[[ "$code" == "501" ]] || fail "image push returned $code"
+pass "POST /images/alpine/push -> 501"
 
 code=$(req GET /v1.24/unknown/endpoint)
 [[ "$code" == "501" ]] || fail "unknown endpoint returned $code"

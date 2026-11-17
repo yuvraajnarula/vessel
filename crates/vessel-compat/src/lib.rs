@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use clap::Parser;
@@ -237,14 +237,6 @@ async fn serve(
     state.connections.fetch_add(1, Ordering::Relaxed);
     state.touch();
     let peer_cred = stream.peer_cred().ok();
-    let principal = peer_cred.as_ref().map(|cred| Principal {
-        uid: cred.uid(),
-        gid: cred.gid(),
-        profile: PolicyEngine::global()
-            .resolve_profile_name(cred.uid(), cred.gid())
-            .to_string(),
-        on_behalf_of: None,
-    });
 
     let request = match read_request(&mut stream).await {
         Ok(Some(request)) => request,
@@ -266,6 +258,24 @@ async fn serve(
         path = %request.path,
         "compat request"
     );
+
+    // Build principal from SO_PEERCRED, honoring an optional on-behalf-of
+    // UID passed in the request query. The hop is only accepted when the
+    // connecting UID equals the configured gateway UID.
+    let principal = peer_cred.as_ref().map(|cred| {
+        let on_behalf_of = request
+            .query
+            .get("on_behalf_of")
+            .and_then(|value| value.parse::<u32>().ok());
+        Principal {
+            uid: cred.uid(),
+            gid: cred.gid(),
+            profile: PolicyEngine::global()
+                .resolve_profile_name(cred.uid(), cred.gid())
+                .to_string(),
+            on_behalf_of,
+        }
+    });
 
     let path = strip_version_prefix(&request.path);
     let result = route(&mut stream, &request, &path, &engine, principal.as_ref()).await;
@@ -436,6 +446,59 @@ async fn route(
             engine.remove(id, force)?;
             Response::json(204, &json!({})).write(stream).await?;
         }
+        ("POST", ["containers", id, "restart"]) => {
+            // Docker restarts a running container: stop it (SIGTERM, then
+            // SIGKILL after a short grace) and bring it back up.
+            if let Ok(container) = engine.inspect(id) {
+                if container.state.status == vessel_core::config::ContainerStatus::Running {
+                    let _ = engine.signal(id, nix::sys::signal::Signal::SIGTERM);
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    loop {
+                        match engine.inspect(id) {
+                            Ok(c) if c.state.status != vessel_core::config::ContainerStatus::Running => {
+                                break;
+                            }
+                            Ok(_) | Err(_) => {}
+                        }
+                        if Instant::now() >= deadline {
+                            let _ = engine.signal(id, nix::sys::signal::Signal::SIGKILL);
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }
+            let _ = engine.restart(id)?;
+            Response::json(200, &json!({})).write(stream).await?;
+        }
+        ("POST", ["containers", id, "wait"]) => {
+            let timeout = request
+                .query
+                .get("t")
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(30);
+            let deadline = Instant::now() + Duration::from_secs(timeout);
+            // Docker's /wait polls until the container exists and exits.
+            let state = loop {
+                match engine.wait_container(id) {
+                    Ok(state) => break state,
+                    Err(VesselError::ContainerNotFound(_)) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            Response::json(
+                200,
+                &json!({
+                    "StatusCode": state.exit_code.unwrap_or(0),
+                    "Error": state.signal,
+                }),
+            )
+            .write(stream)
+            .await?;
+        }
         ("GET", ["containers", id, "json"]) => {
             let container = engine.inspect(id)?;
             Response::json(200, &docker_container_inspect(&container))
@@ -492,6 +555,44 @@ async fn route(
             Response::json(200, &docker_image_inspect(&image))
                 .write(stream)
                 .await?;
+        }
+        ("POST", ["images", name, "tag"]) => {
+            let store = image_store()?;
+            let image = store.resolve(name)?;
+            let tag = request
+                .query
+                .get("tag")
+                .cloned()
+                .unwrap_or_else(|| "latest".to_string());
+            store.tag(&format!("{name}:{tag}"), &image.manifest_digest)?;
+            Response::json(201, &json!({})).write(stream).await?;
+        }
+        ("DELETE", ["images", name]) => {
+            let store = image_store()?;
+            match store.remove(name)? {
+                Some(_) => Response::json(200, &json!({})).write(stream).await?,
+                None => Response::json(404, &json!({"message": "no such image"}))
+                    .write(stream)
+                    .await?,
+            }
+        }
+        ("POST", ["images", _name, "push"]) => {
+            send_error(
+                stream,
+                501,
+                "vessel-compat: POST /images/:name/push is not supported; \
+                 use `vessel pull` to fetch images",
+            )
+            .await?;
+        }
+        ("POST", ["build"]) => {
+            send_error(
+                stream,
+                500,
+                "vessel-compat: docker build is not supported; \
+                 build the image elsewhere and load it with `vessel load`",
+            )
+            .await?;
         }
         ("GET", ["containers", id, "logs"]) => {
             // Stream the container's JSONL log file. Non-follow returns the

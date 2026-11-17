@@ -1261,6 +1261,23 @@ impl Engine {
         self.store.remove(&container.id)
     }
 
+    /// Blocks until `selector` leaves the running state and returns its exit
+    /// status. Used by the API's `/wait` endpoint; the caller is responsible
+    /// for enforcing a timeout. The shim owns the authoritative exit
+    /// transition, so this polls the durable store rather than taking a
+    /// `Running` handle (which belongs to the supervising shim).
+    pub fn wait_container(&self, selector: &str) -> Result<ContainerState, VesselError> {
+        loop {
+            let container = self.store.find(selector)?;
+            match container.state.status {
+                ContainerStatus::Running | ContainerStatus::Created => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                _ => return Ok(container.state),
+            }
+        }
+    }
+
     /// Marks containers whose process disappeared as dead and cleans up their
     /// cgroups. This is the daemon's startup reconciliation.
     pub fn reconcile(&self) -> Result<(), VesselError> {
