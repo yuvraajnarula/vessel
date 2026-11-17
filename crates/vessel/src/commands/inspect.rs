@@ -6,7 +6,7 @@ use vessel_core::redact;
 use vessel_engine::Engine;
 
 pub fn execute(selector: &str, json_output: bool) -> Result<()> {
-    let mut container = Engine::open_default().inspect(selector)?;
+    let mut container = Engine::open_for(crate::commands::is_rootless()).inspect(selector)?;
     // `inspect` reads the store directly, so redaction happens here rather
     // than only in the daemon route.
     container.config.env = redact::redact_env(&container.config.env);

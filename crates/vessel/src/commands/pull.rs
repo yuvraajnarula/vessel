@@ -8,5 +8,5 @@ pub fn execute(
     rootless: bool,
     json_output: bool,
 ) -> Result<()> {
-    execute_pull(image, platform, rootless, json_output)
+    execute_pull(image, platform, json_output, rootless)
 }

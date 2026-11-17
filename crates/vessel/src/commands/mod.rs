@@ -17,3 +17,9 @@ pub mod rootfs;
 pub mod run;
 pub mod secret;
 pub mod volume;
+
+/// Returns true when the current effective user is not root, meaning Vessel
+/// should operate in rootless mode (per-user data root and daemon socket).
+pub fn is_rootless() -> bool {
+    !nix::unistd::Uid::effective().is_root()
+}

@@ -9,7 +9,7 @@ use vessel_engine::Engine;
 
 pub fn execute(all: bool, filters: &[String], json_output: bool) -> Result<()> {
     let label_filter = crate::commands::filter::label(filters)?;
-    let containers: Vec<Container> = Engine::open_default()
+    let containers: Vec<Container> = Engine::open_for(crate::commands::is_rootless())
         .list(all)?
         .into_iter()
         .filter(|container| {

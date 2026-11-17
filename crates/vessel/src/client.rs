@@ -24,13 +24,14 @@ pub struct Client {
 
 impl Client {
     pub fn new() -> Self {
+        // Auto-detect rootless: a non-root user always talks to the per-user
+        // daemon. Root defaults to the rootful daemon; `--rootless` selects the
+        // rootless one explicitly via `new_rootless`.
+        let rootless = !nix::unistd::Uid::effective().is_root();
         let socket = std::env::var_os("VESSEL_SOCKET")
             .map(PathBuf::from)
-            .unwrap_or_else(paths::daemon_socket);
-        Client {
-            socket,
-            rootless: false,
-        }
+            .unwrap_or_else(|| paths::daemon_socket_for(rootless));
+        Client { socket, rootless }
     }
 
     /// Client for the per-user (rootless) daemon socket.

@@ -24,7 +24,7 @@ pub fn execute(command: SecretCommands, json_output: bool) -> Result<i32> {
                         .context("cannot read secret from stdin")?;
                 }
             }
-            let info = secret::create(&name, &value)?;
+            let info = secret::create(&name, &value, crate::commands::is_rootless())?;
             // Drop the value as soon as it has been persisted.
             value.fill(0);
             if json_output {
@@ -34,7 +34,7 @@ pub fn execute(command: SecretCommands, json_output: bool) -> Result<i32> {
             }
         }
         SecretCommands::Ls => {
-            let secrets = secret::list()?;
+            let secrets = secret::list(crate::commands::is_rootless())?;
             if json_output {
                 println!("{}", serde_json::to_string_pretty(&secrets)?);
             } else {
@@ -45,7 +45,7 @@ pub fn execute(command: SecretCommands, json_output: bool) -> Result<i32> {
         }
         SecretCommands::Rm { names } => {
             for name in names {
-                secret::remove(&name)?;
+                secret::remove(&name, crate::commands::is_rootless())?;
                 if !json_output {
                     println!("{name}");
                 }
