@@ -239,6 +239,10 @@ impl ContainerStore {
         if !directory.is_dir() {
             return Err(VesselError::ContainerNotFound(id.to_string()));
         }
+        // OverlayFS creates `overlay/work/work/` with mode 0000. Root can still
+        // remove it (CAP_DAC_OVERRIDE) but an unprivileged user gets EACCES, so
+        // restore owner rwx on the overlay work tree before deleting it.
+        relax_overlay_permissions(&directory);
         fs::remove_dir_all(&directory).map_err(|error| {
             VesselError::Filesystem(format!(
                 "cannot remove container directory {}: {error}",
@@ -389,6 +393,41 @@ fn sync_dir(directory: &Path) -> Result<(), VesselError> {
     handle.sync_all().map_err(|error| {
         VesselError::Filesystem(format!("cannot fsync {}: {error}", directory.display()))
     })
+}
+
+/// OverlayFS creates `<container>/overlay/work/work/` with mode 0000. An
+/// unprivileged user cannot open or delete it, so restore owner rwx on every
+/// directory under the overlay tree before removal. Best-effort: failures are
+/// ignored so a missing overlay does not block removal.
+fn relax_overlay_permissions(container_dir: &Path) {
+    let overlay = container_dir.join("overlay");
+    let Ok(entries) = fs::read_dir(&overlay) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            relax_dir_permissions(&path);
+        }
+    }
+}
+
+fn relax_dir_permissions(dir: &Path) {
+    if let Ok(metadata) = fs::metadata(dir) {
+        let mut permissions = metadata.permissions();
+        let mode = permissions.mode();
+        // Add owner rwx without removing any existing bits.
+        permissions.set_mode(mode | 0o700);
+        let _ = fs::set_permissions(dir, permissions);
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                relax_dir_permissions(&path);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -496,7 +496,11 @@ impl Running {
         }
         self.proxies.clear();
         if self.network.is_some() {
-            if let Err(error) = network::detach(&self.id, self.config.network_name.as_deref()) {
+            if let Err(error) = network::detach(
+                &self.id,
+                self.config.network_name.as_deref(),
+                self.config.rootless.unwrap_or(false),
+            ) {
                 tracing::warn!(id = %self.id, %error, "cannot release container network");
             }
             self.network = None;
@@ -614,14 +618,15 @@ impl Engine {
 
         let (rootfs, user_root, overlay_lowerdir, image_digest, command, env, cwd, user) =
             if let Some(ref image) = stored_image {
-                let layer = image.layer_path()?;
+                let rootless = options.rootless.unwrap_or(false);
+                let layer = image.layer_path_for(rootless)?;
                 if !layer.is_dir() {
                     return Err(VesselError::ImagePullFailed(format!(
                         "image {} has no unpacked layers; pull it again",
                         image.reference
                     )));
                 }
-                let merged = paths::overlay_merged(&id);
+                let merged = paths::overlay_merged_for(&id, rootless);
                 let command = effective_command(
                     &image.config,
                     &options.command,
@@ -984,7 +989,11 @@ impl Engine {
                         let _ = kill(Pid::from_raw(netns_pid), Signal::SIGKILL);
                         let _ = handle.wait();
                         let _ = cgroup.remove();
-                        let _ = network::detach(&config.id, config.network_name.as_deref());
+                        let _ = network::detach(
+                            &config.id,
+                            config.network_name.as_deref(),
+                            config.rootless.unwrap_or(false),
+                        );
                         self.finish_failed(&store, &config, &error);
                         return Err(error);
                     }
@@ -1010,7 +1019,11 @@ impl Engine {
                 if let Err(error) = handle.wait_payload_ready() {
                     let _ = cgroup.remove();
                     if network.is_some() {
-                        let _ = network::detach(&config.id, config.network_name.as_deref());
+                        let _ = network::detach(
+                            &config.id,
+                            config.network_name.as_deref(),
+                            config.rootless.unwrap_or(false),
+                        );
                     }
                     self.finish_failed(&store, &config, &error);
                     return Err(error);
@@ -1020,7 +1033,11 @@ impl Engine {
             Err(error) => {
                 let _ = cgroup.remove();
                 if network.is_some() {
-                    let _ = network::detach(&config.id, config.network_name.as_deref());
+                    let _ = network::detach(
+                        &config.id,
+                        config.network_name.as_deref(),
+                        config.rootless.unwrap_or(false),
+                    );
                 }
                 self.finish_failed(&store, &config, &error);
                 return Err(error);
@@ -1036,7 +1053,11 @@ impl Engine {
                 let _ = handle.wait();
                 let _ = cgroup.remove();
                 if network.is_some() {
-                    let _ = network::detach(&config.id, config.network_name.as_deref());
+                    let _ = network::detach(
+                        &config.id,
+                        config.network_name.as_deref(),
+                        config.rootless.unwrap_or(false),
+                    );
                 }
                 self.finish_failed(&store, &config, &error);
                 return Err(error);
@@ -1051,7 +1072,11 @@ impl Engine {
             let _ = handle.wait();
             let _ = cgroup.remove();
             if network.is_some() {
-                let _ = network::detach(&config.id, config.network_name.as_deref());
+                let _ = network::detach(
+                    &config.id,
+                    config.network_name.as_deref(),
+                    config.rootless.unwrap_or(false),
+                );
             }
             return Err(VesselError::Filesystem(format!(
                 "cannot record running state for {}: {error}",
@@ -1204,11 +1229,15 @@ impl Engine {
         if let Err(error) = cgroup::remove_by_id(&container.id) {
             tracing::warn!(id = %container.id, %error, "cannot remove container cgroup");
         }
-        if let Err(error) = network::detach(&container.id, container.config.network_name.as_deref())
-        {
+        let rootless = container.config.rootless.unwrap_or(false);
+        if let Err(error) = network::detach(
+            &container.id,
+            container.config.network_name.as_deref(),
+            rootless,
+        ) {
             tracing::warn!(id = %container.id, %error, "cannot release container network");
         }
-        let _ = fs::remove_dir_all(paths::container_runtime_dir(&container.id));
+        let _ = fs::remove_dir_all(paths::container_runtime_dir_for(&container.id, rootless));
         self.store.remove(&container.id)
     }
 
@@ -1246,9 +1275,11 @@ impl Engine {
             if let Err(error) = cgroup::remove_by_id(&container.id) {
                 tracing::warn!(id = %container.id, %error, "cannot clean up stale cgroup");
             }
-            if let Err(error) =
-                network::detach(&container.id, container.config.network_name.as_deref())
-            {
+            if let Err(error) = network::detach(
+                &container.id,
+                container.config.network_name.as_deref(),
+                container.config.rootless.unwrap_or(false),
+            ) {
                 tracing::warn!(id = %container.id, %error, "cannot clean up stale network");
             }
         }
@@ -1601,7 +1632,8 @@ fn build_spec(
         merged: config.rootfs.clone(),
     });
 
-    let (secret_mounts, secret_handles) = build_secret_mounts(&config.secrets)?;
+    let (secret_mounts, secret_handles) =
+        build_secret_mounts(&config.secrets, config.rootless.unwrap_or(false))?;
 
     Ok(ContainerSpec {
         rootfs: config.rootfs.clone(),
@@ -1722,11 +1754,12 @@ fn program_in_path(program: &str) -> bool {
 
 fn build_secret_mounts(
     secrets: &[SecretRef],
+    rootless: bool,
 ) -> Result<(Vec<SecretMountSpec>, Vec<Arc<File>>), VesselError> {
     let mut mounts = Vec::new();
     let mut handles = Vec::new();
     for secret in secrets {
-        let value = crate::secret::read(&secret.name)?;
+        let value = crate::secret::read(&secret.name, rootless)?;
         let name = CString::new(secret.name.as_bytes()).map_err(|_| {
             VesselError::InvalidArgument(format!(
                 "secret name {:?} contains a NUL byte",

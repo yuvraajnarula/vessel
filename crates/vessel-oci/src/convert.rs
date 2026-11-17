@@ -229,6 +229,7 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         cgroup_path: None,
         namespace_flags,
         netns_gate: false,
+        rootless_net: false,
         netns_target: None,
         netns_target_fd: None,
         rootfs_propagation,

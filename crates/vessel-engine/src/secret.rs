@@ -25,11 +25,7 @@ pub struct SecretInfo {
 
 fn ensure_store(rootless: bool) -> Result<PathBuf, VesselError> {
     paths::ensure_data_root_for(rootless)?;
-    let directory = if rootless {
-        paths::rootless_data_root().join("secrets")
-    } else {
-        paths::secrets_dir()
-    };
+    let directory = paths::secrets_dir_for(rootless);
     fs::create_dir_all(&directory).map_err(|error| {
         VesselError::Filesystem(format!(
             "cannot create secret directory {}: {error}",
@@ -40,15 +36,15 @@ fn ensure_store(rootless: bool) -> Result<PathBuf, VesselError> {
 }
 
 /// Stores a new secret. Existing names are never overwritten implicitly.
-pub fn create(name: &str, value: &[u8]) -> Result<SecretInfo, VesselError> {
+pub fn create(name: &str, value: &[u8], rootless: bool) -> Result<SecretInfo, VesselError> {
     validate_secret_name(name)?;
     if value.len() > MAX_SECRET_BYTES {
         return Err(VesselError::InvalidArgument(format!(
             "secret {name} is larger than {MAX_SECRET_BYTES} bytes"
         )));
     }
-    let _directory = ensure_store()?;
-    let path = paths::secret_path(name);
+    let _directory = ensure_store(rootless)?;
+    let path = paths::secret_path_for(rootless, name);
     let mut options = OpenOptions::new();
     options.write(true).create_new(true).mode(0o600);
     let mut file = match options.open(&path) {
@@ -89,9 +85,9 @@ pub fn create(name: &str, value: &[u8]) -> Result<SecretInfo, VesselError> {
 /// Reads one secret value for a container start. The value is never logged or
 /// serialized; callers must place it in a memfd or pass it directly to mount
 /// setup.
-pub fn read(name: &str) -> Result<Vec<u8>, VesselError> {
+pub fn read(name: &str, rootless: bool) -> Result<Vec<u8>, VesselError> {
     validate_secret_name(name)?;
-    let path = paths::secret_path(name);
+    let path = paths::secret_path_for(rootless, name);
     let mut options = OpenOptions::new();
     options.read(true).custom_flags(libc::O_NOFOLLOW);
     let file = match options.open(&path) {
@@ -133,8 +129,8 @@ pub fn read(name: &str) -> Result<Vec<u8>, VesselError> {
 }
 
 /// Lists secret names and creation times, never values.
-pub fn list() -> Result<Vec<SecretInfo>, VesselError> {
-    let directory = ensure_store()?;
+pub fn list(rootless: bool) -> Result<Vec<SecretInfo>, VesselError> {
+    let directory = ensure_store(rootless)?;
     let entries = fs::read_dir(&directory).map_err(|error| {
         VesselError::Filesystem(format!(
             "cannot read secret directory {}: {error}",
@@ -179,9 +175,9 @@ pub fn list() -> Result<Vec<SecretInfo>, VesselError> {
 
 /// Removes one secret. Existing containers keep the value they received at
 /// start time; a stopped container that is restarted will fail clearly.
-pub fn remove(name: &str) -> Result<(), VesselError> {
+pub fn remove(name: &str, rootless: bool) -> Result<(), VesselError> {
     validate_secret_name(name)?;
-    let path = paths::secret_path(name);
+    let path = paths::secret_path_for(rootless, name);
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(
