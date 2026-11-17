@@ -69,17 +69,25 @@ pub struct Sessions {
     execs: Vec<ExecSession>,
     attach_pending: Option<AttachPending>,
     attach_client: Option<AttachClient>,
+    rootless: bool,
 }
 
 impl Sessions {
-    pub fn new(id: &str) -> io::Result<Self> {
-        let dir = paths::exec_dir(id);
+    pub fn new(id: &str, rootless: bool) -> io::Result<Self> {
+        let dir = paths::exec_dir_for(id, rootless);
         fs::create_dir_all(&dir)?;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
-        fs::create_dir_all(paths::exec_socket_dir())?;
-        fs::set_permissions(paths::exec_socket_dir(), fs::Permissions::from_mode(0o770))?;
+        fs::create_dir_all(paths::exec_socket_dir_for(rootless))?;
+        fs::set_permissions(
+            paths::exec_socket_dir_for(rootless),
+            fs::Permissions::from_mode(0o770),
+        )?;
         if let Ok(Some(group)) = nix::unistd::Group::from_name("vessel") {
-            let _ = nix::unistd::chown(paths::exec_socket_dir().as_path(), None, Some(group.gid));
+            let _ = nix::unistd::chown(
+                paths::exec_socket_dir_for(rootless).as_path(),
+                None,
+                Some(group.gid),
+            );
         }
         // Remove sockets and status files from a crashed shim.
         if let Ok(entries) = fs::read_dir(&dir) {
@@ -91,6 +99,7 @@ impl Sessions {
             execs: Vec::new(),
             attach_pending: None,
             attach_client: None,
+            rootless,
         })
     }
 
@@ -99,7 +108,7 @@ impl Sessions {
             return Err(VesselError::InvalidArgument("exec command is empty".into()));
         }
         let token = new_token()?;
-        let socket = paths::exec_socket_path(&token);
+        let socket = paths::exec_socket_path_for(&token, self.rootless);
         let listener = bind_socket(&socket)?;
         self.execs.push(ExecSession {
             token: token.clone(),
@@ -139,11 +148,11 @@ impl Sessions {
             return Ok(json!({
                 "ok": true,
                 "token": pending.token,
-                "socket": paths::exec_socket_path(&pending.token),
+                "socket": paths::exec_socket_path_for(&pending.token, self.rootless),
             }));
         }
         let token = new_token()?;
-        let socket = paths::exec_socket_path(&token);
+        let socket = paths::exec_socket_path_for(&token, self.rootless);
         let listener = bind_socket(&socket)?;
         self.attach_pending = Some(AttachPending {
             token: token.clone(),
@@ -292,7 +301,7 @@ impl Sessions {
                 }
                 Err(error) => {
                     let _ = (&stream).write_all(format!("vessel: {error}\n").as_bytes());
-                    write_status(id, &token, 125, None);
+                    write_status(id, &token, 125, None, self.rootless);
                     self.execs.remove(index);
                     return Err(error);
                 }
@@ -316,7 +325,7 @@ impl Sessions {
                 }
                 Err(error) => {
                     let _ = (&stream).write_all(format!("vessel: {error}\n").as_bytes());
-                    write_status(id, &token, 125, None);
+                    write_status(id, &token, 125, None, self.rootless);
                     self.execs.remove(index);
                     return Err(error);
                 }
@@ -397,7 +406,7 @@ impl Sessions {
             }
             let session = self.execs.remove(index);
             if let Some((code, signal)) = session.exit {
-                write_status(id, &session.token, code, signal);
+                write_status(id, &session.token, code, signal, self.rootless);
             }
         }
 
@@ -468,7 +477,7 @@ impl Sessions {
                         self.execs[index].pid = None;
                         index += 1;
                     } else {
-                        write_status(id, &self.execs[index].token, code, None);
+                        write_status(id, &self.execs[index].token, code, None, self.rootless);
                         self.execs.remove(index);
                     }
                 }
@@ -479,7 +488,13 @@ impl Sessions {
                         self.execs[index].pid = None;
                         index += 1;
                     } else {
-                        write_status(id, &self.execs[index].token, code, Some(signal as i32));
+                        write_status(
+                            id,
+                            &self.execs[index].token,
+                            code,
+                            Some(signal as i32),
+                            self.rootless,
+                        );
                         self.execs.remove(index);
                     }
                 }
@@ -499,22 +514,22 @@ impl Sessions {
                     nix::sys::signal::Signal::SIGKILL,
                 );
                 let _ = waitpid(nix::unistd::Pid::from_raw(pid), None);
-                write_status(id, &session.token, 137, Some(9));
+                write_status(id, &session.token, 137, Some(9), self.rootless);
             } else if let Some((code, signal)) = session.exit {
                 // The process finished but the console was not drained yet.
-                write_status(id, &session.token, code, signal);
+                write_status(id, &session.token, code, signal, self.rootless);
             }
-            let _ = fs::remove_file(paths::exec_socket_path(&session.token));
+            let _ = fs::remove_file(paths::exec_socket_path_for(&session.token, self.rootless));
         }
         self.attach_client = None;
         if let Some(pending) = self.attach_pending.take() {
-            let _ = fs::remove_file(paths::exec_socket_path(&pending.token));
+            let _ = fs::remove_file(paths::exec_socket_path_for(&pending.token, self.rootless));
         }
     }
 }
 
-pub fn write_status(id: &str, token: &str, exit_code: i32, signal: Option<i32>) {
-    let path = paths::exec_status_path(id, token);
+pub fn write_status(id: &str, token: &str, exit_code: i32, signal: Option<i32>, rootless: bool) {
+    let path = paths::exec_status_path_for(id, token, rootless);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -530,8 +545,8 @@ pub fn write_status(id: &str, token: &str, exit_code: i32, signal: Option<i32>) 
     }
 }
 
-pub fn read_status(id: &str, token: &str) -> Option<Value> {
-    let path = paths::exec_status_path(id, token);
+pub fn read_status(id: &str, token: &str, rootless: bool) -> Option<Value> {
+    let path = paths::exec_status_path_for(id, token, rootless);
     let bytes = fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
 }

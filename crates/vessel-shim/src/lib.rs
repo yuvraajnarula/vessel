@@ -106,15 +106,15 @@ struct ControlContext<'a> {
 }
 
 /// Entry point used by the `vessel-shim` binary.
-pub fn run(id: String) -> Result<()> {
+pub fn run(id: String, rootless: bool) -> Result<()> {
     if !vessel_core::id::is_full_id(&id) {
         anyhow::bail!("invalid container id");
     }
-    let runtime_dir = paths::container_runtime_dir(&id);
+    let runtime_dir = paths::container_runtime_dir_for(&id, rootless);
     fs::create_dir_all(&runtime_dir)
         .with_context(|| format!("cannot create runtime directory {}", runtime_dir.display()))?;
     // The daemon may have left a socket from a previous, crashed shim.
-    let socket_path = paths::shim_socket(&id);
+    let socket_path = paths::shim_socket_for(&id, rootless);
     let _ = fs::remove_file(&socket_path);
 
     let _ = setsid();
@@ -126,7 +126,7 @@ pub fn run(id: String) -> Result<()> {
     listener.set_nonblocking(true)?;
     set_socket_permissions(&socket_path)?;
 
-    let request_path = paths::shim_request_path(&id);
+    let request_path = paths::shim_request_path_for(&id, rootless);
     let options: RunOptions = match fs::read(&request_path)
         .map_err(anyhow::Error::from)
         .and_then(|bytes| serde_json::from_slice(&bytes).map_err(anyhow::Error::from))
@@ -168,7 +168,7 @@ pub fn run(id: String) -> Result<()> {
     let mut user_stopped = false;
 
     loop {
-        if user_stopped || removed_marker(&id) {
+        if user_stopped || removed_marker(&id, rootless) {
             if user_stopped {
                 mark_stopped(&engine, &events, &id, &name_hint);
             }
@@ -199,12 +199,12 @@ pub fn run(id: String) -> Result<()> {
         let name = config.name.clone();
         let policy = config.restart.clone();
         let remove_on_exit = config.remove_on_exit;
-        let mut sink = match LogSink::open(&paths::container_log_path(&id)) {
+        let mut sink = match LogSink::open(&paths::container_log_path_for(&id, rootless)) {
             Ok(sink) => sink,
             Err(error) => {
                 let error = VesselError::Filesystem(format!(
                     "cannot open container log {}: {error}",
-                    paths::container_log_path(&id).display()
+                    paths::container_log_path_for(&id, rootless).display()
                 ));
                 record_failure(&engine, &events, &id, &mut status, &error);
                 write_error(&runtime_dir, &status);
@@ -225,7 +225,7 @@ pub fn run(id: String) -> Result<()> {
                 return Ok(());
             }
         };
-        let mut sessions = match Sessions::new(&id) {
+        let mut sessions = match Sessions::new(&id, rootless) {
             Ok(sessions) => sessions,
             Err(error) => {
                 let error =
@@ -335,7 +335,7 @@ pub fn run(id: String) -> Result<()> {
         if ran_long_enough {
             attempts = 0;
         }
-        let should_restart = !removed_marker(&id)
+        let should_restart = !removed_marker(&id, rootless)
             && (control_restart
                 || (!remove_on_exit
                     && policy.should_restart(final_state.exit_code, user_stopped, attempts)));
@@ -584,8 +584,10 @@ fn parse_signal(value: Option<&str>) -> Option<Signal> {
 
 /// `vessel rm -f` writes this marker before killing the container so the shim
 /// knows the removal is intentional and must not restart it.
-fn removed_marker(id: &str) -> bool {
-    paths::container_dir(id).join(".removed").exists()
+fn removed_marker(id: &str, rootless: bool) -> bool {
+    paths::container_dir_for(id, rootless)
+        .join(".removed")
+        .exists()
 }
 
 fn backoff(attempts: u32) -> Duration {
@@ -721,8 +723,8 @@ fn set_socket_permissions(path: &std::path::Path) -> Result<()> {
 }
 
 /// Helper used by the daemon to read a failed shim's recorded error.
-pub fn read_runtime_error(id: &str) -> Option<ShimError> {
-    let path = paths::container_runtime_dir(id).join("error.json");
+pub fn read_runtime_error(id: &str, rootless: bool) -> Option<ShimError> {
+    let path = paths::container_runtime_dir_for(id, rootless).join("error.json");
     let bytes = fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
@@ -738,8 +740,8 @@ pub fn container_phase(id: &str) -> Option<ContainerStatus> {
 }
 
 /// Reads an exec session's exit status for the daemon's `wait exec` endpoint.
-pub fn read_exec_status(id: &str, token: &str) -> Option<serde_json::Value> {
-    session::read_status(id, token)
+pub fn read_exec_status(id: &str, token: &str, rootless: bool) -> Option<serde_json::Value> {
+    session::read_status(id, token, rootless)
 }
 
 #[cfg(test)]
