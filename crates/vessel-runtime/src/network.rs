@@ -869,7 +869,13 @@ impl BridgeNetwork {
 
 /// Releases a container's allocation by ID. Used by the engine on removal and
 /// by reconciliation for leaked interfaces.
-pub fn detach(id: &str, network: Option<&str>) -> Result<(), VesselError> {
+pub fn detach(id: &str, network: Option<&str>, rootless: bool) -> Result<(), VesselError> {
+    // Rootless networking (slirp4netns/pasta) is phase 10.6/10.7; the default
+    // rootless network is `none`, so there is nothing to release. Avoid touching
+    // the rootful bridge lock, which a non-root user cannot open.
+    if rootless && network.is_none() {
+        return Ok(());
+    }
     if let Some(name) = network {
         let name = validate_network_name(name)?;
         if !paths::user_network_path(&name).exists() {

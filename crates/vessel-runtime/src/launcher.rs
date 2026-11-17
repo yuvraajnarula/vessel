@@ -258,9 +258,31 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
                         "unexpected user namespace setup message: {}",
                         line.trim()
                     ))),
-                    ReadOutcome::Eof => Err(VesselError::Namespace(
-                        "setup child exited before creating its user namespace".into(),
-                    )),
+                    ReadOutcome::Eof => {
+                        let mut bytes = Vec::new();
+                        let mut buffer = [0_u8; 4096];
+                        loop {
+                            // SAFETY: read_fd is a valid read end owned by this
+                            // process; buffer is a writable slice.
+                            let read = unsafe {
+                                libc::read(
+                                    read_fd.as_raw_fd(),
+                                    buffer.as_mut_ptr().cast(),
+                                    buffer.len(),
+                                )
+                            };
+                            if read > 0 {
+                                bytes.extend_from_slice(&buffer[..read as usize]);
+                            } else {
+                                break;
+                            }
+                        }
+                        Err(child::parse_child_error(&bytes).unwrap_or_else(|| {
+                            VesselError::Namespace(
+                                "setup child exited before creating its user namespace".into(),
+                            )
+                        }))
+                    }
                     ReadOutcome::Timeout => Err(VesselError::Namespace(
                         "timed out waiting for user namespace setup".into(),
                     )),
