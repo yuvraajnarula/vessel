@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted for Phase 10.2; cgroup behavior is transitional until Phase 10.5.
+Accepted for Phase 10.2; the cgroup limitation was superseded by ADR 0015 and
+Phase 10.5 (2026-11-17).
 
 ## Context
 
@@ -27,7 +28,7 @@ writing the user namespace maps, or proc mapping files can reject the write.
 
 - Basic rootless execution can be validated independently of systemd cgroup
   delegation.
-- Resource limits and per-container cgroup accounting are unavailable for
-  these unlimited runs until Phase 10.5.
+- Unlimited runs intentionally omit cgroup membership; Phase 10.5 (ADR 0015)
+  added per-container cgroups and limits for the delegated user subtree.
 - Multi-ID image ownership, supplementary group policy, rootless storage,
-  networking, and daemon support remain separate Phase 10 work.
+  networking, and daemon support were completed later in Phase 10.

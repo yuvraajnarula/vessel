@@ -58,6 +58,7 @@ install-user: build
 	mkdir -p $(HOME)/.local/bin
 	cp target/debug/vessel $(HOME)/.local/bin/vessel
 	cp target/debug/vesseld $(HOME)/.local/bin/vesseld
+	cp target/debug/vessel-shim $(HOME)/.local/bin/vessel-shim
 	cp target/debug/vessel-compat $(HOME)/.local/bin/vessel-compat
 	@echo "Installed to ~/.local/bin; ensure ~/.local/bin is on your PATH"
 

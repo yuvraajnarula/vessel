@@ -18,3 +18,5 @@ Keep entries short. Number monotonically.
 | [0011](0011-daemon-shim-supervision.md) | Daemon plus one shim per container | Accepted |
 | [0012](0012-network-backend-and-container-netns.md) | Network backend boundary and container network namespaces | Accepted |
 | [0013](0013-compose-via-docker-gateway.md) | Use Docker Compose through the compatibility gateway | Accepted |
+| [0014](0014-rootless-single-id-bootstrap.md) | Rootless single-ID bootstrap before cgroup delegation | Accepted |
+| [0015](0015-rootless-cgroups-and-usermode-networking.md) | Rootless cgroups and host-side usermode networking | Accepted |

@@ -202,9 +202,6 @@ pub struct ContainerSpec {
     pub start_hook_state: Option<String>,
     /// Rootless mode: run container in user namespace without root privileges.
     pub rootless: bool,
-    /// Rootless bridge networking: start slirp4netns/pasta inside the child.
-    /// Only set for rootless `NetworkMode::Bridge` runs (not `none`/`host`).
-    pub rootless_net: bool,
     /// UID map for rootless mode (written to /proc/self/uid_map).
     pub uid_map: Option<String>,
     /// GID map for rootless mode (written to /proc/self/gid_map).

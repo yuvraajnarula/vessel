@@ -176,11 +176,17 @@ pub fn run(
     }
 
     // UID/GID maps have been installed by the launcher while we waited above.
-    if let Err(error) = set_dumpable_false() {
-        fail(
-            &error_pipe,
-            &VesselError::Internal(format!("PR_SET_DUMPABLE failed: {error}")),
-        );
+    // Rootless bridge runs must stay dumpable until the supervisor has opened
+    // `/proc/<pid>/ns/net` and started the usermode network helper: a
+    // non-dumpable process hides its namespace links from same-uid peers.
+    let delay_dumpable = spec.rootless && spec.netns_gate;
+    if !delay_dumpable {
+        if let Err(error) = set_dumpable_false() {
+            fail(
+                &error_pipe,
+                &VesselError::Internal(format!("PR_SET_DUMPABLE failed: {error}")),
+            );
+        }
     }
 
     // If netns_target is set, join the target container's network namespace
@@ -223,16 +229,9 @@ pub fn run(
         }
     }
 
-    // Rootless bridge runs: the parent cannot configure this netns (it lives
-    // in the child's user namespace), so start slirp4netns/pasta here. The
-    // engine leaves netns_gate false for rootless, so no parent-side attach.
-    // Only bridge mode needs a helper; `none`/`host` do not.
-    if spec.rootless_net {
-        if let Err(error) = crate::rootless_net::start(&[]) {
-            fail(&error_pipe, &error);
-        }
-    }
-
+    // Rootless bridge runs are configured by the supervisor after this child
+    // pauses on the network gate below; the supervisor starts slirp4netns in
+    // the host namespace so published ports are reachable from outside.
     // The host attaches the container's veth while the setup child owns the
     // network namespace. Block here until the launcher has finished, so the
     // payload never races the network configuration.
@@ -252,6 +251,17 @@ pub fn run(
             fail(
                 &error_pipe,
                 &VesselError::Network("network setup did not complete".into()),
+            );
+        }
+    }
+
+    // The network helper has finished with `/proc/<pid>/ns/net`; hide the
+    // process from same-uid peers before any container setup continues.
+    if delay_dumpable {
+        if let Err(error) = set_dumpable_false() {
+            fail(
+                &error_pipe,
+                &VesselError::Internal(format!("PR_SET_DUMPABLE failed: {error}")),
             );
         }
     }

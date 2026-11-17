@@ -45,7 +45,13 @@ The separate non-root ping attempt was denied by policy and was not used as
 acceptance evidence. Item 9.8 is a stretch task and is deferred because Phase
 10 is next.
 
-**Phase 10 is complete (code).** All items 10.1-10.8 are done. Rootless pull/unpack is wired (`vessel pull --rootless` → `$XDG_DATA_HOME/vessel`). `vesseld` auto-detects rootless (uid != 0) or takes `--rootless`, using the rootless data root, `daemon_socket_for(true)` and `Engine::open_rootless()`. Rootless networking starts `slirp4netns`/`pasta` from inside the child's user+net namespace (`crates/vessel-runtime/src/rootless_net.rs`); the engine sets `netns_gate=false` for rootless. `packaging/systemd/user/vesseld.{socket,service}` provide `--user` socket activation with `Delegate=yes` for cgroup delegation. `vessel doctor` gains `check_cgroup_delegation`. The 2026-11-17 acceptance run verified the full rootless happy path as a normal user: pull/run/-d/logs/ps/inspect/rm -f all work against the per-user daemon (fixes: rootless arg-order in `pull`, rootless store in `download_layers`, rootless `layer_path`/`overlay_merged`, rootless daemon shim/log/exec/session paths, shim `--rootless` flag, uid-based rootless auto-detect in `Client`/`Engine`, overlay `work/work` chmod before removal, rootless `network::detach` no-op). Rootless runs **with** `--memory`/`--pids` fail cleanly (`E_CGROUP`) because this WSL2 shell sits in the root cgroup `0::/`, outside the `user@1000.service` delegated subtree; `slirp4netns`/`pasta`/`newuidmap`/`newgidmap` are absent and `passt` is unavailable, so networked rootless pull/run and multi-ID mapping remain unverified here — full 10.5/10.6 acceptance needs a real `systemd --user` session with delegation and the helper binaries. DG4 (files vs SQLite) remains on the phase 2 decision in ADR 0007 until querying actually hurts.
+**Phase 10 is complete.** All items 10.1-10.8 are done. Rootless pull/unpack is wired (`vessel pull --rootless` → `$XDG_DATA_HOME/vessel`). `vesseld` auto-detects rootless (uid != 0) or takes `--rootless`, using the rootless data root, `daemon_socket_for(true)` and `Engine::open_rootless()`. Rootless bridge networking starts `slirp4netns`/`pasta` in the **host** network namespace after the child pauses on the netns gate (`crates/vessel-runtime/src/rootless_net.rs`); the helper opens the child netns while the child is still dumpable, then the child hardens itself. Ports are published through the helper (slirp4netns 1.0.1 has no `--port` option, so Vessel uses its JSON `add_hostfwd` API). `packaging/systemd/user/vesseld.{socket,service}` provide `--user` socket activation with `Delegate=yes` for cgroup delegation. `vessel doctor` gains `check_cgroup_delegation`. The 2026-11-17 acceptance run verified the full rootless happy path as a normal user: pull/run/-d/logs/ps/inspect/rm -f all work against the per-user daemon (fixes: rootless arg-order in `pull`, rootless store in `download_layers`, rootless `layer_path`/`overlay_merged`, rootless daemon shim/log/exec/session paths, shim `--rootless` flag, uid-based rootless auto-detect in `Client`/`Engine`, overlay `work/work` chmod before removal, rootless `network::detach` no-op). The same run verified the remaining acceptance points:
+
+- **Cgroups:** with the daemon under `user@1000.service/app.slice` (`Delegate=yes`), a detached `--memory 32m` run applied `memory.max=33554432` and was OOM-killed (`exit 137`, `oom_killed: true`). A foreground run from the Windows-interop shell still cannot join the delegated subtree because that shell sits in the root cgroup `0::/`; use `-d` (daemon/shim path) or a shell inside the user slice.
+- **Multi-ID mapping:** `uidmap`'s `newuidmap`/`newgidmap` with `/etc/subuid`/`/etc/subgid` give `uid_map`: `0 1000 1` plus `1 100000 65536` (same for gid).
+- **Rootless networking:** outbound `ping 1.1.1.1` works, and `-p 8080:80` delivered payloads from both WSL and Windows to a container listener. The helper is stopped when the container stops. `pasta` is implemented as a fallback, but passt is unavailable on this host, so only slirp4netns is verified here.
+
+DG4 (files vs SQLite) remains on the phase 2 decision in ADR 0007 until querying actually hurts.
 
 **Phase 11 is in progress.** `vessel-compat` is a tokio HTTP/1.1 Docker API
 gateway over `/run/vessel/docker.sock` (socket-activated via
@@ -76,8 +82,8 @@ on 2026-11-10 (ADR 0005).
 | `crates/vessel-engine/` | container lifecycle and the JSON state store |
 | `crates/vessel/` | `vessel` CLI binary and commands (`run`, `ps`, `inspect`, `rm`, `doctor`, image commands) |
 | `crates/vessel-oci/` | OCI runtime binary (`create`, `start`, `state`, `kill`, `delete`, `features`) |
-| `crates/vesseld/` | daemon stub (phase 5) |
-| `crates/vessel-shim/` | container shim stub (phase 5) |
+| `crates/vesseld/` | rootless/rootful daemon and socket activation (phase 5) |
+| `crates/vessel-shim/` | per-container supervisor (phase 5) |
 | `crates/vessel-compat/` | Docker API compatibility gateway (phase 11) |
 | `crates/vessel-mcp/` | MCP stdio server (`context`, `stats`, `logs`) |
 | `crates/vessel/tests/root_smoke.rs` | root-only tests, marked `#[ignore]` |
@@ -150,10 +156,15 @@ runtime-tools checkout and its generated test binaries.
 
 - Foreground `vessel run` still owns its container in-process and does not go
   through the daemon; `ps`, `inspect` and `rm` read the durable store directly
-  so they keep working while the daemon is down. `vessel run -d` is the only
-  daemon-backed creation path until phase 6.
-- `exec`, `attach` and TTY resize are not implemented yet; the shim control
-  socket only serves status, stop, kill and restart.
+  so they keep working while the daemon is down. `vessel run -d` is the
+  daemon-backed creation path.
+- Foreground rootless runs cannot join the delegated `systemd --user` cgroup
+  when the invoking shell is outside that subtree (the WSL2 interop shell is in
+  `/`). Use `-d` or a shell inside `user@<uid>.service`; unlimited runs work
+  because they skip cgroup membership.
+- Rootless mode supports only the default slirp bridge network; user-defined
+  networks are rejected. `pasta` is the unverified fallback (passt is not
+  installed on this host).
 - Events are emitted by shims for daemon containers only; foreground runs do not
   append to the event log. The log has no rotation until phase 14.
 - A hand-extracted `<data-root>/images/<name>/rootfs` is still accepted while

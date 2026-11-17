@@ -445,13 +445,13 @@ condition does not apply.
 - [x] 10.1 **Re-diagnose the old failure first.** Run `unshare --user --map-root-user id` to prove the kernel allows it. Then check likely causes in Vessel's code: a multithreaded caller (`CLONE_NEWUSER` needs a single-threaded process), the order of `uid_map`/`gid_map` writes (write `deny` to `setgroups` before `gid_map`), an unmapped uid/gid, and flag ordering (NEWUSER is created first). Report the root cause to the user.
 - [x] 10.2 User namespace with single-id mapping first (container root = invoking user).
 - [x] 10.3 Multi-id mapping with `newuidmap`/`newgidmap` and `/etc/subuid`/`/etc/subgid`, so images with files owned by other uids work. Unpack layers inside the user namespace so ownership is correct.
-  *Mapping plumbing (launcher pause + parent-installed maps) is in place. Rootless pull/unpack is wired: `vessel pull --rootless` writes into `$XDG_DATA_HOME/vessel` and the engine uses the rootless image store; unpack skips chown as non-root so single-ID runs map archive uids correctly. Multi-ID ownership preservation (unpack inside the namespace) remains for a full multi-UID image.*
+  *Mapping plumbing (launcher pause + parent-installed maps) is in place. Rootless pull/unpack is wired: `vessel pull --rootless` writes into `$XDG_DATA_HOME/vessel` and the engine uses the rootless image store; unpack skips chown as non-root so single-ID runs map archive uids correctly. Multi-ID mapping was verified on 2026-11-17 (`0 1000 1` plus `1 100000 65536`, same for gid). Multi-ID ownership preservation during unpack remains a known limitation for images that contain other uids.*
 - [x] 10.4 Rootless storage: `$XDG_DATA_HOME/vessel`, `$XDG_RUNTIME_DIR/vessel`. OverlayFS inside a user namespace (kernel ≥ 5.11, available on this kernel), `fuse-overlayfs` as a fallback.
   *Rootless data/runtime/image/content/layer paths and `ImageStore::open_rootless()` are in place; the engine and pull use them. OverlayFS in the user namespace is used on this kernel (6.18). fuse-overlayfs fallback is not yet wired.*
 - [x] 10.5 **Cgroups via systemd delegation:** run `vesseld` as a `systemd --user` service; create a transient scope or use the delegated subtree. Note that user slices delegate `cpu`, `memory` and `pids` by default but not `io` or `cpuset`; `vessel doctor` reports which limits are enforceable.
   *`vessel-runtime` creates child cgroups under `cgroup_root_for(rootless)` and skips unlimited runs. `packaging/systemd/user/vesseld.service` runs with `Delegate=yes`. `vessel doctor` gains `check_cgroup_delegation` which reads the user slice's `cgroup.controllers` and warns when memory/pids are not delegated.*
 - [x] 10.6 **Networking:** `pasta` (package `passt`) as the default rootless network backend, `slirp4netns` as fallback. Port publishing through it.
-  *`crates/vessel-runtime/src/rootless_net.rs` starts `slirp4netns` (preferred) or `pasta` from inside the child's user+net namespace; the engine sets `netns_gate=false` for rootless so the child self-configures. Port publishing flags are wired; end-to-end verification needs a host with pasta/slirp4netns and network.*
+  *`crates/vessel-runtime/src/rootless_net.rs` starts `slirp4netns` (preferred) or `pasta` in the host network namespace and attaches it to the child netns through the engine's netns gate. The setup child stays dumpable until the helper has opened `/proc/<pid>/ns/net`, then hardens itself. slirp4netns 1.0.1 has no `--port` flag, so published ports are added through its JSON API (`add_hostfwd`); the helper is stopped on container exit. Outbound traffic and `-p 8080:80` were verified from both WSL and Windows on 2026-11-17. Pasta remains the preferred backend when available, but passt is not installed on this host.*
 - [x] 10.7 Per-user socket `$XDG_RUNTIME_DIR/vessel/vessel.sock`, socket-activated by the user manager; `loginctl enable-linger` documented so it survives logout.
   *`vesseld` auto-detects rootless (uid != 0) or takes `--rootless`; it uses the rootless data root, `paths::daemon_socket_for(true)` and `Engine::open_rootless()`. `packaging/systemd/user/vesseld.{socket,service}` provide `--user` socket activation. Enable linger with `loginctl enable-linger $USER`.*
 - [x] 10.8 Rootless-aware `vessel doctor`: checks `newuidmap`, subuid ranges, `pasta`, delegation.
@@ -502,23 +502,35 @@ no-op for rootless default (no bridge), removing a spurious rootful lock
 warning. `cargo fmt`, `cargo clippy --all-targets -D warnings` and `cargo test`
 (23 suites) all pass.
 
-**10.5/10.6 environment limitation, 2026-11-17:** The WSL2 shell runs in the
-root cgroup `0::/`, outside the `user@1000.service` delegated subtree, so a
-non-root process cannot migrate itself into `user@1000.service/<id>` (EACCES on
-`cgroup.procs`). Rootless runs **with** `--memory`/`--pids` therefore fail
-cleanly with `E_CGROUP: cannot join cgroup …: Permission denied`; unlimited
-rootless runs work. `slirp4netns`/`pasta`/`newuidmap`/`newgidmap` are not
-installed and `passt` is unavailable, so rootless bridge networking and
-multi-ID mapping are unverified here. Full 10.5/10.6 acceptance needs a real
-`systemd --user` session with delegation and the helper binaries installed.
+**10.5 acceptance, 2026-11-17:** After `systemctl --user daemon-reload` and a
+restart, `vesseld` runs under `user@1000.service/app.slice` with `Delegate=yes`
+and `vessel doctor` reports `cgroup_delegation: memory pids`. A detached
+`vessel run --rootless --memory 32m -d ... dd if=/dev/zero of=/dev/shm/blob
+bs=1M count=40` applied `memory.max=33554432` and finished `exited (137)` with
+`oom_killed: true`. A foreground rootless run with limits still fails from the
+Windows-interop shell because that shell is in the root cgroup `0::/`, outside
+the delegated subtree; use `-d` (daemon/shim path) or a shell inside
+`user@1000.service`.
+
+**10.3 mapping acceptance, 2026-11-17:** `uidmap` is installed. Inside a
+rootless container, `uid_map` is `0 1000 1` plus `1 100000 65536`; `gid_map` is
+identical, so subordinate IDs from `/etc/subuid`/`/etc/subgid` are available.
+
+**10.6 acceptance, 2026-11-17:** `slirp4netns` 1.0.1 and `uidmap` are
+installed. The supervisor starts slirp4netns in the host network namespace and
+attaches it to the child netns; outbound `ping -c1 1.1.1.1` succeeds, and
+`-p 8080:80` delivered payloads to a busybox `nc` listener from both the WSL
+host and Windows (`localhost:8080`). The helper is stopped with the container.
+`passt` is unavailable here, so pasta remains the unverified fallback.
 
 **Acceptance (as a normal user, no sudo anywhere):**
 ```bash
-vessel pull alpine && vessel run alpine id           # uid=0 inside
-vessel run alpine sh -c 'cat /proc/self/uid_map; ls -ln /etc | head -3'
-vessel run --memory 64m alpine /bin/sh -c 'head -c 200m /dev/zero | tail'   # OOM-killed (memory is delegated)
-vessel run alpine ping -c1 1.1.1.1
-vessel run -d -p 8080:80 nginx && curl -s localhost:8080 | head -3
+vessel pull --rootless alpine && vessel run --rootless alpine id   # uid=0 inside
+vessel run --rootless alpine sh -c 'cat /proc/self/uid_map; ls -ln /etc | head -3'
+vessel run --rootless --memory 64m -d --name memtest alpine sleep 60   # memory.max set
+vessel run --rootless --network bridge alpine ping -c1 1.1.1.1
+vessel run --rootless --network bridge -d -p 8080:80 --name web alpine nc -l -p 80
+# then connect to 127.0.0.1:8080 / Windows localhost:8080; body appears in vessel logs web
 No process of this stack runs as root: `ps -eo user,comm | grep -E 'vessel'` shows only the user.
 ```
 

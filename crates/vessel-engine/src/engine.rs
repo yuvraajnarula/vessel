@@ -53,6 +53,7 @@ use vessel_runtime::cgroup::{self, Cgroup};
 use vessel_runtime::mounts::parse_mount;
 use vessel_runtime::network::{self, Allocation, BridgeNetwork};
 use vessel_runtime::portproxy::Proxy;
+use vessel_runtime::rootless_net;
 use vessel_runtime::seccomp::{self, CompiledSeccomp};
 use vessel_runtime::spec::{
     CapabilitySpec, ContainerSpec, MountPlan, OverlayMount, RlimitSpec, SecretMountSpec, UserSpec,
@@ -299,6 +300,7 @@ pub struct Running {
     cgroup: Cgroup,
     state: ContainerState,
     network: Option<Allocation>,
+    rootless_net: Option<rootless_net::Session>,
     proxies: Vec<Proxy>,
     finished: bool,
     /// Tick-driven health check state. Running it from the shim's existing
@@ -495,6 +497,9 @@ impl Running {
             proxy.stop();
         }
         self.proxies.clear();
+        if let Some(mut session) = self.rootless_net.take() {
+            session.stop();
+        }
         if self.network.is_some() {
             if let Err(error) = network::detach(
                 &self.id,
@@ -687,6 +692,7 @@ impl Engine {
         validate_ports(&options.ports)?;
         validate_network_mode(
             &options.network,
+            options.network_name.as_deref(),
             &options.ports,
             options.rootless.unwrap_or(false),
         )?;
@@ -831,7 +837,8 @@ impl Engine {
             }
         };
 
-        let hosts_file = if config.network == NetworkMode::Bridge {
+        let rootless = config.rootless.unwrap_or(false);
+        let hosts_file = if config.network == NetworkMode::Bridge && !rootless {
             match network::prepare_hosts(config.network_name.as_deref()) {
                 Ok(hosts) => hosts,
                 Err(error) => {
@@ -887,6 +894,7 @@ impl Engine {
         }
         validate_network_mode(
             &container.config.network,
+            container.config.network_name.as_deref(),
             &container.config.ports,
             container.config.rootless.unwrap_or(false),
         )?;
@@ -901,7 +909,8 @@ impl Engine {
             &container.config.limits,
             container.config.rootless.unwrap_or(false),
         )?;
-        let hosts_file = if container.config.network == NetworkMode::Bridge {
+        let rootless = container.config.rootless.unwrap_or(false);
+        let hosts_file = if container.config.network == NetworkMode::Bridge && !rootless {
             network::prepare_hosts(container.config.network_name.as_deref())?
         } else {
             None
@@ -972,9 +981,10 @@ impl Engine {
             .unwrap_or(0);
 
         // When the engine owns networking, the setup child pauses after
-        // creating the network namespace. Attach the veth before letting it
-        // continue, so the payload cannot run before the interface is up.
-        let network = if spec.netns_gate {
+        // creating the network namespace. Rootful runs attach a veth; rootless
+        // runs start slirp4netns/pasta in the host namespace and point it at
+        // the child. Only then is the payload allowed to continue.
+        let (network, rootless_network) = if spec.netns_gate {
             if let Err(error) = handle.wait_netns() {
                 let _ = kill(Pid::from_raw(handle.pid()), Signal::SIGKILL);
                 let _ = handle.wait();
@@ -983,21 +993,30 @@ impl Engine {
                 return Err(error);
             }
             let netns_pid = handle.pid();
-            match self.attach_network(&config, netns_pid) {
-                Ok(network) => {
+            let rootless = config.rootless.unwrap_or(false);
+            let setup = if rootless {
+                rootless_net::Session::start(
+                    netns_pid,
+                    &config.ports,
+                    &paths::container_runtime_dir_for(&config.id, true),
+                )
+                .map(|session| (None, Some(session)))
+            } else {
+                self.attach_network(&config, netns_pid)
+                    .map(|allocation| (allocation, None))
+            };
+            match setup {
+                Ok((network, rootless_network)) => {
                     if let Err(error) = handle.allow_network() {
                         let _ = kill(Pid::from_raw(netns_pid), Signal::SIGKILL);
                         let _ = handle.wait();
                         let _ = cgroup.remove();
-                        let _ = network::detach(
-                            &config.id,
-                            config.network_name.as_deref(),
-                            config.rootless.unwrap_or(false),
-                        );
+                        let _ =
+                            network::detach(&config.id, config.network_name.as_deref(), rootless);
                         self.finish_failed(&store, &config, &error);
                         return Err(error);
                     }
-                    network
+                    (network, rootless_network)
                 }
                 Err(error) => {
                     let _ = kill(Pid::from_raw(netns_pid), Signal::SIGKILL);
@@ -1008,7 +1027,7 @@ impl Engine {
                 }
             }
         } else {
-            None
+            (None, None)
         };
 
         // Wait for PID 1 to finish mounts, path restrictions and the root
@@ -1094,6 +1113,7 @@ impl Engine {
                 cgroup,
                 state: running,
                 network,
+                rootless_net: rootless_network,
                 proxies,
                 finished: false,
                 health,
@@ -1647,10 +1667,10 @@ fn build_spec(
         no_init: config.init.map(|init| !init).unwrap_or(config.no_init),
         cgroup_path: cgroup_path.map(Path::to_path_buf),
         namespace_flags,
-        // Rootless bridge runs configure networking inside the child via
-        // slirp4netns/pasta (the parent cannot enter the child's user
-        // namespace's netns), so they do not use the parent-side gate.
-        netns_gate: config.network == NetworkMode::Bridge && !config.rootless.unwrap_or(false),
+        // All bridge runs gate the payload until the supervisor has configured
+        // the interface: rootful attaches a veth, rootless starts the usermode
+        // network helper in the host namespace.
+        netns_gate: config.network == NetworkMode::Bridge,
         netns_target,
         netns_target_fd,
         rootfs_propagation: None,
@@ -1685,7 +1705,6 @@ fn build_spec(
         start_hooks: Vec::new(),
         start_hook_state: None,
         rootless,
-        rootless_net: rootless && config.network == NetworkMode::Bridge,
         uid_map: rootless.then(|| rootless_id_map("uid", nix::unistd::Uid::current().as_raw())),
         gid_map: rootless.then(|| rootless_id_map("gid", nix::unistd::Gid::current().as_raw())),
     })
@@ -1874,12 +1893,15 @@ fn validate_ports(ports: &[PortMapping]) -> Result<(), VesselError> {
 
 fn validate_network_mode(
     network: &NetworkMode,
+    network_name: Option<&str>,
     ports: &[PortMapping],
     rootless: bool,
 ) -> Result<(), VesselError> {
-    if rootless && matches!(network, NetworkMode::Bridge) {
+    if rootless && matches!(network, NetworkMode::Bridge) && network_name.is_some() {
         return Err(VesselError::Network(
-            "rootless bridge networking is not available yet; use --network none".into(),
+            "rootless mode supports only the default bridge network; \
+             user-defined networks are not available"
+                .into(),
         ));
     }
     if matches!(
@@ -1954,6 +1976,11 @@ fn start_proxies(
     config: &ContainerConfig,
     network: Option<&Allocation>,
 ) -> Result<Vec<Proxy>, VesselError> {
+    // Rootless port publishing is handled by the slirp4netns/pasta helper;
+    // there is no host bridge address to proxy to.
+    if config.rootless.unwrap_or(false) {
+        return Ok(Vec::new());
+    }
     if config.ports.is_empty() {
         return Ok(Vec::new());
     }
@@ -2596,22 +2623,35 @@ mod tests {
         assert!(matches!(
             validate_network_mode(
                 &NetworkMode::Container("target".into()),
+                None,
                 std::slice::from_ref(&port),
                 false
             ),
             Err(VesselError::InvalidArgument(_))
         ));
         assert!(matches!(
-            validate_network_mode(&NetworkMode::Container("target".into()), &[], true),
+            validate_network_mode(&NetworkMode::Container("target".into()), None, &[], true),
             Err(VesselError::Network(_))
         ));
         assert!(matches!(
-            validate_network_mode(&NetworkMode::Container(String::new()), &[], false),
+            validate_network_mode(&NetworkMode::Container(String::new()), None, &[], false),
             Err(VesselError::InvalidArgument(_))
         ));
         assert!(
-            validate_network_mode(&NetworkMode::Container("target".into()), &[], false).is_ok()
+            validate_network_mode(&NetworkMode::Container("target".into()), None, &[], false)
+                .is_ok()
         );
+        assert!(validate_network_mode(
+            &NetworkMode::Bridge,
+            None,
+            std::slice::from_ref(&port),
+            true
+        )
+        .is_ok());
+        assert!(matches!(
+            validate_network_mode(&NetworkMode::Bridge, Some("mynet"), &[], true),
+            Err(VesselError::Network(_))
+        ));
     }
 
     #[test]
