@@ -193,7 +193,7 @@ pub fn pull(store: &ImageStore, options: &PullOptions) -> Result<PullResult, Ves
         })
         .collect();
 
-    let downloaded = download_layers(&reference, &options.config, &jobs)?;
+    let downloaded = download_layers(store, &reference, &options.config, &jobs)?;
 
     let mut previous_layer: Option<PathBuf> = None;
     let mut layers = Vec::with_capacity(jobs.len());
@@ -285,11 +285,11 @@ struct DownloadJob {
 }
 
 fn download_layers(
+    store: &ImageStore,
     reference: &Reference,
     config: &RegistryConfig,
     jobs: &[DownloadJob],
 ) -> Result<usize, VesselError> {
-    let store = ImageStore::open_default()?;
     let mut downloaded = 0_usize;
     let mut errors = Vec::new();
     std::thread::scope(|scope| {

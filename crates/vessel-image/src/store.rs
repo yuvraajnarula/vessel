@@ -80,16 +80,26 @@ fn record_schema() -> u32 {
 
 impl ImageRecord {
     pub fn layer_path(&self) -> Result<PathBuf, VesselError> {
+        self.layer_path_for(false)
+    }
+
+    /// Rootless-aware layer path. The rootless store lives under the per-user
+    /// data root, so the unpacked layer snapshot must be resolved there too.
+    pub fn layer_path_for(&self, rootless: bool) -> Result<PathBuf, VesselError> {
         let last = self.layers.last().ok_or_else(|| {
             VesselError::ImagePullFailed(format!("image {} has no layers", self.reference))
         })?;
-        paths::layer_dir(&last.chain_id)
+        paths::layer_dir_for(&last.chain_id, rootless)
     }
 
     pub fn all_layer_paths(&self) -> Result<Vec<PathBuf>, VesselError> {
+        self.all_layer_paths_for(false)
+    }
+
+    pub fn all_layer_paths_for(&self, rootless: bool) -> Result<Vec<PathBuf>, VesselError> {
         self.layers
             .iter()
-            .map(|layer| paths::layer_dir(&layer.chain_id))
+            .map(|layer| paths::layer_dir_for(&layer.chain_id, rootless))
             .collect()
     }
 }
