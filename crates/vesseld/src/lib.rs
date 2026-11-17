@@ -463,7 +463,11 @@ async fn route(
         ("GET", ["v1", "containers", selector, "top"]) => top(stream, selector).await,
         ("GET", ["v1", "containers", selector, "exec", token]) => {
             let container = daemon_engine().inspect(selector)?;
-            match vessel_shim::read_exec_status(&container.id, token) {
+            match vessel_shim::read_exec_status(
+                &container.id,
+                token,
+                ROOTLESS.load(Ordering::Relaxed),
+            ) {
                 Some(value) => http::send_json(stream, 200, &value)
                     .await
                     .map_err(VesselError::Io),
@@ -926,7 +930,7 @@ async fn stream_logs(
             )));
         }
     }
-    let path = paths::container_log_path(&container.id);
+    let path = paths::container_log_path_for(&container.id, ROOTLESS.load(Ordering::Relaxed));
     let follow = request.query_bool("follow");
     let options = LogViewOptions::from_request(request);
 
@@ -1026,7 +1030,10 @@ async fn container_context(
     selector: &str,
 ) -> Result<(), VesselError> {
     let container = daemon_engine().inspect(selector)?;
-    let entries = read_log_entries(&paths::container_log_path(&container.id));
+    let entries = read_log_entries(&paths::container_log_path_for(
+        &container.id,
+        ROOTLESS.load(Ordering::Relaxed),
+    ));
     let mut options = LogViewOptions::from_request(request);
     if options.tail.is_none() {
         options.tail = Some(50);
@@ -1243,8 +1250,9 @@ async fn create_container(
     options: RunOptions,
 ) -> Result<Container, VesselError> {
     let id = id::full_id()?;
-    paths::ensure_data_root_for(ROOTLESS.load(Ordering::Relaxed))?;
-    let request_path = paths::shim_request_path(&id);
+    let rootless = ROOTLESS.load(Ordering::Relaxed);
+    paths::ensure_data_root_for(rootless)?;
+    let request_path = paths::shim_request_path_for(&id, rootless);
     if let Some(parent) = request_path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             VesselError::Filesystem(format!("cannot create shim request directory: {error}"))
@@ -1254,7 +1262,7 @@ async fn create_container(
         .map_err(|error| VesselError::Internal(format!("cannot encode run request: {error}")))?;
     fs::write(&request_path, encoded)
         .map_err(|error| VesselError::Filesystem(format!("cannot write shim request: {error}")))?;
-    let _ = fs::remove_dir_all(paths::container_runtime_dir(&id));
+    let _ = fs::remove_dir_all(paths::container_runtime_dir_for(&id, rootless));
 
     if let Err(error) = spawn_shim(state, &id) {
         let _ = fs::remove_file(&request_path);
@@ -1293,9 +1301,11 @@ async fn create_container(
 fn spawn_shim(state: &Arc<DaemonState>, id: &str) -> Result<(), VesselError> {
     let binary = shim_binary();
     let mut command = std::process::Command::new(&binary);
+    command.arg("--id").arg(id);
+    if ROOTLESS.load(Ordering::Relaxed) {
+        command.arg("--rootless");
+    }
     command
-        .arg("--id")
-        .arg(id)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::inherit());
@@ -1333,7 +1343,7 @@ async fn wait_for_shim(id: &str) -> Result<vessel_shim::ShimStatus, VesselError>
                 return Ok(status);
             }
         }
-        if let Some(error) = vessel_shim::read_runtime_error(id) {
+        if let Some(error) = vessel_shim::read_runtime_error(id, ROOTLESS.load(Ordering::Relaxed)) {
             return Ok(vessel_shim::ShimStatus {
                 phase: "failed".into(),
                 pid: None,
@@ -1361,7 +1371,7 @@ async fn shim_command(id: &str, command: Value) -> bool {
 }
 
 async fn shim_request(id: &str, command: Value) -> Option<Value> {
-    let socket = paths::shim_socket(id);
+    let socket = paths::shim_socket_for(id, ROOTLESS.load(Ordering::Relaxed));
     let mut stream = UnixStream::connect(&socket).await.ok()?;
     let mut payload = serde_json::to_vec(&command).ok()?;
     payload.push(b'\n');
@@ -1450,9 +1460,9 @@ fn check_policy(options: &RunOptions) -> Result<(), VesselError> {
     // that would let a container escape its sandbox until an explicit grant.
     let allow_sensitive = std::env::var("VESSEL_ALLOW_SENSITIVE_MOUNTS").as_deref() == Ok("1");
     if !options.mounts.is_empty() && !allow_sensitive {
-        let data_root = paths::data_root()
+        let data_root = paths::data_root_for(ROOTLESS.load(Ordering::Relaxed))
             .canonicalize()
-            .unwrap_or_else(|_| paths::data_root());
+            .unwrap_or_else(|_| paths::data_root_for(ROOTLESS.load(Ordering::Relaxed)));
         for mount in &options.mounts {
             let (source, destination, named) = match mount {
                 vessel_core::config::Mount::Bind {
