@@ -483,6 +483,35 @@ single-ID mapping. Rootless pulls and safe unpacking into the rootless content
 store, with archive ownership applied inside the mapped namespace, remain to
 be implemented and validated before 10.3 can be checked.
 
+**10.3/10.4/10.7 acceptance, 2026-11-17:** As a normal user the full rootless
+happy path now works end to end: `vessel pull --rootless alpine`,
+`vessel run --rootless alpine echo …`, `vessel run --rootless -d alpine …`,
+`vessel logs/ps/inspect/rm -f` against the per-user daemon. Fixes landed this
+session: (1) `commands::pull::execute` passed arguments to `execute_pull` in
+the wrong order, so `--rootless` opened the rootful store; (2)
+`pull::download_layers` reopened the rootful store internally; (3)
+`ImageRecord::layer_path` and `overlay_merged` were rootful; (4) the daemon's
+`create_container`, `shim_request`, log paths, exec/session paths,
+`removed_marker`, `read_runtime_error` and the sensitive-mount check used
+rootful `paths::*` helpers; (5) the shim now takes `--rootless` and uses the
+`_for` path variants; (6) `Client::new()` and `Engine::open_for` in
+`ps/inspect/rm/secret` auto-detect rootless by effective uid; (7)
+`ContainerStore::remove` chmods the overlayfs `work/work` tree (mode 0000)
+before deletion so a non-root user can remove it; (8) `network::detach` is a
+no-op for rootless default (no bridge), removing a spurious rootful lock
+warning. `cargo fmt`, `cargo clippy --all-targets -D warnings` and `cargo test`
+(23 suites) all pass.
+
+**10.5/10.6 environment limitation, 2026-11-17:** The WSL2 shell runs in the
+root cgroup `0::/`, outside the `user@1000.service` delegated subtree, so a
+non-root process cannot migrate itself into `user@1000.service/<id>` (EACCES on
+`cgroup.procs`). Rootless runs **with** `--memory`/`--pids` therefore fail
+cleanly with `E_CGROUP: cannot join cgroup …: Permission denied`; unlimited
+rootless runs work. `slirp4netns`/`pasta`/`newuidmap`/`newgidmap` are not
+installed and `passt` is unavailable, so rootless bridge networking and
+multi-ID mapping are unverified here. Full 10.5/10.6 acceptance needs a real
+`systemd --user` session with delegation and the helper binaries installed.
+
 **Acceptance (as a normal user, no sudo anywhere):**
 ```bash
 vessel pull alpine && vessel run alpine id           # uid=0 inside
