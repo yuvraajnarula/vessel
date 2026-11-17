@@ -102,6 +102,11 @@ pub fn container_log_path(id: &str) -> PathBuf {
     container_dir(id).join("log.jsonl")
 }
 
+/// Container log path for rootless mode.
+pub fn container_log_path_for(id: &str, rootless: bool) -> PathBuf {
+    container_dir_for(id, rootless).join("log.jsonl")
+}
+
 pub fn exec_dir(id: &str) -> PathBuf {
     container_runtime_dir(id).join("exec")
 }
@@ -779,7 +784,22 @@ pub fn secrets_dir() -> PathBuf {
     data_root().join("secrets")
 }
 
+/// Rootless secret store lives under the rootless data root so a non-root
+/// daemon never touches `/var/lib/vessel/secrets`.
+pub fn secrets_dir_for(rootless: bool) -> PathBuf {
+    if rootless {
+        rootless_data_root().join("secrets")
+    } else {
+        secrets_dir()
+    }
+}
+
 /// Path of one secret's value file.
 pub fn secret_path(name: &str) -> PathBuf {
     secrets_dir().join(name)
+}
+
+/// Rootless-aware variant of [`secret_path`].
+pub fn secret_path_for(rootless: bool, name: &str) -> PathBuf {
+    secrets_dir_for(rootless).join(name)
 }
