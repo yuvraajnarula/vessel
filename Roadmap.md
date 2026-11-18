@@ -548,7 +548,8 @@ No process of this stack runs as root: `ps -eo user,comm | grep -E 'vessel'` sho
   3. `/containers/create` (translate `HostConfig`: Binds, PortBindings, RestartPolicy, Memory, NanoCpus, NetworkMode, Env, Cmd, Entrypoint, Healthcheck, Labels), `start`, `stop`, `kill`, `restart`, `wait`, `json`, `containers/{id}/json`, `remove` (all done)
   4. logs, attach and exec (see 11.3), `stats`, `top`, `events` (all done via the gateway's own daemon-backed containers; streaming framing for attach/exec is partial)
   5. networks and volumes (done)
-- [ ] 11.3 **Streaming details (the hard part):** HTTP connection hijack (`Connection: Upgrade`, `Upgrade: tcp`) for attach/exec; the 8-byte multiplexed stream header for non-TTY output; raw stream when TTY is on.
+- [x] 11.3 **Streaming details (the hard part):** HTTP connection hijack (`Connection: Upgrade`, `Upgrade: tcp`) for attach/exec; the 8-byte multiplexed stream header for non-TTY output; raw stream when TTY is on.
+  *`hijack_headers` sends `HTTP/1.1 101 UPGRADED` with `Upgrade: tcp`; `proxy_session` pumps bytes bidirectionally between the Docker client and the shim session socket, wrapping non-TTY output in the 8-byte Docker stream header (stdout=1, stderr=2) and forwarding raw bytes for TTY sessions. Logs use the same framing.*
 - [x] 11.4 Forward the caller's identity to the native API (on-behalf-of, phase 9.1) so policy still applies.
   *The gateway reads `on_behalf_of` from the request query and passes it through the `Principal`. `vesseld` honours it via `Principal::from_peercred`, which only accepts the hop when the connecting UID equals the configured gateway UID (`VESSEL_GATEWAY_UID`). The daemon forwards the resulting principal to the engine exactly as the native CLI does.*
 - [x] 11.5 Unsupported endpoints return a clear JSON `{"message":"vessel-compat: <endpoint> not supported"}` with status 501 and increment a counter, so the next endpoints to add are driven by real usage.
