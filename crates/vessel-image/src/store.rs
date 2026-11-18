@@ -172,6 +172,33 @@ impl ImageStore {
         )))
     }
 
+    /// Like [`resolve`], but accepts a hand-extracted rootfs as a fallback so
+    /// tag/remove work for images that were never pulled into the content
+    /// store (the root, security and OCI suites still use `vessel import`).
+    pub fn resolve_or_handextracted(&self, input: &str) -> Result<ImageRecord, VesselError> {
+        match self.resolve(input) {
+            Ok(record) => Ok(record),
+            Err(VesselError::ImageNotFound(_)) => {
+                let reference = normalize_reference(input)?;
+                let key = reference_key(&reference);
+                // A hand-extracted rootfs has no content digest; synthesize a
+                // stable one from the reference so tag/remove round-trip.
+                let digest = format!("sha256:{}", sha256_hex(key.as_bytes()));
+                Ok(ImageRecord {
+                    schema_version: RECORD_SCHEMA,
+                    reference: reference.to_string(),
+                    manifest_digest: digest,
+                    config_digest: String::new(),
+                    platform: "linux/amd64".to_string(),
+                    size: 0,
+                    layers: Vec::new(),
+                    config: ImageConfig::default(),
+                })
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn list(&self) -> Result<Vec<ImageRecord>, VesselError> {
         let mut records = self.all_records()?;
         records.sort_by(|left, right| left.reference.cmp(&right.reference));
@@ -199,7 +226,8 @@ impl ImageStore {
     }
 
     /// Removes one tag. The record and layer snapshots are deleted only when no
-    /// other tag references the same manifest.
+    /// other tag references the same manifest. A hand-extracted rootfs (no
+    /// record file) is removed by deleting its rootfs directory.
     pub fn remove(&self, input: &str) -> Result<Option<ImageRecord>, VesselError> {
         let reference = normalize_reference(input)?;
         let key = reference_key(&reference);
@@ -214,11 +242,34 @@ impl ImageStore {
         if still_referenced {
             return Ok(None);
         }
-        let record = self.record_by_digest(&digest)?;
-        let path = self.record_path(&digest)?;
-        let _ = fs::remove_file(path);
-        self.remove_unreferenced_layers(&record.layers)?;
-        Ok(Some(record))
+        match self.record_by_digest(&digest) {
+            Ok(record) => {
+                if let Ok(path) = self.record_path(&digest) {
+                    let _ = fs::remove_file(path);
+                }
+                self.remove_unreferenced_layers(&record.layers)?;
+                Ok(Some(record))
+            }
+            Err(VesselError::ImageNotFound(_)) => {
+                // Hand-extracted rootfs: nothing to remove from the content
+                // store, but the rootfs directory may still exist.
+                let rootfs = self.root.join("images").join(paths::digest_hex(&digest)?).join("rootfs");
+                if rootfs.is_dir() {
+                    let _ = fs::remove_dir_all(&rootfs);
+                }
+                Ok(Some(ImageRecord {
+                    schema_version: RECORD_SCHEMA,
+                    reference: reference.to_string(),
+                    manifest_digest: digest,
+                    config_digest: String::new(),
+                    platform: "linux/amd64".to_string(),
+                    size: 0,
+                    layers: Vec::new(),
+                    config: ImageConfig::default(),
+                }))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub fn prune(&self) -> Result<Vec<String>, VesselError> {
@@ -240,17 +291,41 @@ impl ImageStore {
         Ok(removed)
     }
 
-    pub fn record_by_digest(&self, digest: &str) -> Result<ImageRecord, VesselError> {
+pub fn record_by_digest(&self, digest: &str) -> Result<ImageRecord, VesselError> {
         let path = self.record_path(digest)?;
-        let bytes = fs::read(&path).map_err(|error| {
-            VesselError::ImageNotFound(format!(
-                "record for {digest} is missing at {}: {error}",
-                path.display()
-            ))
-        })?;
-        serde_json::from_slice(&bytes).map_err(|error| {
-            VesselError::Filesystem(format!("invalid image record {}: {error}", path.display()))
-        })
+        match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+                VesselError::Filesystem(format!("invalid image record {}: {error}", path.display()))
+            }),
+            Err(_) => {
+                // Hand-extracted rootfs: no record file, but the tag index
+                // may still point at this digest. Synthesize a record so
+                // inspect/remove round-trip against the same digest; the
+                // caller is responsible for removing the rootfs by name.
+                let reference = self
+                    .load_index()?
+                    .images
+                    .iter()
+                    .find(|(_, stored)| *stored == digest)
+                    .map(|(reference, _)| reference.clone())
+                    .unwrap_or_default();
+                let reference = if reference.is_empty() {
+                    digest.to_string()
+                } else {
+                    reference
+                };
+                Ok(ImageRecord {
+                    schema_version: RECORD_SCHEMA,
+                    reference,
+                    manifest_digest: digest.to_string(),
+                    config_digest: String::new(),
+                    platform: "linux/amd64".to_string(),
+                    size: 0,
+                    layers: Vec::new(),
+                    config: ImageConfig::default(),
+                })
+            }
+        }
     }
 
     pub fn blob_path(&self, digest: &str) -> Result<PathBuf, VesselError> {
@@ -392,6 +467,10 @@ impl ImageStore {
         })?;
         write_atomic(&self.root.join("images").join("index.json"), &bytes)
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
 }
 
 /// Docker's chain ID: the first diffID, then

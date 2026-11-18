@@ -332,6 +332,12 @@ impl Running {
         self.init_pid
     }
 
+    /// Namespace descriptors captured at startup, for `exec` in rootless mode
+    /// where the container's `/proc/<pid>/ns` is not readable by the shim.
+    pub fn namespace_fds(&self) -> Option<vessel_runtime::exec::NamespaceFds> {
+        self.handle.namespaces().map(|namespaces| namespaces.fds())
+    }
+
     /// Non-blocking check used by the shim's supervision loop.
     pub fn try_wait(&mut self) -> Result<Option<i32>, VesselError> {
         if self.finished {
@@ -436,7 +442,12 @@ impl Running {
             if let Some(output) = output {
                 attributes.insert("output".into(), output);
             }
-            let _ = EventLog::open_default().append("health", Some(&id), Some(&name), attributes);
+            let _ = EventLog::open_for(self.config.rootless.unwrap_or(false)).append(
+                "health",
+                Some(&id),
+                Some(&name),
+                attributes,
+            );
         }
     }
 
@@ -1566,7 +1577,7 @@ fn build_spec(
                 named,
             } => {
                 let host_source = if *named {
-                    crate::volume::ensure(source)?
+                    crate::volume::ensure(source, config.rootless.unwrap_or(false))?
                 } else {
                     PathBuf::from(source)
                 };
@@ -1724,6 +1735,7 @@ fn build_spec(
         rootless,
         uid_map: rootless.then(|| rootless_id_map("uid", nix::unistd::Uid::current().as_raw())),
         gid_map: rootless.then(|| rootless_id_map("gid", nix::unistd::Gid::current().as_raw())),
+        namespace_fd_pipe: None,
     })
 }
 

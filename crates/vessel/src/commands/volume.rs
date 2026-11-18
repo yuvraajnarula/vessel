@@ -5,9 +5,10 @@ use crate::cli::VolumeCommands;
 use vessel_engine::volume;
 
 pub fn execute(command: VolumeCommands, json_output: bool) -> Result<i32> {
+    let rootless = crate::commands::is_rootless();
     match command {
         VolumeCommands::Create { name } => {
-            let info = volume::create(&name)?;
+            let info = volume::create(&name, rootless)?;
             if json_output {
                 println!("{}", serde_json::to_string_pretty(&info)?);
             } else {
@@ -15,7 +16,7 @@ pub fn execute(command: VolumeCommands, json_output: bool) -> Result<i32> {
             }
         }
         VolumeCommands::Ls => {
-            let volumes = volume::list()?;
+            let volumes = volume::list(rootless)?;
             if json_output {
                 println!("{}", serde_json::to_string_pretty(&volumes)?);
             } else {
@@ -26,7 +27,7 @@ pub fn execute(command: VolumeCommands, json_output: bool) -> Result<i32> {
         }
         VolumeCommands::Rm { names } => {
             for name in names {
-                volume::remove(&name)?;
+                volume::remove(&name, rootless)?;
                 if !json_output {
                     println!("{name}");
                 } else {
@@ -38,7 +39,7 @@ pub fn execute(command: VolumeCommands, json_output: bool) -> Result<i32> {
             }
         }
         VolumeCommands::Inspect { name } => {
-            let info = volume::inspect(&name)?;
+            let info = volume::inspect(&name, rootless)?;
             if json_output {
                 println!("{}", serde_json::to_string_pretty(&info)?);
             } else {

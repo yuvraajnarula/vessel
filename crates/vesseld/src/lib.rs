@@ -1244,7 +1244,7 @@ async fn stream_events(
             .map(|container| container.id)
             .collect()
     });
-    let log = EventLog::open_default();
+    let log = EventLog::open_for(ROOTLESS.load(Ordering::Relaxed));
     http::begin_stream(stream, 200, "application/x-ndjson")
         .await
         .map_err(VesselError::Io)?;

@@ -8,7 +8,7 @@
 
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{IoSlice, Read, Write};
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -21,6 +21,7 @@ use std::sync::Arc;
 use nix::errno::Errno;
 use nix::mount::{mount, umount2, MntFlags, MsFlags};
 use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
+use nix::sys::socket::{sendmsg, ControlMessage, MsgFlags};
 use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
 use nix::unistd::{chdir, fork, getpid, getppid, sethostname, ForkResult, Pid};
 use std::os::unix::process::CommandExt;
@@ -376,6 +377,16 @@ fn run_pid1(spec: &ContainerSpec, error_pipe: OwnedFd, status_pipe: OwnedFd, set
         unsafe {
             libc::setsid();
             libc::ioctl(0, libc::TIOCSCTTY, 0);
+        }
+    }
+
+    // Hand the supervisor the namespace and root descriptors it needs for
+    // `exec`. PID 1 is the only process that can open them after the
+    // container makes itself non-dumpable; the supervisor keeps them for the
+    // container lifetime and passes them to exec children across fork.
+    if let Some(socket) = spec.namespace_fd_pipe {
+        if let Err(message) = send_namespace_fds(socket, spec.rootless) {
+            fail(&error_pipe, &VesselError::RuntimeSetup(message));
         }
     }
 
@@ -1970,6 +1981,50 @@ fn join_netns(fd: RawFd) -> std::io::Result<()> {
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Sends the descriptors needed to enter this container from the supervisor:
+/// `[user (rootless only), mnt, uts, ipc, net, cgroup, pid, root]`.
+fn send_namespace_fds(socket: RawFd, rootless: bool) -> Result<(), String> {
+    let mut handles = Vec::with_capacity(8);
+    if rootless {
+        match open_self_path("/proc/self/ns/user") {
+            Ok(handle) => handles.push(handle),
+            Err(error) => return Err(error),
+        }
+    }
+    for name in ["mnt", "uts", "ipc", "net", "cgroup", "pid"] {
+        let path = format!("/proc/self/ns/{name}");
+        match open_self_path(&path) {
+            Ok(handle) => handles.push(handle),
+            Err(error) => return Err(error),
+        }
+    }
+    match open_self_path("/proc/self/root") {
+        Ok(handle) => handles.push(handle),
+        Err(error) => return Err(error),
+    }
+
+    let fds: Vec<RawFd> = handles.iter().map(AsRawFd::as_raw_fd).collect();
+    let marker = b"N";
+    let iov = [IoSlice::new(marker)];
+    match sendmsg::<()>(
+        socket,
+        &iov,
+        &[ControlMessage::ScmRights(&fds)],
+        MsgFlags::MSG_NOSIGNAL,
+        None,
+    ) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(format!("cannot send namespace descriptors: {error}")),
+    }
+}
+
+fn open_self_path(path: &str) -> Result<OwnedFd, String> {
+    match File::open(path) {
+        Ok(file) => Ok(OwnedFd::from(file)),
+        Err(error) => Err(format!("cannot open {path}: {error}")),
     }
 }
 

@@ -265,6 +265,7 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         rootless: false,
         uid_map: None,
         gid_map: None,
+        namespace_fd_pipe: None,
     };
 
     Ok(Prepared {

@@ -1,20 +1,24 @@
 //! Parent-side launcher: fork, wait, and read the child error pipe.
 
 use std::fs::File;
-use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::io::{IoSliceMut, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::fcntl::OFlag;
 use nix::sys::signal::{kill, Signal};
+use nix::sys::socket::{
+    recvmsg, socketpair, AddressFamily, ControlMessageOwned, MsgFlags, SockFlag, SockType,
+};
 use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
 use nix::unistd::{fork, pipe2, ForkResult, Pid};
 
 use vessel_core::error::VesselError;
 
 use crate::child;
+use crate::exec::ContainerNamespaces;
 use crate::process;
 use crate::spec::ContainerSpec;
 
@@ -43,6 +47,9 @@ pub struct ChildHandle {
     ready_pipe: File,
     status_pipe: File,
     gate_pipe: File,
+    /// Receiving end of the socket PID 1 uses to pass namespace descriptors.
+    namespace_pipe: Option<File>,
+    namespaces: Option<ContainerNamespaces>,
     reaped: bool,
 }
 
@@ -55,6 +62,12 @@ impl ChildHandle {
     /// Host PID of the container's PID 1, available after `wait_ready`.
     pub fn init_pid(&self) -> Option<i32> {
         self.init_pid
+    }
+
+    /// Namespace and root descriptors captured by PID 1 at startup. Available
+    /// after the payload is ready.
+    pub fn namespaces(&self) -> Option<&ContainerNamespaces> {
+        self.namespaces.as_ref()
     }
 
     /// `/proc/<pid>/stat` start time, for PID-reuse detection.
@@ -118,7 +131,72 @@ impl ChildHandle {
     /// Waits until the payload has applied its security policy and is about to
     /// pause for `start` (or exec).
     pub fn wait_payload_ready(&mut self) -> Result<(), VesselError> {
+        self.receive_namespaces();
         self.expect_status_line("container payload exited before becoming ready")
+    }
+
+    /// Reads the descriptors PID 1 sent just before reporting readiness.
+    /// EOF means setup failed; the status pipe then carries the real error.
+    fn receive_namespaces(&mut self) {
+        if self.namespaces.is_some() {
+            return;
+        }
+        let Some(pipe) = self.namespace_pipe.take() else {
+            return;
+        };
+        let mut marker = [0_u8; 1];
+        let mut iov = [IoSliceMut::new(&mut marker)];
+        let mut control = nix::cmsg_space!([RawFd; 8]);
+        let message = match recvmsg::<()>(
+            pipe.as_raw_fd(),
+            &mut iov,
+            Some(&mut control),
+            MsgFlags::MSG_CMSG_CLOEXEC,
+        ) {
+            Ok(message) => message,
+            Err(Errno::ECONNRESET | Errno::ENOTCONN) => return,
+            Err(_) => return,
+        };
+        let mut received = Vec::new();
+        if let Ok(messages) = message.cmsgs() {
+            for message in messages {
+                if let ControlMessageOwned::ScmRights(fds) = message {
+                    received.extend(fds);
+                }
+            }
+        }
+        let rootless = received.len() == 8;
+        if received.len() != 7 && !rootless {
+            return;
+        }
+        let mut fds = received.into_iter();
+        let take = |fds: &mut std::vec::IntoIter<RawFd>| -> Option<OwnedFd> {
+            // SAFETY: SCM_RIGHTS transfers ownership of every descriptor to
+            // the receiver.
+            fds.next().map(|fd| unsafe { OwnedFd::from_raw_fd(fd) })
+        };
+        let user = if rootless { take(&mut fds) } else { None };
+        let (Some(mnt), Some(uts), Some(ipc), Some(net), Some(cgroup), Some(pid), Some(root)) = (
+            take(&mut fds),
+            take(&mut fds),
+            take(&mut fds),
+            take(&mut fds),
+            take(&mut fds),
+            take(&mut fds),
+            take(&mut fds),
+        ) else {
+            return;
+        };
+        self.namespaces = Some(ContainerNamespaces {
+            user,
+            mnt,
+            uts,
+            ipc,
+            net,
+            cgroup,
+            pid,
+            root,
+        });
     }
 
     fn expect_status_line(&mut self, context: &str) -> Result<(), VesselError> {
@@ -235,6 +313,19 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
     let (gate_read, gate_write): (OwnedFd, OwnedFd) = pipe2(OFlag::O_CLOEXEC).map_err(|error| {
         VesselError::RuntimeSetup(format!("cannot create network gate pipe: {error}"))
     })?;
+    let (namespace_read, namespace_write) = socketpair(
+        AddressFamily::Unix,
+        SockType::SeqPacket,
+        None,
+        SockFlag::SOCK_CLOEXEC,
+    )
+    .map_err(|error| {
+        VesselError::RuntimeSetup(format!(
+            "cannot create namespace descriptor socket: {error}"
+        ))
+    })?;
+    let mut child_spec = spec.clone();
+    child_spec.namespace_fd_pipe = Some(namespace_write.as_raw_fd());
 
     // SAFETY: fork is called on a single-threaded process; the child only runs
     // async-signal-safe setup code and never unwinds.
@@ -247,6 +338,7 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
             drop(ready_write);
             drop(status_write);
             drop(gate_read);
+            drop(namespace_write);
             let mut status_file = File::from(status_read);
             let mut gate_file = File::from(gate_write);
             if spec.rootless {
@@ -306,6 +398,8 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
                 ready_pipe: File::from(ready_read),
                 status_pipe: status_file,
                 gate_pipe: gate_file,
+                namespace_pipe: Some(File::from(namespace_read)),
+                namespaces: None,
                 reaped: false,
             })
         }
@@ -314,7 +408,8 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
             drop(ready_read);
             drop(status_read);
             drop(gate_write);
-            child::run(spec, write_fd, ready_write, status_write, gate_read)
+            drop(namespace_read);
+            child::run(&child_spec, write_fd, ready_write, status_write, gate_read)
         }
     }
 }

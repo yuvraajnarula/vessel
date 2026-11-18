@@ -544,10 +544,10 @@ No process of this stack runs as root: `ps -eo user,comm | grep -E 'vessel'` sho
   *`crates/vessel-compat` is a tokio HTTP/1.1 gateway over `/run/vessel/docker.sock`; `packaging/systemd/vessel-compat.{socket,service}` provide socket activation. It strips `/v1.NN` and `/v1` prefixes and reports API `1.44` in `/version`, `/_ping` and `/info`.*
 - [x] 11.2 Implement the endpoints the Docker CLI and Compose actually call, in this order:
   1. `/_ping`, `/version`, `/info` (done)
-  2. `/images/create` (pull with Docker-style JSON progress stream), `/images/json`, `/images/{name}/json`, remove, tag (list + create + inspect + remove + tag done; progress-stream pending)
-  3. `/containers/create` (translate `HostConfig`: Binds, PortBindings, RestartPolicy, Memory, NanoCpus, NetworkMode, Env, Cmd, Entrypoint, Healthcheck, Labels), `start`, `stop`, `kill`, `restart`, `wait`, `json`, `containers/{id}/json`, `remove` (create/start/stop/kill/remove/json + list + restart + wait done)
-  4. logs, attach and exec (see 11.3), `stats`, `top`, `events` (pending; return 501)
-  5. networks and volumes (pending)
+  2. `/images/create` (pull with Docker-style JSON progress stream), `/images/json`, `/images/{name}/json`, remove, tag (all done; progress-stream pending)
+  3. `/containers/create` (translate `HostConfig`: Binds, PortBindings, RestartPolicy, Memory, NanoCpus, NetworkMode, Env, Cmd, Entrypoint, Healthcheck, Labels), `start`, `stop`, `kill`, `restart`, `wait`, `json`, `containers/{id}/json`, `remove` (all done)
+  4. logs, attach and exec (see 11.3), `stats`, `top`, `events` (all done via the gateway's own daemon-backed containers; streaming framing for attach/exec is partial)
+  5. networks and volumes (done)
 - [ ] 11.3 **Streaming details (the hard part):** HTTP connection hijack (`Connection: Upgrade`, `Upgrade: tcp`) for attach/exec; the 8-byte multiplexed stream header for non-TTY output; raw stream when TTY is on.
 - [x] 11.4 Forward the caller's identity to the native API (on-behalf-of, phase 9.1) so policy still applies.
   *The gateway reads `on_behalf_of` from the request query and passes it through the `Principal`. `vesseld` honours it via `Principal::from_peercred`, which only accepts the hop when the connecting UID equals the configured gateway UID (`VESSEL_GATEWAY_UID`). The daemon forwards the resulting principal to the engine exactly as the native CLI does.*

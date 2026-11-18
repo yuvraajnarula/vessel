@@ -200,6 +200,7 @@ impl Sessions {
         id: &str,
         init_pid: Option<i32>,
         config: &ContainerConfig,
+        namespaces: Option<exec::NamespaceFds>,
         _console: &mut ContainerIo,
     ) {
         let mut index = 0;
@@ -214,7 +215,7 @@ impl Sessions {
             };
             match listener.accept() {
                 Ok((stream, _)) => {
-                    let result = self.start_exec(index, id, init_pid, config, stream);
+                    let result = self.start_exec(index, id, init_pid, config, namespaces, stream);
                     if let Err(error) = result {
                         tracing::warn!(id, %error, "cannot start exec session");
                     }
@@ -255,6 +256,7 @@ impl Sessions {
         id: &str,
         init_pid: Option<i32>,
         config: &ContainerConfig,
+        namespaces: Option<exec::NamespaceFds>,
         stream: UnixStream,
     ) -> Result<(), VesselError> {
         let init_pid = init_pid.ok_or_else(|| {
@@ -290,6 +292,7 @@ impl Sessions {
                 user,
                 tty: true,
                 stdio: slave.as_raw_fd(),
+                namespaces,
             };
             match exec::spawn_exec(&spec) {
                 Ok(child) => {
@@ -315,6 +318,7 @@ impl Sessions {
                 user,
                 tty: false,
                 stdio: stream.as_raw_fd(),
+                namespaces,
             };
             match exec::spawn_exec(&spec) {
                 Ok(child) => {

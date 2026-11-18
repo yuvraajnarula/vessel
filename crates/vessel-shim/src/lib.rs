@@ -153,7 +153,7 @@ pub fn run(id: String, rootless: bool) -> Result<()> {
     let _ = fs::remove_file(&request_path);
 
     let engine = Engine::open_default();
-    let events = EventLog::open_default();
+    let events = EventLog::open_for(rootless);
     let mut status = ShimStatus {
         phase: "starting".into(),
         pid: None,
@@ -272,7 +272,13 @@ pub fn run(id: String, rootless: bool) -> Result<()> {
             }
             sessions.broadcast(&broadcast);
             sessions.pump(&id, &mut console, &mut sink);
-            sessions.accept(&id, init_pid, &config, &mut console);
+            sessions.accept(
+                &id,
+                init_pid,
+                &config,
+                running.namespace_fds(),
+                &mut console,
+            );
             sessions.reap(&id);
 
             {

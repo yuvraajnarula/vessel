@@ -136,6 +136,41 @@ code=$(req DELETE "/v1.24/containers/$CID2?force=1")
 [[ "$code" == "204" || "$code" == "200" ]] || fail "sleep container remove returned $code"
 pass "DELETE /containers/$CID2 -> $code"
 
+# Logs (non-follow), stats and events.
+code=$(req GET "/v1.24/containers/$CID2/logs?follow=0")
+[[ "$code" == "200" ]] || fail "container logs returned $code"
+pass "GET /containers/$CID2/logs -> 200"
+
+code=$(req GET "/v1.24/containers/$CID2/stats?stream=0")
+[[ "$code" == "200" ]] || fail "container stats returned $code"
+pass "GET /containers/$CID2/stats -> 200"
+
+code=$(req GET "/v1.24/containers/$CID2/top")
+[[ "$code" == "200" ]] || fail "container top returned $code"
+pass "GET /containers/$CID2/top -> 200"
+
+code=$(req GET "/v1.24/events?follow=0")
+[[ "$code" == "200" ]] || fail "events returned $code"
+pass "GET /events -> 200"
+
+# Networks and volumes.
+code=$(req GET /v1.24/networks)
+[[ "$code" == "200" ]] || fail "networks list returned $code"
+pass "GET /networks -> 200"
+
+code=$(req POST /v1.24/volumes/create -d '{"Name":"v1"}')
+[[ "$code" == "201" || "$code" == "200" ]] || fail "volume create returned $code"
+grep -q '"Name":"v1"' "$WORK/out" || fail "volume create body missing Name"
+pass "POST /volumes/create -> $code"
+
+code=$(req GET /v1.24/volumes/v1/json)
+[[ "$code" == "200" ]] || fail "volume inspect returned $code"
+pass "GET /volumes/v1/json -> 200"
+
+code=$(req DELETE "/v1.24/volumes/v1")
+[[ "$code" == "200" || "$code" == "204" ]] || fail "volume remove returned $code"
+pass "DELETE /volumes/v1 -> $code"
+
 # Out-of-scope endpoints return a clear message.
 code=$(req POST /v1.24/build)
 [[ "$code" == "500" || "$code" == "501" ]] || fail "docker build returned $code"

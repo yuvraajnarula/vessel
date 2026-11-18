@@ -42,6 +42,14 @@ impl ContainerStore {
         ContainerStore::new(vessel_core::paths::rootless_containers_dir())
     }
 
+    pub fn open_for(rootless: bool) -> Self {
+        if rootless {
+            ContainerStore::open_rootless()
+        } else {
+            ContainerStore::open_default()
+        }
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

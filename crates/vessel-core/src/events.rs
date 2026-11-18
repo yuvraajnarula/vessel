@@ -50,6 +50,11 @@ impl EventLog {
         EventLog::at(paths::events_log_path())
     }
 
+    /// Opens the event log for the selected data root.
+    pub fn open_for(rootless: bool) -> Self {
+        EventLog::at(paths::events_log_path_for(rootless))
+    }
+
     pub fn at(path: PathBuf) -> Self {
         let directory = path.parent().map(PathBuf::from).unwrap_or_default();
         let seq_path = directory.join("seq");

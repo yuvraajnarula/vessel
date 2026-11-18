@@ -16,27 +16,27 @@ pub struct VolumeInfo {
     pub mountpoint: String,
 }
 
-fn volume_dir(name: &str) -> PathBuf {
-    paths::volume_dir(name)
+fn volume_dir(name: &str, rootless: bool) -> PathBuf {
+    paths::volume_dir_for(name, rootless)
 }
 
-pub fn data_dir(name: &str) -> PathBuf {
-    paths::volume_data_dir(name)
+pub fn data_dir(name: &str, rootless: bool) -> PathBuf {
+    paths::volume_data_dir_for(name, rootless)
 }
 
-fn meta_path(name: &str) -> PathBuf {
-    volume_dir(name).join("meta.json")
+fn meta_path(name: &str, rootless: bool) -> PathBuf {
+    volume_dir(name, rootless).join("meta.json")
 }
 
-pub fn create(name: &str) -> Result<VolumeInfo, VesselError> {
+pub fn create(name: &str, rootless: bool) -> Result<VolumeInfo, VesselError> {
     validate_volume_name(name)?;
-    let dir = volume_dir(name);
+    let dir = volume_dir(name, rootless);
     if dir.exists() {
         return Err(VesselError::InvalidArgument(format!(
             "volume {name} already exists"
         )));
     }
-    let data = data_dir(name);
+    let data = data_dir(name, rootless);
     fs::create_dir_all(&data).map_err(|error| {
         VesselError::Filesystem(format!("cannot create volume {}: {error}", data.display()))
     })?;
@@ -47,7 +47,7 @@ pub fn create(name: &str) -> Result<VolumeInfo, VesselError> {
     let meta = serde_json::to_vec_pretty(&info).map_err(|error| {
         VesselError::Internal(format!("cannot encode volume metadata: {error}"))
     })?;
-    let path = meta_path(name);
+    let path = meta_path(name, rootless);
     let mut file = fs::File::create(&path).map_err(|error| {
         VesselError::Filesystem(format!(
             "cannot write volume metadata {}: {error}",
@@ -63,13 +63,13 @@ pub fn create(name: &str) -> Result<VolumeInfo, VesselError> {
     Ok(info)
 }
 
-pub fn ensure(name: &str) -> Result<PathBuf, VesselError> {
+pub fn ensure(name: &str, rootless: bool) -> Result<PathBuf, VesselError> {
     validate_volume_name(name)?;
-    let dir = volume_dir(name);
+    let dir = volume_dir(name, rootless);
     if !dir.exists() {
-        let _ = create(name)?;
+        let _ = create(name, rootless)?;
     } else {
-        let data = data_dir(name);
+        let data = data_dir(name, rootless);
         fs::create_dir_all(&data).map_err(|error| {
             VesselError::Filesystem(format!(
                 "cannot create volume data directory {}: {error}",
@@ -77,11 +77,11 @@ pub fn ensure(name: &str) -> Result<PathBuf, VesselError> {
             ))
         })?;
     }
-    Ok(data_dir(name))
+    Ok(data_dir(name, rootless))
 }
 
-pub fn list() -> Result<Vec<VolumeInfo>, VesselError> {
-    let root = paths::volumes_dir();
+pub fn list(rootless: bool) -> Result<Vec<VolumeInfo>, VesselError> {
+    let root = paths::volumes_dir_for(rootless);
     if !root.exists() {
         return Ok(Vec::new());
     }
@@ -105,21 +105,21 @@ pub fn list() -> Result<Vec<VolumeInfo>, VesselError> {
         if validate_volume_name(&name).is_err() {
             continue;
         }
-        out.push(inspect(&name)?);
+        out.push(inspect(&name, rootless)?);
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
 }
 
-pub fn inspect(name: &str) -> Result<VolumeInfo, VesselError> {
+pub fn inspect(name: &str, rootless: bool) -> Result<VolumeInfo, VesselError> {
     validate_volume_name(name)?;
-    let dir = volume_dir(name);
+    let dir = volume_dir(name, rootless);
     if !dir.exists() {
         return Err(VesselError::InvalidArgument(format!(
             "volume {name} not found"
         )));
     }
-    let path = meta_path(name);
+    let path = meta_path(name, rootless);
     match fs::read_to_string(&path) {
         Ok(text) => {
             return serde_json::from_str::<VolumeInfo>(&text).map_err(|error| {
@@ -139,13 +139,13 @@ pub fn inspect(name: &str) -> Result<VolumeInfo, VesselError> {
     }
     Ok(VolumeInfo {
         name: name.to_string(),
-        mountpoint: data_dir(name).to_string_lossy().to_string(),
+        mountpoint: data_dir(name, rootless).to_string_lossy().to_string(),
     })
 }
 
-pub fn remove(name: &str) -> Result<(), VesselError> {
+pub fn remove(name: &str, rootless: bool) -> Result<(), VesselError> {
     validate_volume_name(name)?;
-    let dir = volume_dir(name);
+    let dir = volume_dir(name, rootless);
     if !dir.exists() {
         return Err(VesselError::InvalidArgument(format!(
             "volume {name} not found"
@@ -154,7 +154,7 @@ pub fn remove(name: &str) -> Result<(), VesselError> {
     // Refuse to delete data that a container record still references, even a
     // stopped one: restarting that container must not silently get a fresh
     // volume.
-    for container in crate::store::ContainerStore::open_default().list()? {
+    for container in crate::store::ContainerStore::open_for(rootless).list()? {
         for mount in &container.config.mounts {
             if let vessel_core::config::Mount::Bind {
                 source,

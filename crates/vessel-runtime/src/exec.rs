@@ -9,7 +9,7 @@
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 use nix::fcntl::OFlag;
 use nix::sys::signal::{kill, Signal};
@@ -20,6 +20,50 @@ use vessel_core::error::VesselError;
 
 use crate::child;
 use crate::spec::UserSpec;
+
+/// Namespace and root descriptors captured by the container's PID 1 and kept
+/// by the supervisor. Holding them avoids reopening `/proc/<pid>` after the
+/// container has made itself non-dumpable, which rootless supervisors cannot
+/// read, and lets rootless exec join the user namespace before the rest.
+pub struct ContainerNamespaces {
+    pub user: Option<OwnedFd>,
+    pub mnt: OwnedFd,
+    pub uts: OwnedFd,
+    pub ipc: OwnedFd,
+    pub net: OwnedFd,
+    pub cgroup: OwnedFd,
+    pub pid: OwnedFd,
+    pub root: OwnedFd,
+}
+
+/// Borrowed, `Copy` view of [`ContainerNamespaces`] passed to the exec child
+/// across `fork`.
+#[derive(Clone, Copy)]
+pub struct NamespaceFds {
+    pub user: Option<RawFd>,
+    pub mnt: RawFd,
+    pub uts: RawFd,
+    pub ipc: RawFd,
+    pub net: RawFd,
+    pub cgroup: RawFd,
+    pub pid: RawFd,
+    pub root: RawFd,
+}
+
+impl ContainerNamespaces {
+    pub fn fds(&self) -> NamespaceFds {
+        NamespaceFds {
+            user: self.user.as_ref().map(AsRawFd::as_raw_fd),
+            mnt: self.mnt.as_raw_fd(),
+            uts: self.uts.as_raw_fd(),
+            ipc: self.ipc.as_raw_fd(),
+            net: self.net.as_raw_fd(),
+            cgroup: self.cgroup.as_raw_fd(),
+            pid: self.pid.as_raw_fd(),
+            root: self.root.as_raw_fd(),
+        }
+    }
+}
 
 /// Everything needed to start one exec process.
 pub struct ExecSpec {
@@ -36,6 +80,9 @@ pub struct ExecSpec {
     /// Descriptor duplicated onto stdin, stdout and stderr. A socket gives a
     /// full-duplex non-TTY session; a PTY slave gives an interactive one.
     pub stdio: RawFd,
+    /// Descriptors captured at container start. When absent (a foreground run
+    /// without a shim) the child falls back to opening `/proc/<init_pid>`.
+    pub namespaces: Option<NamespaceFds>,
 }
 
 pub struct ExecChild {
@@ -154,42 +201,71 @@ fn exec_child(
         }
     }
 
-    // Open every namespace and the container root before setns: after joining
-    // the mount namespace, the host's /proc is no longer reachable.
-    let names = ["mnt", "uts", "ipc", "net", "cgroup", "pid"];
-    let mut namespace_fds = [-1_i32; 6];
-    for (index, name) in names.iter().enumerate() {
-        let path = format!("/proc/{}/ns/{}", spec.init_pid, name);
-        let path = match CString::new(path) {
-            Ok(path) => path,
-            Err(_) => fail("namespace path contains NUL"),
-        };
-        // SAFETY: `path` is NUL-terminated and valid for the call.
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
-        if fd < 0 {
-            fail("cannot open container namespace");
+    // Prefer descriptors captured by PID 1 at startup: a non-dumpable
+    // container hides `/proc/<pid>/ns` from same-uid rootless supervisors.
+    // Foreground runs without a shim still use the `/proc` fallback.
+    let (namespace_fds, root_fd);
+    if let Some(namespaces) = spec.namespaces {
+        namespace_fds = [
+            namespaces.mnt,
+            namespaces.uts,
+            namespaces.ipc,
+            namespaces.net,
+            namespaces.cgroup,
+            namespaces.pid,
+        ];
+        root_fd = namespaces.root;
+        if let Some(user_ns) = namespaces.user {
+            // Enter the user namespace first: joining namespaces that it owns
+            // requires CAP_SYS_ADMIN in that namespace.
+            // SAFETY: the descriptor belongs to the supervisor and stays open
+            // across fork.
+            if unsafe { libc::setns(user_ns, libc::CLONE_NEWUSER) } != 0 {
+                fail("cannot join container user namespace");
+            }
         }
-        namespace_fds[index] = fd;
-    }
-    let root_path = format!("/proc/{}/root", spec.init_pid);
-    let root_path = match CString::new(root_path) {
-        Ok(path) => path,
-        Err(_) => fail("root path contains NUL"),
-    };
-    // SAFETY: `root_path` is NUL-terminated and valid for the call.
-    let root_fd = unsafe {
-        libc::open(
-            root_path.as_ptr(),
-            libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
-    if root_fd < 0 {
-        fail("cannot open container root");
+    } else {
+        // Open every namespace and the container root before setns: after
+        // joining the mount namespace, the host's /proc is no longer
+        // reachable.
+        let names = ["mnt", "uts", "ipc", "net", "cgroup", "pid"];
+        let mut opened = [-1_i32; 6];
+        for (index, name) in names.iter().enumerate() {
+            let path = format!("/proc/{}/ns/{}", spec.init_pid, name);
+            let path = match CString::new(path) {
+                Ok(path) => path,
+                Err(_) => fail("namespace path contains NUL"),
+            };
+            // SAFETY: `path` is NUL-terminated and valid for the call.
+            let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+            if fd < 0 {
+                fail("cannot open container namespace");
+            }
+            opened[index] = fd;
+        }
+        namespace_fds = opened;
+        let root_path = format!("/proc/{}/root", spec.init_pid);
+        let root_path = match CString::new(root_path) {
+            Ok(path) => path,
+            Err(_) => fail("root path contains NUL"),
+        };
+        // SAFETY: `root_path` is NUL-terminated and valid for the call.
+        root_fd = unsafe {
+            libc::open(
+                root_path.as_ptr(),
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if root_fd < 0 {
+            fail("cannot open container root");
+        }
     }
 
-    for fd in &namespace_fds[..5] {
-        // SAFETY: the namespace descriptors were opened above.
-        if unsafe { libc::setns(*fd, 0) } != 0 {
+    for fd in namespace_fds {
+        // SAFETY: each descriptor refers to a namespace (captured or opened
+        // above). PID namespace joining only affects later children, and the
+        // payload is forked after this loop.
+        if unsafe { libc::setns(fd, 0) } != 0 {
             fail("cannot join container namespace");
         }
     }
@@ -213,7 +289,13 @@ fn exec_child(
         // SAFETY: setgroups/setgid/setuid take scalar arguments. Additional
         // groups default to none, like a fresh exec session.
         unsafe {
-            libc::setgroups(0, std::ptr::null());
+            // A rootless user namespace that denies setgroups leaves the
+            // supervisor's host groups attached; they are unmapped inside the
+            // namespace, so treat EPERM as already clear.
+            let groups = libc::setgroups(0, std::ptr::null());
+            if groups != 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EPERM) {
+                fail("cannot clear supplementary groups");
+            }
             if libc::setgid(user.gid) != 0 || libc::setuid(user.uid) != 0 {
                 fail("cannot switch to the requested user");
             }
@@ -372,6 +454,7 @@ mod tests {
             user: None,
             tty: false,
             stdio: 0,
+            namespaces: None,
         };
         assert!(spawn_exec(&spec).is_err());
     }

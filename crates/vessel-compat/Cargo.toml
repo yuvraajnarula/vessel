@@ -13,6 +13,8 @@ path = "src/main.rs"
 vessel-core = { path = "../vessel-core" }
 vessel-engine = { path = "../vessel-engine" }
 vessel-image = { path = "../vessel-image" }
+vessel-runtime = { path = "../vessel-runtime" }
+vessel-shim = { path = "../vessel-shim" }
 anyhow.workspace = true
 clap.workspace = true
 libc.workspace = true

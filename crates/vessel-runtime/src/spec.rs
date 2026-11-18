@@ -206,6 +206,9 @@ pub struct ContainerSpec {
     pub uid_map: Option<String>,
     /// GID map for rootless mode (written to /proc/self/gid_map).
     pub gid_map: Option<String>,
+    /// Socket used by PID 1 to pass namespace and root descriptors to the
+    /// supervisor for `exec`. Set by the launcher after the spec is built.
+    pub namespace_fd_pipe: Option<RawFd>,
 }
 
 /// Namespaces a normal `vessel run` container owns. Networking is an empty
