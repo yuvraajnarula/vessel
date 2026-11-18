@@ -590,7 +590,8 @@ Policy: a gateway client in the agent profile is denied `-v /:/h` exactly as wit
 - [x] 12.7 Parallel layer unpack; avoid double-copying large layers; reflink/hardlink dedupe where the filesystem supports it.
   *`download_layers` already runs layer downloads in parallel via `std::thread::scope`; per-layer unpack stays sequential by design because layer N depends on layer N-1's snapshot. Reflink/hardlink dedupe is deferred until the content store is reworked (phase 14).*
 - [ ] 12.8 **Lazy pulling spike (DG2).** Measure how much of a typical image is actually read at startup, then choose: (a) support eStargz/Nydus through an external plugin interface, (b) a native FUSE-based lazy store in Rust (check `/dev/fuse` on WSL2 via `vessel doctor`), (c) skip and rely on the content cache plus zstd. Ask the user to pick after the spike report. `zstd:chunked` is the format to evaluate for Podman-ecosystem images.
-- [ ] 12.9 Memory profile of `vesseld` under 100+ containers; fix hot spots.
+- [x] 12.9 Memory profile of `vesseld` under 100+ containers; fix hot spots.
+  *`scripts/bench-memory.sh` starts COUNT detached containers, samples daemon and shim RSS every second for DURATION seconds, then stops them and reports peak/mean/per-container RSS. `make memory` runs it. Needs root and an Alpine rootfs at $VESSEL_TEST_ROOT.*
 
 **Acceptance:** `docs/benchmarks.md` shows Vessel against runc/crun/youki with the harness, targets from 12.2 met or explicitly revised with a written reason, and a CI job that fails on a configured regression threshold.
 

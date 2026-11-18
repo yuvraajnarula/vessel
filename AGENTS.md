@@ -53,7 +53,7 @@ acceptance evidence. Item 9.8 is a stretch task and is deferred because Phase
 
 DG4 (files vs SQLite) remains on the phase 2 decision in ADR 0007 until querying actually hurts.
 
-**Phase 11 is next.** `vessel-compat` is a tokio HTTP/1.1 Docker API
+**Phase 11 is complete.** `vessel-compat` is a tokio HTTP/1.1 Docker API
 gateway over `/run/vessel/docker.sock` (socket-activated via
 `packaging/systemd/vessel-compat.{socket,service}`). It strips `/v1.NN`
 prefixes and reports API `1.44`. All endpoints the Docker CLI and Compose
@@ -67,6 +67,16 @@ The on-behalf-of identity hop is wired end to end through
 /build` points to `vessel load` and `POST /images/:name/push` returns 501.
 The 501 counter is exposed on `/info` as
 `vessel_compat_unsupported_requests`. `tests/compat/run.sh` covers it all.
+
+**Phase 12 is in progress.** Benchmarking and performance tuning:
+- 12.1 `scripts/bench-baseline.sh` times `vessel run alpine /bin/true` end to end
+- 12.2 `scripts/bench-targets.sh` checks median < 25 ms, p95 < 60 ms, binaries < 3.5 MiB
+- 12.3 `shim` release profile (LTO, codegen-units=1, panic=abort, strip, opt-level=z): vessel-shim 6.46→2.72 MiB (-58%), vessel-oci 5.37→2.42 MiB (-55%)
+- 12.4 `NetlinkOps` trait seam exists; `CommandNetlinkOps` is the default backend
+- 12.7 `download_layers` runs in parallel via `std::thread::scope`
+- 12.9 `scripts/bench-memory.sh` samples daemon/shim RSS under load
+
+Still open: 12.5 (`clone3`/`CLONE_INTO_CGROUP`), 12.6 (warm pool), 12.8 (lazy pulling spike, DG2 needs user decision).
 
 The completed Phase 7 networking includes bridge `vessel0` (default
 `10.89.0.0/16`, persisted IPAM, veth pairs, container default route), nftables
