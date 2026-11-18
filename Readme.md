@@ -5,14 +5,13 @@ rootful Linux service-oriented tool today, is designed to be observed and
 controlled by both people and AI agents, and implements the OCI runtime
 interface so external tooling can drive it.
 
-The project is built one roadmap phase at a time. **Phase 4 (images and
-storage) is complete**, including registry pulls, a content-addressed image
-store, safe layer unpacking and per-container OverlayFS. **Phase 5 (daemon and
-shim) is complete**: background containers, a per-container shim, an HTTP/JSON
-API on a unix socket, JSON-line logs with rotation, events, restart policies,
-`exec`/`attach` with TTY resize, bind mounts, admission policy and systemd
-socket activation. **Phase 6 (observability and agent experience) is in
-progress.**
+The project is built one roadmap phase at a time. **Phase 11 (Docker
+compatibility gateway) is complete**, so `DOCKER_HOST=unix://.../docker.sock
+docker run hello-world` works. **Phase 10 (rootless) is complete**: per-user
+daemon and data root, auto-detected from the effective uid, with
+slirp4netns host-side bridge networking and cgroup delegation. **Phase 9
+(security policy) is complete.** Phases 5-8 (daemon, shim, observability,
+networking, volumes) are complete.
 
 ## Status
 
@@ -24,8 +23,13 @@ progress.**
 | 3 | Complete | Capabilities, seccomp, masked paths, read-only rootfs, OCI runtime |
 | 4 | Complete | Registry pull, content-addressed images, safe unpack, OverlayFS |
 | 5 | Complete | Daemon + shim, API, logs, events, restart policies, exec/attach/TTY, policy, systemd |
-| 6 | In progress | Stats, bounded log views, context, redaction, structured daemon logs |
-| 7+ | Planned | Networking, volumes, Docker API, MCP, rootless |
+| 6 | Complete | Stats, bounded log views, context, redaction, structured daemon logs, MCP |
+| 7 | Complete | Bridge `vessel0`, nftables NAT, port publishing, user-defined networks |
+| 8 | Complete | Volumes, runtime flags, healthchecks, cp/diff/commit, read-only secret mounts |
+| 9 | Complete | Policy layer, hardening, rootless, cgroup delegation |
+| 10 | Complete | Rootless pull/unpack, auto-detect, slirp4netns bridge, uid mapping |
+| 11 | Complete | Docker API gateway: containers, images, logs, exec/attach, stats, top, events, networks, volumes |
+| 12+ | Next | Performance and efficiency, ecosystem, production hardening, agent onboarding |
 
 The full plan and acceptance checks live in [Roadmap.md](Roadmap.md). Phase 3
 OCI validation results and known gaps are in [docs/COMPAT.md](docs/COMPAT.md);
@@ -58,11 +62,11 @@ make test-images    # root-only phase 4 pull/run/overlay checks (network)
 cargo test          # unit tests only
 ```
 
-`make test-root` uses an isolated `VESSEL_ROOT` and never touches
-`/var/lib/vessel`. It runs single-threaded and expects the test image described
-above. `make test-images` is separate because it pulls `alpine` and `nginx`
-from Docker Hub and exercises save/load, import, resume and concurrent
-containers.
+`make test-compat` drives `tests/compat/run.sh` against the gateway over a
+unix socket with curl (no Docker CLI required): /_ping, /version, /info,
+containers list/create/start/restart/wait/remove/json, images
+list/create/inspect/tag/remove, logs, stats, top, events, networks and
+volumes, plus 501/404 handling. It needs root for cgroups.
 
 The safe unpacker has a `cargo-fuzz` target:
 
@@ -71,9 +75,17 @@ cd fuzz
 cargo +nightly fuzz run unpack -- -max_total_time=600
 ```
 
-## Phase 5 acceptance results
+## Phase 11 acceptance results
 
-Verified on WSL 2 (Ubuntu 22.04, kernel 6.18, cgroup v2) on 2026-11-13:
+`tests/compat/run.sh` (run with `make test-compat`, needs root for cgroups)
+drives the gateway over a unix socket with curl (no Docker CLI required):
+/_ping, /version, /info, containers list/create/start/restart/wait/remove/json,
+images list/create/inspect/tag/remove, logs, stats, top, events, networks and
+volumes, plus 501/404 handling. The Docker-style progress stream on
+`POST /images/create` emits `{"stream": ...}` lines per layer; attach and
+exec use HTTP connection hijack with the 8-byte multiplexed stream header.
+
+## Phase 5 acceptance results
 
 - `tests/daemon/run.sh`: **57/57** checks, including background run, `ps`,
   logs, daemon `SIGKILL` survival (same container PID), `systemctl` socket

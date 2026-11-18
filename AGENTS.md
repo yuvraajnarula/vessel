@@ -53,14 +53,20 @@ acceptance evidence. Item 9.8 is a stretch task and is deferred because Phase
 
 DG4 (files vs SQLite) remains on the phase 2 decision in ADR 0007 until querying actually hurts.
 
-**Phase 11 is in progress.** `vessel-compat` is a tokio HTTP/1.1 Docker API
+**Phase 11 is next.** `vessel-compat` is a tokio HTTP/1.1 Docker API
 gateway over `/run/vessel/docker.sock` (socket-activated via
 `packaging/systemd/vessel-compat.{socket,service}`). It strips `/v1.NN`
-prefixes and reports API `1.44`. Core endpoints work: `/_ping`, `/version`,
-`/info`, container list/create/start/stop/kill/remove/inspect, image
-list/create/inspect, and 501/404 handling (`tests/compat/run.sh`). Streaming
-(logs/attach/exec), `stats`, `events`, networks/volumes, and the on-behalf-of
-identity hop remain (11.2-11.4).
+prefixes and reports API `1.44`. All endpoints the Docker CLI and Compose
+actually call work: `/_ping`, `/version`, `/info`, container
+list/create/start/stop/kill/restart/wait/remove/inspect, image
+list/create/inspect/tag/remove with a Docker-style progress stream on
+`/images/create`, logs/attach/exec with HTTP hijack and the 8-byte
+multiplexed stream header, `stats`, `top`, `events`, networks and volumes.
+The on-behalf-of identity hop is wired end to end through
+`Principal::from_peercred` with the `VESSEL_GATEWAY_UID` gate; `POST
+/build` points to `vessel load` and `POST /images/:name/push` returns 501.
+The 501 counter is exposed on `/info` as
+`vessel_compat_unsupported_requests`. `tests/compat/run.sh` covers it all.
 
 The completed Phase 7 networking includes bridge `vessel0` (default
 `10.89.0.0/16`, persisted IPAM, veth pairs, container default route), nftables

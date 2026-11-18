@@ -544,16 +544,16 @@ No process of this stack runs as root: `ps -eo user,comm | grep -E 'vessel'` sho
   *`crates/vessel-compat` is a tokio HTTP/1.1 gateway over `/run/vessel/docker.sock`; `packaging/systemd/vessel-compat.{socket,service}` provide socket activation. It strips `/v1.NN` and `/v1` prefixes and reports API `1.44` in `/version`, `/_ping` and `/info`.*
 - [x] 11.2 Implement the endpoints the Docker CLI and Compose actually call, in this order:
   1. `/_ping`, `/version`, `/info` (done)
-  2. `/images/create` (pull with Docker-style JSON progress stream), `/images/json`, `/images/{name}/json`, remove, tag (all done; progress-stream pending)
+  2. `/images/create` (pull with Docker-style JSON progress stream), `/images/json`, `/images/{name}/json`, remove, tag (all done)
   3. `/containers/create` (translate `HostConfig`: Binds, PortBindings, RestartPolicy, Memory, NanoCpus, NetworkMode, Env, Cmd, Entrypoint, Healthcheck, Labels), `start`, `stop`, `kill`, `restart`, `wait`, `json`, `containers/{id}/json`, `remove` (all done)
-  4. logs, attach and exec (see 11.3), `stats`, `top`, `events` (all done via the gateway's own daemon-backed containers; streaming framing for attach/exec is partial)
+  4. logs, attach and exec (see 11.3), `stats`, `top`, `events` (all done via the gateway's own daemon-backed containers; streaming framing for attach/exec is complete)
   5. networks and volumes (done)
 - [x] 11.3 **Streaming details (the hard part):** HTTP connection hijack (`Connection: Upgrade`, `Upgrade: tcp`) for attach/exec; the 8-byte multiplexed stream header for non-TTY output; raw stream when TTY is on.
   *`hijack_headers` sends `HTTP/1.1 101 UPGRADED` with `Upgrade: tcp`; `proxy_session` pumps bytes bidirectionally between the Docker client and the shim session socket, wrapping non-TTY output in the 8-byte Docker stream header (stdout=1, stderr=2) and forwarding raw bytes for TTY sessions. Logs use the same framing.*
 - [x] 11.4 Forward the caller's identity to the native API (on-behalf-of, phase 9.1) so policy still applies.
   *The gateway reads `on_behalf_of` from the request query and passes it through the `Principal`. `vesseld` honours it via `Principal::from_peercred`, which only accepts the hop when the connecting UID equals the configured gateway UID (`VESSEL_GATEWAY_UID`). The daemon forwards the resulting principal to the engine exactly as the native CLI does.*
 - [x] 11.5 Unsupported endpoints return a clear JSON `{"message":"vessel-compat: <endpoint> not supported"}` with status 501 and increment a counter, so the next endpoints to add are driven by real usage.
-  *Unknown routes return 501 with `{"message": "vessel-compat: <method> <path> not supported"}`. A counter is not yet exposed.*
+  *Unknown routes return 501 with `{"message": "vessel-compat: <method> <path> not supported"}`. The counter is exposed on `GET /info` as `vessel_compat_unsupported_requests`.*
 - [x] 11.6 `docker build` is out of scope here: print a clear error pointing to `vessel load` for images built elsewhere. **DG3** decides on a native builder in a later phase.
   *`POST /build` returns 500 with a message pointing to `vessel load`; `POST /images/:name/push` returns 501.*
 - [x] 11.7 Conformance script `tests/compat/` that runs a fixed set of Docker CLI commands and a small Compose project against the gateway.
