@@ -88,6 +88,10 @@ doctor: build
 baseline:
 	bash scripts/bench-baseline.sh
 
+# Phase 12 explicit targets (12.2): median/p95 wall time and binary sizes.
+targets:
+	bash scripts/bench-targets.sh
+
 bench: build
 	sudo -E env VESSEL_BIN=$(CURDIR)/target/release/vessel VESSEL_BIN=$(CURDIR)/target/release/vessel-shim VESSEL_TEST_ROOT="$(HOME)/.vessel-test" RUNS=100 bash scripts/bench-baseline.sh
 
