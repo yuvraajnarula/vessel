@@ -16,6 +16,6 @@ pub mod store;
 pub mod unpack;
 
 pub use config::RegistryConfig;
-pub use pull::{pull, PullOptions, PullResult};
+pub use pull::{ensure_layers, pull, PullOptions, PullResult};
 pub use reference::{normalize_reference, platform};
 pub use store::{ImageConfig, ImageRecord, ImageStore, LayerRecord};

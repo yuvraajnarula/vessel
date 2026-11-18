@@ -320,8 +320,9 @@ fn dispatch(cli: Cli) -> Result<i32> {
             image,
             platform,
             rootless,
+            lazy,
         } => {
-            commands::pull::execute(&image, platform.as_deref(), rootless, json)?;
+            commands::pull::execute(&image, platform.as_deref(), rootless, lazy, json)?;
             Ok(0)
         }
         Commands::Ps { all, filter } => {

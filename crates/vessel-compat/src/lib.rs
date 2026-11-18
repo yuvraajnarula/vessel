@@ -2157,6 +2157,7 @@ async fn pull_image(stream: &mut UnixStream, request: &Request) -> Result<(), Ve
                 platform: None,
                 config: vessel_image::RegistryConfig::load()?,
                 progress: Some(sender),
+                lazy: false,
             },
         )
     });
@@ -2172,12 +2173,18 @@ async fn pull_image(stream: &mut UnixStream, request: &Request) -> Result<(), Ve
             }),
             _ => json!({"status": progress.status, "layer": progress.layer}),
         };
-        if stream.write_all(format!("{line}\n").as_bytes()).await.is_err() {
+        if stream
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .is_err()
+        {
             break;
         }
         let _ = stream.flush().await;
     }
-    let result = handle.await.map_err(|error| VesselError::Internal(format!("pull task failed: {error}")))?;
+    let result = handle
+        .await
+        .map_err(|error| VesselError::Internal(format!("pull task failed: {error}")))?;
     let line = match result {
         Ok(result) => json!({
             "status": format!("Status: Downloaded newer image for {}", result.image.reference),

@@ -245,6 +245,11 @@ pub enum Commands {
         /// Pull into the rootless (per-user) image store.
         #[arg(long)]
         rootless: bool,
+
+        /// Lazy pull: download manifest + config eagerly, defer layer blob
+        /// downloads and unpacking until `vessel run` needs them.
+        #[arg(long)]
+        lazy: bool,
     },
     /// List containers.
     Ps {

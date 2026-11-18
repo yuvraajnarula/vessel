@@ -328,6 +328,7 @@ pub fn execute_pull(
     platform: Option<&str>,
     json_output: bool,
     rootless: bool,
+    lazy: bool,
 ) -> Result<()> {
     let store = if rootless {
         ImageStore::open_rootless()?
@@ -341,6 +342,7 @@ pub fn execute_pull(
         platform: platform.map(String::from),
         config,
         progress: None,
+        lazy,
     };
 
     let result = pull(&store, &options)?;

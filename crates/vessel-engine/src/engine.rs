@@ -46,7 +46,8 @@ use vessel_core::policy::Principal;
 use vessel_core::time::now_unix;
 use vessel_core::units::parse_size;
 use vessel_core::{id, name};
-use vessel_image::pull::{effective_command, merged_env};
+use vessel_image::config::RegistryConfig;
+use vessel_image::pull::{effective_command, ensure_layers, merged_env};
 use vessel_image::store::ImageConfig;
 use vessel_image::ImageStore;
 use vessel_runtime::cgroup::{self, Cgroup};
@@ -637,10 +638,17 @@ impl Engine {
                 let rootless = options.rootless.unwrap_or(false);
                 let layer = image.layer_path_for(rootless)?;
                 if !layer.is_dir() {
-                    return Err(VesselError::ImagePullFailed(format!(
-                        "image {} has no unpacked layers; pull it again",
-                        image.reference
-                    )));
+                    // Lazily-pulled image: download and unpack layers on demand.
+                    let image_store = image_store.as_ref().and_then(|s| s.as_ref().ok());
+                    let Some(image_store) = image_store else {
+                        return Err(VesselError::ImagePullFailed(format!(
+                            "image {} has no unpacked layers and image store is unavailable",
+                            image.reference
+                        )));
+                    };
+                    let config = RegistryConfig::load().unwrap_or_default();
+                    let _layers =
+                        ensure_layers(image_store, &options.image, &config, &image.layers, &None)?;
                 }
                 let merged = paths::overlay_merged_for(&id, rootless);
                 let command = effective_command(

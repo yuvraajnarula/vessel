@@ -45,8 +45,13 @@ pub struct PullOptions {
     pub platform: Option<String>,
     pub config: RegistryConfig,
     /// Optional sink for progress events. The gateway uses this to emit
-    /// Docker-style `{"stream": ...}` lines; the CLI passes `None`.
+    /// Docker-style `{"stream": ...}` JSON lines; the CLI passes `None`.
     pub progress: Option<std::sync::mpsc::Sender<PullProgress>>,
+    /// When true, download manifest + config eagerly but defer layer blob
+    /// downloads and unpacking until `vessel run` needs them. The image
+    /// record is saved with layer metadata only; no blobs are transferred
+    /// and no layers are unpacked during `vessel pull --lazy`.
+    pub lazy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -220,7 +225,10 @@ pub fn pull(store: &ImageStore, options: &PullOptions) -> Result<PullResult, Ves
             });
         }
     }
-    let downloaded = download_layers(store, &reference, &options.config, &jobs, &options.progress)?;
+    let mut downloaded = 0_usize;
+    if !options.lazy {
+        downloaded = download_layers(store, &reference, &options.config, &jobs, &options.progress)?;
+    }
 
     for job in &jobs {
         if let Some(sender) = &options.progress {
@@ -243,49 +251,63 @@ pub fn pull(store: &ImageStore, options: &PullOptions) -> Result<PullResult, Ves
 
     let mut previous_layer: Option<PathBuf> = None;
     let mut layers = Vec::with_capacity(jobs.len());
-    for job in &jobs {
-        let final_dir = store.layer_path(&job.chain_id)?;
-        if !final_dir.is_dir() {
-            let blob = store.blob_path(&job.descriptor.digest)?;
-            let temp = store.root().join("layers").join(format!(
-                ".tmp-{}-{}-{}",
-                paths::digest_hex(&job.chain_id)?,
-                std::process::id(),
-                job.index
-            ));
-            if temp.exists() {
-                fs::remove_dir_all(&temp)?;
-            }
-            let reader = layer_reader(&blob, &job.descriptor.media_type)?;
-            let result = unpack_diff(reader, &temp, previous_layer.as_deref(), &job.diff_id);
-            if let Err(error) = result {
-                let _ = fs::remove_dir_all(&temp);
-                return Err(error);
-            }
-            if let Some(parent) = final_dir.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            if final_dir.exists() {
-                let _ = fs::remove_dir_all(&temp);
-            } else {
-                fs::rename(&temp, &final_dir).map_err(|error| {
-                    let _ = fs::remove_dir_all(&temp);
-                    VesselError::Filesystem(format!(
-                        "cannot publish layer {} at {}: {error}",
-                        job.chain_id,
-                        final_dir.display()
-                    ))
-                })?;
-            }
+    if options.lazy {
+        // Lazy pull: record layer metadata without downloading blobs or
+        // unpacking. Layers are fetched on demand by `vessel run`.
+        for job in &jobs {
+            layers.push(LayerRecord {
+                digest: job.descriptor.digest.clone(),
+                diff_id: job.diff_id.clone(),
+                chain_id: job.chain_id.clone(),
+                size: job.descriptor.size,
+                media_type: job.descriptor.media_type.clone(),
+            });
         }
-        previous_layer = Some(final_dir);
-        layers.push(LayerRecord {
-            digest: job.descriptor.digest.clone(),
-            diff_id: job.diff_id.clone(),
-            chain_id: job.chain_id.clone(),
-            size: job.descriptor.size,
-            media_type: job.descriptor.media_type.clone(),
-        });
+    } else {
+        for job in &jobs {
+            let final_dir = store.layer_path(&job.chain_id)?;
+            if !final_dir.is_dir() {
+                let blob = store.blob_path(&job.descriptor.digest)?;
+                let temp = store.root().join("layers").join(format!(
+                    ".tmp-{}-{}-{}",
+                    paths::digest_hex(&job.chain_id)?,
+                    std::process::id(),
+                    job.index
+                ));
+                if temp.exists() {
+                    fs::remove_dir_all(&temp)?;
+                }
+                let reader = layer_reader(&blob, &job.descriptor.media_type)?;
+                let result = unpack_diff(reader, &temp, previous_layer.as_deref(), &job.diff_id);
+                if let Err(error) = result {
+                    let _ = fs::remove_dir_all(&temp);
+                    return Err(error);
+                }
+                if let Some(parent) = final_dir.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                if final_dir.exists() {
+                    let _ = fs::remove_dir_all(&temp);
+                } else {
+                    fs::rename(&temp, &final_dir).map_err(|error| {
+                        let _ = fs::remove_dir_all(&temp);
+                        VesselError::Filesystem(format!(
+                            "cannot publish layer {} at {}: {error}",
+                            job.chain_id,
+                            final_dir.display()
+                        ))
+                    })?;
+                }
+            }
+            previous_layer = Some(final_dir);
+            layers.push(LayerRecord {
+                digest: job.descriptor.digest.clone(),
+                diff_id: job.diff_id.clone(),
+                chain_id: job.chain_id.clone(),
+                size: job.descriptor.size,
+                media_type: job.descriptor.media_type.clone(),
+            });
+        }
     }
 
     let config = ImageConfig {
@@ -424,6 +446,94 @@ fn download_layers(
         return Err(error);
     }
     Ok(downloaded)
+}
+
+/// Ensures all layer blobs are downloaded and all layers are unpacked.
+/// Skips layers whose blob or unpacked directory already exists. Used by
+/// `vessel pull` (eager mode) and by `vessel run` when resolving a
+/// lazily-pulled image whose layers have not yet been fetched.
+pub fn ensure_layers(
+    store: &ImageStore,
+    reference: &str,
+    config: &RegistryConfig,
+    layers: &[LayerRecord],
+    progress: &Option<std::sync::mpsc::Sender<PullProgress>>,
+) -> Result<Vec<LayerRecord>, VesselError> {
+    let reference = normalize_reference(reference)?;
+    let jobs: Vec<DownloadJob> = layers
+        .iter()
+        .enumerate()
+        .map(|(index, layer)| DownloadJob {
+            index,
+            descriptor: Descriptor {
+                media_type: layer.media_type.clone(),
+                digest: layer.digest.clone(),
+                size: layer.size,
+                platform: None,
+            },
+            diff_id: layer.diff_id.clone(),
+            chain_id: layer.chain_id.clone(),
+        })
+        .collect();
+    let _downloaded = download_layers(store, &reference, config, &jobs, progress)?;
+
+    if let Some(sender) = &progress {
+        let _ = sender.send(PullProgress {
+            status: "verifying checksum".into(),
+            layer: None,
+            current: None,
+            total: None,
+        });
+    }
+
+    let mut previous_layer: Option<PathBuf> = None;
+    let mut unpacked = Vec::with_capacity(jobs.len());
+    for job in &jobs {
+        let final_dir = store.layer_path(&job.chain_id)?;
+        if !final_dir.is_dir() {
+            let blob = store.blob_path(&job.descriptor.digest)?;
+            let temp = store.root().join("layers").join(format!(
+                ".tmp-{}-{}-{}",
+                paths::digest_hex(&job.chain_id)?,
+                std::process::id(),
+                job.index
+            ));
+            if temp.exists() {
+                fs::remove_dir_all(&temp)?;
+            }
+            let reader = layer_reader(&blob, &job.descriptor.media_type)?;
+            let result = unpack_diff(reader, &temp, previous_layer.as_deref(), &job.diff_id);
+            if let Err(error) = result {
+                let _ = fs::remove_dir_all(&temp);
+                return Err(error);
+            }
+            if let Some(parent) = final_dir.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if final_dir.exists() {
+                let _ = fs::remove_dir_all(&temp);
+            } else {
+                fs::rename(&temp, &final_dir).map_err(|error| {
+                    let _ = fs::remove_dir_all(&temp);
+                    VesselError::Filesystem(format!(
+                        "cannot publish layer {} at {}: {error}",
+                        job.chain_id,
+                        final_dir.display()
+                    ))
+                })?;
+            }
+        }
+        previous_layer = Some(final_dir);
+        unpacked.push(LayerRecord {
+            digest: job.descriptor.digest.clone(),
+            diff_id: job.diff_id.clone(),
+            chain_id: job.chain_id.clone(),
+            size: job.descriptor.size,
+            media_type: job.descriptor.media_type.clone(),
+        });
+    }
+
+    Ok(unpacked)
 }
 
 fn select_manifest<'a>(

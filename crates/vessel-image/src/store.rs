@@ -253,7 +253,11 @@ impl ImageStore {
             Err(VesselError::ImageNotFound(_)) => {
                 // Hand-extracted rootfs: nothing to remove from the content
                 // store, but the rootfs directory may still exist.
-                let rootfs = self.root.join("images").join(paths::digest_hex(&digest)?).join("rootfs");
+                let rootfs = self
+                    .root
+                    .join("images")
+                    .join(paths::digest_hex(&digest)?)
+                    .join("rootfs");
                 if rootfs.is_dir() {
                     let _ = fs::remove_dir_all(&rootfs);
                 }
@@ -291,7 +295,7 @@ impl ImageStore {
         Ok(removed)
     }
 
-pub fn record_by_digest(&self, digest: &str) -> Result<ImageRecord, VesselError> {
+    pub fn record_by_digest(&self, digest: &str) -> Result<ImageRecord, VesselError> {
         let path = self.record_path(digest)?;
         match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
