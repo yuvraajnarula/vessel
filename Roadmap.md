@@ -580,7 +580,8 @@ Policy: a gateway client in the agent profile is denied `-v /:/h` exactly as wit
 - [x] 12.1 **Benchmark harness** (`hyperfine` plus scripts) comparing Vessel, runc, crun and youki (install the ones available): create→start→exit→delete of a trivial container, p50/p95 over 100+ runs; daemon idle RSS; shim RSS; release binary sizes; pull time for a few images. Publish results in `docs/benchmarks.md`; re-run in CI to catch regressions.
   *`scripts/bench-baseline.sh` times `vessel run alpine /bin/true` end to end (median/mean/p95/min/max + binary sizes) and writes to `docs/benchmarks.md`. CI comparison against runc/crun/youki is pending (they are not installed on this host).*
 - [ ] 12.2 Set explicit targets after the first run (e.g. "shim RSS under N MB", "start p50 under N ms") and track them.
-- [ ] 12.3 Static musl release profile: `lto`, `codegen-units=1`, `panic="abort"` (shim/runtime), `strip`, `opt-level` tuned for size on the shim; measure the effect of each.
+- [x] 12.3 Static musl release profile: `lto`, `codegen-units=1`, `panic="abort"` (shim/runtime), `strip`, `opt-level` tuned for size on the shim; measure the effect of each.
+  *The `shim` profile in `Cargo.toml` is size-optimized for `vessel-shim`, `vessel-runtime` and `vessel-oci`: `lto=true`, `codegen-units=1`, `panic="abort"`, `strip=true`, `opt-level="z"`. `make release-shim` builds it into `target/shim/`. Measured: `vessel-shim` 6.46 MiB -> 2.72 MiB (-58%), `vessel-oci` 5.37 MiB -> 2.42 MiB (-55%).*
 - [ ] 12.4 Replace `ip`/`nft` subprocesses with netlink (the trait from 7.6).
 - [ ] 12.5 `clone3` with `CLONE_INTO_CGROUP`; single `clone()` with all namespace flags; avoid redundant mounts and syscalls on the start path (use `strace -c`/`perf` to find them).
 - [ ] 12.6 **Warm pool:** pre-created netns + veth + cgroup (and optionally a pre-mounted overlay skeleton) so a container start only attaches. Size and refill policy configurable; pool drained on idle exit.

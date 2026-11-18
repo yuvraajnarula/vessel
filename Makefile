@@ -14,6 +14,15 @@ build:
 release:
 	$(CARGO) build --release
 
+# Size-optimized release build for the shim and runtime (12.3). The shim is
+# PID 1 and must not unwind across fork, so it uses panic="abort"; the CLI
+# and daemon keep the default release profile. Output lands in
+# target/shim/ because the profile has its own target dir.
+release-shim:
+	$(CARGO) build -p vessel-shim -p vessel-runtime -p vessel-oci --profile shim
+	@echo "shim binaries in target/shim/ (size-optimized)"
+	@ls -la target/shim/vessel-shim target/shim/vessel-oci
+
 # Default suite: everything that does not need root.
 test: test-unit test-e2e
 

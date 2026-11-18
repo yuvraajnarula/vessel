@@ -25,6 +25,17 @@ has a comparable starting point. `scripts/bench-baseline.sh` times
 | p95 | _pending root run_ |
 | Min / max | _pending root run_ |
 
+### Release profile (12.3)
+
+The `shim` profile in `Cargo.toml` is size-optimized for the shim and runtime:
+`lto=true`, `codegen-units=1`, `panic="abort"`, `strip=true`,
+`opt-level="z"`. The CLI and daemon keep the default release profile.
+
+| Binary | Default release | `shim` profile | Savings |
+|---|---|---|---|
+| `vessel-shim` | 6,778,784 bytes (6.46 MiB) | 2,852,136 bytes (2.72 MiB) | 58% |
+| `vessel-oci` | 5,635,872 bytes (5.37 MiB) | 2,535,512 bytes (2.42 MiB) | 55% |
+
 ### Method
 
 `scripts/bench-baseline.sh` builds each command line, runs three warmups, then

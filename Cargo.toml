@@ -59,3 +59,15 @@ unused_must_use = "warn"
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
+
+# Release profile for the shim and runtime: size-optimized, LTO, no panic
+# unwinding (the shim is PID 1 and must not unwind across fork). The CLI and
+# daemon keep the default release profile because they are long-lived and
+# fast startup matters more than binary size there.
+[profile.shim]
+inherits = "release"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+opt-level = "z"
