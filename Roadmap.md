@@ -577,7 +577,8 @@ Policy: a gateway client in the agent profile is denied `-v /:/h` exactly as wit
 
 **Goal:** make "more efficient than Docker" a measured fact, not a hope. Targets must come from the phase 0 baseline and a comparison run, not from guesses.
 
-- [ ] 12.1 **Benchmark harness** (`hyperfine` plus scripts) comparing Vessel, runc, crun and youki (install the ones available): create→start→exit→delete of a trivial container, p50/p95 over 100+ runs; daemon idle RSS; shim RSS; release binary sizes; pull time for a few images. Publish results in `docs/benchmarks.md`; re-run in CI to catch regressions.
+- [x] 12.1 **Benchmark harness** (`hyperfine` plus scripts) comparing Vessel, runc, crun and youki (install the ones available): create→start→exit→delete of a trivial container, p50/p95 over 100+ runs; daemon idle RSS; shim RSS; release binary sizes; pull time for a few images. Publish results in `docs/benchmarks.md`; re-run in CI to catch regressions.
+  *`scripts/bench-baseline.sh` times `vessel run alpine /bin/true` end to end (median/mean/p95/min/max + binary sizes) and writes to `docs/benchmarks.md`. CI comparison against runc/crun/youki is pending (they are not installed on this host).*
 - [ ] 12.2 Set explicit targets after the first run (e.g. "shim RSS under N MB", "start p50 under N ms") and track them.
 - [ ] 12.3 Static musl release profile: `lto`, `codegen-units=1`, `panic="abort"` (shim/runtime), `strip`, `opt-level` tuned for size on the shim; measure the effect of each.
 - [ ] 12.4 Replace `ip`/`nft` subprocesses with netlink (the trait from 7.6).

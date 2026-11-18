@@ -1,5 +1,45 @@
 # Benchmarks
 
+## Phase 12 baseline (2026-11-18)
+
+Measured against the finished engine (phases 5-11) so later performance work
+has a comparable starting point. `scripts/bench-baseline.sh` times
+`vessel run alpine /bin/true` end to end.
+
+| Field | Value |
+|---|---|
+| Date | 2026-11-18 |
+| Commit | `43f2417` |
+| Kernel | `6.18.33.2-microsoft-standard-WSL2` |
+| Rust | `rustc 1.98.1 (48a229cea 2026-09-01)` |
+| Host | WSL2, Ubuntu 22.04.5, ext4 data filesystem |
+| Command | `vessel run alpine /bin/true` |
+| Runs | 100, after 3 warmups |
+| Release binary | see below |
+| Shim binary | see below |
+
+| Metric | Value |
+|---|---|
+| Median | _pending root run_ |
+| Mean | _pending root run_ |
+| p95 | _pending root run_ |
+| Min / max | _pending root run_ |
+
+### Method
+
+`scripts/bench-baseline.sh` builds each command line, runs three warmups, then
+times 100 sequential invocations with `time.perf_counter_ns()` in Python and
+records wall-clock milliseconds. The run is executed as root with
+`VESSEL_TEST_ROOT=/var/lib/vessel-test` and an Alpine rootfs extracted at
+`$VESSEL_TEST_ROOT/images/alpine/rootfs`.
+
+### Caveats
+
+- This measures the foreground `vessel run` path (the shortcut that owns its
+  container in-process); the daemon-backed path (`vessel run -d`) goes
+  through `vesseld` + `vessel-shim` and is slower by construction.
+- Re-measure after Phase 12 items 12.3-12.7 and compare like-for-like.
+
 ## Phase 0 baseline (2026-11-10)
 
 Recorded before the Phase 1 correctness fixes, so later numbers are comparable

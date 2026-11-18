@@ -79,5 +79,8 @@ doctor: build
 baseline:
 	bash scripts/bench-baseline.sh
 
+bench: build
+	sudo -E env VESSEL_BIN=$(CURDIR)/target/release/vessel VESSEL_BIN=$(CURDIR)/target/release/vessel-shim VESSEL_TEST_ROOT="$(HOME)/.vessel-test" RUNS=100 bash scripts/bench-baseline.sh
+
 clean:
 	$(CARGO) clean
