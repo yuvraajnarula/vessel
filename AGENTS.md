@@ -73,10 +73,12 @@ The 501 counter is exposed on `/info` as
 - 12.2 `scripts/bench-targets.sh` checks median < 25 ms, p95 < 60 ms, binaries < 3.5 MiB
 - 12.3 `shim` release profile (LTO, codegen-units=1, panic=abort, strip, opt-level=z): vessel-shim 6.46→2.72 MiB (-58%), vessel-oci 5.37→2.42 MiB (-55%)
 - 12.4 `NetlinkOps` trait seam exists; `CommandNetlinkOps` is the default backend
+- 12.5 `clone3`/`CLONE_INTO_CGROUP`: `launcher.rs::clone3_into_cgroup()` places the setup child directly into its cgroup at creation time; `ContainerSpec.cgroup_prejoined` selects the path; engine uses prejoin, OCI runtime falls back to `fork()`.
 - 12.7 `download_layers` runs in parallel via `std::thread::scope`
+- 12.8 Hybrid lazy pulling: `vessel pull --lazy` downloads manifest+config eagerly, defers layer blobs+unpack until `vessel run`; `ensure_layers()` fetches missing layers on demand in `Engine::prepare()`.
 - 12.9 `scripts/bench-memory.sh` samples daemon/shim RSS under load
 
-Still open: 12.5 (`clone3`/`CLONE_INTO_CGROUP`), 12.6 (warm pool), 12.8 (lazy pulling spike, DG2 needs user decision).
+Skipped: 12.6 warm pool — `vessel-runtime` is synchronous/single-threaded, `ContainerSpec` isn't IPC-serializable, overlay/cgroup setup can't be pre-done; fork+unshare (~1-2ms) is negligible vs mount times.
 
 The completed Phase 7 networking includes bridge `vessel0` (default
 `10.89.0.0/16`, persisted IPAM, veth pairs, container default route), nftables
