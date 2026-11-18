@@ -24,13 +24,7 @@ use vessel_core::config::PortMapping;
 use vessel_core::error::VesselError;
 use vessel_core::paths;
 
-/// Default backend: raw netlink. Falls back to `ip`/`nft` subprocesses when
-/// netlink is unavailable (the test backend and older kernels).
-#[cfg(feature = "netlink")]
-mod netlink;
-#[cfg(feature = "netlink")]
-pub use netlink::NetlinkNetlinkOps as DefaultNetlinkOps;
-#[cfg(not(feature = "netlink"))]
+/// Default backend: `ip`/`nft` subprocesses.
 pub use CommandNetlinkOps as DefaultNetlinkOps;
 
 /// Network operations required by the bridge controller.

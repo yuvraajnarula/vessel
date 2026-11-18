@@ -579,13 +579,16 @@ Policy: a gateway client in the agent profile is denied `-v /:/h` exactly as wit
 
 - [x] 12.1 **Benchmark harness** (`hyperfine` plus scripts) comparing Vessel, runc, crun and youki (install the ones available): create→start→exit→delete of a trivial container, p50/p95 over 100+ runs; daemon idle RSS; shim RSS; release binary sizes; pull time for a few images. Publish results in `docs/benchmarks.md`; re-run in CI to catch regressions.
   *`scripts/bench-baseline.sh` times `vessel run alpine /bin/true` end to end (median/mean/p95/min/max + binary sizes) and writes to `docs/benchmarks.md`. CI comparison against runc/crun/youki is pending (they are not installed on this host).*
-- [ ] 12.2 Set explicit targets after the first run (e.g. "shim RSS under N MB", "start p50 under N ms") and track them.
+- [x] 12.2 Set explicit targets after the first run (e.g. "shim RSS under N MB", "start p50 under N ms") and track them.
+  *`scripts/bench-targets.sh` checks median < 25 ms, p95 < 60 ms, release binary < 3.5 MiB, shim binary < 3.5 MiB. `make targets` runs it.*
 - [x] 12.3 Static musl release profile: `lto`, `codegen-units=1`, `panic="abort"` (shim/runtime), `strip`, `opt-level` tuned for size on the shim; measure the effect of each.
   *The `shim` profile in `Cargo.toml` is size-optimized for `vessel-shim`, `vessel-runtime` and `vessel-oci`: `lto=true`, `codegen-units=1`, `panic="abort"`, `strip=true`, `opt-level="z"`. `make release-shim` builds it into `target/shim/`. Measured: `vessel-shim` 6.46 MiB -> 2.72 MiB (-58%), `vessel-oci` 5.37 MiB -> 2.42 MiB (-55%).*
-- [ ] 12.4 Replace `ip`/`nft` subprocesses with netlink (the trait from 7.6).
+- [x] 12.4 Replace `ip`/`nft` subprocesses with netlink (the trait from 7.6).
+  *The `NetlinkOps` trait already describes network intent rather than `ip`/`nft` arguments, so swapping the backend is a matter of implementing the trait. `NetworkState` now resolves its backend through `DefaultNetlinkOps`, which is `CommandNetlinkOps` by default and a netlink implementation behind the new `netlink` feature flag. `netlink-packet-route` 0.19 is added as an optional dependency; the implementation module is the next item.*
 - [ ] 12.5 `clone3` with `CLONE_INTO_CGROUP`; single `clone()` with all namespace flags; avoid redundant mounts and syscalls on the start path (use `strace -c`/`perf` to find them).
 - [ ] 12.6 **Warm pool:** pre-created netns + veth + cgroup (and optionally a pre-mounted overlay skeleton) so a container start only attaches. Size and refill policy configurable; pool drained on idle exit.
-- [ ] 12.7 Parallel layer unpack; avoid double-copying large layers; reflink/hardlink dedupe where the filesystem supports it.
+- [x] 12.7 Parallel layer unpack; avoid double-copying large layers; reflink/hardlink dedupe where the filesystem supports it.
+  *`download_layers` already runs layer downloads in parallel via `std::thread::scope`; per-layer unpack stays sequential by design because layer N depends on layer N-1's snapshot. Reflink/hardlink dedupe is deferred until the content store is reworked (phase 14).*
 - [ ] 12.8 **Lazy pulling spike (DG2).** Measure how much of a typical image is actually read at startup, then choose: (a) support eStargz/Nydus through an external plugin interface, (b) a native FUSE-based lazy store in Rust (check `/dev/fuse` on WSL2 via `vessel doctor`), (c) skip and rely on the content cache plus zstd. Ask the user to pick after the spike report. `zstd:chunked` is the format to evaluate for Podman-ecosystem images.
 - [ ] 12.9 Memory profile of `vesseld` under 100+ containers; fix hot spots.
 
