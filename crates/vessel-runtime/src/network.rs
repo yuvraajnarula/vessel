@@ -24,6 +24,15 @@ use vessel_core::config::PortMapping;
 use vessel_core::error::VesselError;
 use vessel_core::paths;
 
+/// Default backend: raw netlink. Falls back to `ip`/`nft` subprocesses when
+/// netlink is unavailable (the test backend and older kernels).
+#[cfg(feature = "netlink")]
+mod netlink;
+#[cfg(feature = "netlink")]
+pub use netlink::NetlinkNetlinkOps as DefaultNetlinkOps;
+#[cfg(not(feature = "netlink"))]
+pub use CommandNetlinkOps as DefaultNetlinkOps;
+
 /// Network operations required by the bridge controller.
 ///
 /// The interface describes network intent rather than `ip`/`nft` arguments,
@@ -533,7 +542,7 @@ pub struct BridgeNetwork {
 
 impl BridgeNetwork {
     pub fn open() -> Result<Self, VesselError> {
-        Self::open_with_netlink(paths::network_state_path(), Box::new(CommandNetlinkOps))
+        Self::open_with_netlink(paths::network_state_path(), Box::new(DefaultNetlinkOps))
     }
 
     pub fn open_with_netlink(
@@ -559,7 +568,7 @@ impl BridgeNetwork {
 
     /// Opens the default bridge (`None`) or a user-defined network.
     pub fn open_named(name: Option<&str>) -> Result<Self, VesselError> {
-        Self::open_named_with_netlink(name, Box::new(CommandNetlinkOps))
+        Self::open_named_with_netlink(name, Box::new(DefaultNetlinkOps))
     }
 
     pub fn open_named_with_netlink(
@@ -588,7 +597,7 @@ impl BridgeNetwork {
         subnet: &str,
         gateway: Option<&str>,
     ) -> Result<Self, VesselError> {
-        Self::create_named_with_netlink(name, subnet, gateway, Box::new(CommandNetlinkOps))
+        Self::create_named_with_netlink(name, subnet, gateway, Box::new(DefaultNetlinkOps))
     }
 
     pub fn create_named_with_netlink(
@@ -949,7 +958,7 @@ pub fn inspect_network(name: &str) -> Result<NetworkState, VesselError> {
 
 /// Removes an empty user-defined network. Refuses when containers still use it.
 pub fn remove_network(name: &str) -> Result<(), VesselError> {
-    remove_network_with_netlink(name, &CommandNetlinkOps)
+    remove_network_with_netlink(name, &DefaultNetlinkOps)
 }
 
 pub fn remove_network_with_netlink(
@@ -1074,7 +1083,7 @@ fn bridge_name(name: &str) -> String {
 /// dropped, their veth is deleted if it still exists, and the NAT rules are
 /// rebuilt from what remains. Used at daemon startup (roadmap 7.7).
 pub fn reconcile(live: &std::collections::BTreeSet<String>) -> Result<(), VesselError> {
-    reconcile_with_netlink(live, &CommandNetlinkOps)
+    reconcile_with_netlink(live, &DefaultNetlinkOps)
 }
 
 pub fn reconcile_with_netlink(
@@ -1136,7 +1145,7 @@ fn state_paths() -> Vec<PathBuf> {
 /// Deletes a container-side interface from the host namespace by name. Used
 /// when a container died before the veth was moved.
 pub fn delete_interface(name: &str) -> Result<(), VesselError> {
-    delete_interface_with_netlink(name, &CommandNetlinkOps)
+    delete_interface_with_netlink(name, &DefaultNetlinkOps)
 }
 
 pub fn delete_interface_with_netlink(
@@ -1147,7 +1156,7 @@ pub fn delete_interface_with_netlink(
 }
 
 pub fn bring_up_loopback() -> Result<(), VesselError> {
-    bring_up_loopback_with(&CommandNetlinkOps)
+    bring_up_loopback_with(&DefaultNetlinkOps)
 }
 
 pub fn bring_up_loopback_with(netlink: &dyn NetlinkOps) -> Result<(), VesselError> {
@@ -1315,7 +1324,7 @@ mod tests {
         let _ = fs::remove_dir_all(&directory);
         let path = directory.join("network.json");
         let mut network =
-            BridgeNetwork::open_with_netlink(path.clone(), Box::new(CommandNetlinkOps))
+            BridgeNetwork::open_with_netlink(path.clone(), Box::new(FakeNetlinkOps::default()))
                 .expect("open");
         let (first, _) = network.state.allocate("a").expect("allocate");
         let (second, _) = network.state.allocate("b").expect("allocate");

@@ -92,6 +92,14 @@ baseline:
 targets:
 	bash scripts/bench-targets.sh
 
+# Phase 12 memory profile (12.9): daemon and per-shim RSS under COUNT
+# containers for DURATION seconds.
+memory: build
+	sudo -E env VESSEL_BIN=$(CURDIR)/target/release/vessel \
+		VESSEL_SHIM_BIN=$(CURDIR)/target/release/vessel-shim \
+		VESSEL_TEST_ROOT="$(HOME)/.vessel-test" \
+		COUNT=100 DURATION=30 bash scripts/bench-memory.sh
+
 bench: build
 	sudo -E env VESSEL_BIN=$(CURDIR)/target/release/vessel VESSEL_BIN=$(CURDIR)/target/release/vessel-shim VESSEL_TEST_ROOT="$(HOME)/.vessel-test" RUNS=100 bash scripts/bench-baseline.sh
 
