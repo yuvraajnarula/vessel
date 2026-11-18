@@ -227,6 +227,7 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         // stub is only used for `vessel run`.
         no_init: true,
         cgroup_path: None,
+        cgroup_prejoined: false,
         namespace_flags,
         netns_gate: false,
         netns_target: None,

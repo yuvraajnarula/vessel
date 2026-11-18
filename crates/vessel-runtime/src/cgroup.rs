@@ -97,6 +97,12 @@ impl Cgroup {
         Ok(cgroup)
     }
 
+    /// Wraps an already-created cgroup directory (e.g. from a warm pool).
+    /// Limits must be applied separately via [`Cgroup::apply`].
+    pub fn from_existing(path: PathBuf) -> Self {
+        Cgroup { path: Some(path) }
+    }
+
     pub fn path(&self) -> &Path {
         self.path.as_deref().expect("unmanaged cgroup has no path")
     }
@@ -107,7 +113,7 @@ impl Cgroup {
         self.path.as_deref()
     }
 
-    fn apply(&self, limits: &CgroupLimits) -> Result<(), VesselError> {
+    pub fn apply(&self, limits: &CgroupLimits) -> Result<(), VesselError> {
         if let Some(memory) = limits.memory_max {
             self.write("memory.max", &format!("{memory}\n"))?;
             // Kill the whole cgroup on OOM so the shell cannot keep going with

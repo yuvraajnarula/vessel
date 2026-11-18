@@ -1694,6 +1694,7 @@ fn build_spec(
         user: parse_user_spec(config.user.as_deref())?,
         no_init: config.init.map(|init| !init).unwrap_or(config.no_init),
         cgroup_path: cgroup_path.map(Path::to_path_buf),
+        cgroup_prejoined: true,
         namespace_flags,
         // All bridge runs gate the payload until the supervisor has configured
         // the interface: rootful attaches a veth, rootless starts the usermode

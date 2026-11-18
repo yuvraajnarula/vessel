@@ -106,11 +106,16 @@ pub fn run(
         }
     }
     if let Some(cgroup) = &spec.cgroup_path {
-        if let Err(error) = join_cgroup(cgroup) {
-            fail(
-                &error_pipe,
-                &VesselError::Cgroup(format!("cannot join cgroup {}: {error}", cgroup.display())),
-            );
+        if !spec.cgroup_prejoined {
+            if let Err(error) = join_cgroup(cgroup) {
+                fail(
+                    &error_pipe,
+                    &VesselError::Cgroup(format!(
+                        "cannot join cgroup {}: {error}",
+                        cgroup.display()
+                    )),
+                );
+            }
         }
     }
 

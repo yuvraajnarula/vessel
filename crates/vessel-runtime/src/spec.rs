@@ -129,6 +129,11 @@ pub struct ContainerSpec {
     /// Already-created per-container cgroup that the setup child joins before
     /// unsharing. Its descendants inherit membership.
     pub cgroup_path: Option<PathBuf>,
+    /// When true, `spawn` uses `clone3(CLONE_INTO_CGROUP)` to place the setup
+    /// child directly into `cgroup_path` at creation time, and `run` skips the
+    /// post-fork `cgroup.procs` write. Avoids a window where the process runs
+    /// outside its cgroup.
+    pub cgroup_prejoined: bool,
     /// `libc::CLONE_*` namespace bits to unshare before forking PID 1.
     pub namespace_flags: i32,
     /// Pause after creating the network namespace so the host can attach a

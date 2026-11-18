@@ -1,11 +1,14 @@
 //! Parent-side launcher: fork, wait, and read the child error pipe.
 
+#![allow(clippy::undocumented_unsafe_blocks)]
+
 use std::fs::File;
 use std::io::{IoSliceMut, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use libc::{c_long, c_ulonglong, pid_t};
 use nix::errno::Errno;
 use nix::fcntl::OFlag;
 use nix::sys::signal::{kill, Signal};
@@ -24,6 +27,68 @@ use crate::spec::ContainerSpec;
 
 /// How long `create` waits for the setup child to report readiness.
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// `clone3(2)` syscall number: 435 on x86_64 and aarch64 (64-bit Linux).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const SYS_CLONE3: c_long = 435;
+
+/// `CLONE_INTO_CGROUP` flag value (0x200000000 on 64-bit Linux).
+const CLONE_INTO_CGROUP: c_ulonglong = 0x200000000;
+
+/// Arguments to `clone3(2)`, matching the kernel's `struct clone_args`.
+#[repr(C)]
+struct CloneArgs {
+    flags: c_ulonglong,
+    pidfd: c_ulonglong,
+    child_tid: c_ulonglong,
+    parent_tid: c_ulonglong,
+    exit_signal: c_ulonglong,
+    stack: c_ulonglong,
+    stack_size: c_ulonglong,
+    tls: c_ulonglong,
+    set_tid: c_ulonglong,
+    set_tid_size: c_ulonglong,
+    cgroup: c_ulonglong,
+}
+
+/// Calls `clone3(CLONE_INTO_CGROUP)` to create a child directly inside the
+/// target cgroup. Returns the child PID in the parent and 0 in the child,
+/// mirroring `fork(2)`.
+fn clone3_into_cgroup(cgroup_fd: RawFd) -> Result<pid_t, std::io::Error> {
+    // SAFETY: clone3 with CLONE_INTO_CGROUP places the child directly into the
+    // target cgroup at creation time, avoiding a post-fork cgroup.procs write.
+    // The child gets a copy-on-write address space and starts at the same
+    // instruction as the parent (returns 0 in child, PID in parent).
+    let args = CloneArgs {
+        flags: CLONE_INTO_CGROUP,
+        pidfd: 0,
+        child_tid: 0,
+        parent_tid: 0,
+        exit_signal: libc::SIGCHLD as c_ulonglong,
+        stack: 0,
+        stack_size: 0,
+        tls: 0,
+        set_tid: 0,
+        set_tid_size: 0,
+        cgroup: cgroup_fd as c_ulonglong,
+    };
+    // SAFETY: clone3 with CLONE_INTO_CGROUP places the child directly into the
+    // target cgroup at creation time, avoiding a post-fork cgroup.procs write.
+    // The child gets a copy-on-write address space and starts at the same
+    // instruction as the parent (returns 0 in child, PID in parent).
+    let result = unsafe {
+        libc::syscall(
+            SYS_CLONE3,
+            &args as *const CloneArgs,
+            std::mem::size_of::<CloneArgs>() as c_ulonglong,
+        )
+    };
+    if result < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(result as pid_t)
+    }
+}
 
 /// Observed exit of the setup child (which mirrors PID 1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,90 +392,110 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
     let mut child_spec = spec.clone();
     child_spec.namespace_fd_pipe = Some(namespace_write.as_raw_fd());
 
-    // SAFETY: fork is called on a single-threaded process; the child only runs
-    // async-signal-safe setup code and never unwinds.
-    match unsafe { fork() }
-        .map_err(|error| VesselError::RuntimeSetup(format!("fork failed: {error}")))?
-    {
-        ForkResult::Parent { child } => {
-            child::set_forward_target(child);
-            drop(write_fd);
-            drop(ready_write);
-            drop(status_write);
-            drop(gate_read);
-            drop(namespace_write);
-            let mut status_file = File::from(status_read);
-            let mut gate_file = File::from(gate_write);
-            if spec.rootless {
-                let mapping = match read_line(&mut status_file, READY_TIMEOUT) {
-                    ReadOutcome::Line(line) if line.trim() == "userns" => {
-                        install_userns_maps(child.as_raw(), spec)
-                    }
-                    ReadOutcome::Line(line) => Err(VesselError::Namespace(format!(
-                        "unexpected user namespace setup message: {}",
-                        line.trim()
-                    ))),
-                    ReadOutcome::Eof => {
-                        let mut bytes = Vec::new();
-                        let mut buffer = [0_u8; 4096];
-                        loop {
-                            // SAFETY: read_fd is a valid read end owned by this
-                            // process; buffer is a writable slice.
-                            let read = unsafe {
-                                libc::read(
-                                    read_fd.as_raw_fd(),
-                                    buffer.as_mut_ptr().cast(),
-                                    buffer.len(),
-                                )
-                            };
-                            if read > 0 {
-                                bytes.extend_from_slice(&buffer[..read as usize]);
-                            } else {
-                                break;
-                            }
-                        }
-                        Err(child::parse_child_error(&bytes).unwrap_or_else(|| {
-                            VesselError::Namespace(
-                                "setup child exited before creating its user namespace".into(),
-                            )
-                        }))
-                    }
-                    ReadOutcome::Timeout => Err(VesselError::Namespace(
-                        "timed out waiting for user namespace setup".into(),
-                    )),
-                };
-                if let Err(error) = mapping {
-                    let _ = kill(child, Signal::SIGKILL);
-                    let _ = waitpid(child, None);
-                    return Err(error);
+    // SAFETY: fork/clone3 is called on a single-threaded process; the child
+    // only runs async-signal-safe setup code and never unwinds.
+    let (is_parent, child_pid) = if spec.cgroup_prejoined {
+        let cgroup_path = spec
+            .cgroup_path
+            .as_deref()
+            .expect("cgroup_prejoined requires cgroup_path");
+        // SAFETY: cgroup_path is a valid directory created by Cgroup::create.
+        let cgroup_fd = std::fs::File::open(cgroup_path).map_err(|error| {
+            VesselError::RuntimeSetup(format!("cannot open cgroup directory: {error}"))
+        })?;
+        let pid = clone3_into_cgroup(cgroup_fd.as_raw_fd())
+            .map_err(|error| VesselError::RuntimeSetup(format!("clone3 failed: {error}")))?;
+        if pid == 0 {
+            (false, Pid::from_raw(0))
+        } else {
+            (true, Pid::from_raw(pid))
+        }
+    } else {
+        match unsafe { fork() }
+            .map_err(|error| VesselError::RuntimeSetup(format!("fork failed: {error}")))?
+        {
+            ForkResult::Parent { child } => (true, child),
+            ForkResult::Child => (false, Pid::from_raw(0)),
+        }
+    };
+
+    if is_parent {
+        child::set_forward_target(child_pid);
+        drop(write_fd);
+        drop(ready_write);
+        drop(status_write);
+        drop(gate_read);
+        drop(namespace_write);
+        let mut status_file = File::from(status_read);
+        let mut gate_file = File::from(gate_write);
+        if spec.rootless {
+            let mapping = match read_line(&mut status_file, READY_TIMEOUT) {
+                ReadOutcome::Line(line) if line.trim() == "userns" => {
+                    install_userns_maps(child_pid.as_raw(), spec)
                 }
-                gate_file.write_all(b"m").map_err(|error| {
-                    let _ = kill(child, Signal::SIGKILL);
-                    let _ = waitpid(child, None);
-                    VesselError::Namespace(format!("cannot release user namespace setup: {error}"))
-                })?;
+                ReadOutcome::Line(line) => Err(VesselError::Namespace(format!(
+                    "unexpected user namespace setup message: {}",
+                    line.trim()
+                ))),
+                ReadOutcome::Eof => {
+                    let mut bytes = Vec::new();
+                    let mut buffer = [0_u8; 4096];
+                    loop {
+                        // SAFETY: read_fd is a valid read end owned by this
+                        // process; buffer is a writable slice.
+                        let read = unsafe {
+                            libc::read(
+                                read_fd.as_raw_fd(),
+                                buffer.as_mut_ptr().cast(),
+                                buffer.len(),
+                            )
+                        };
+                        if read > 0 {
+                            bytes.extend_from_slice(&buffer[..read as usize]);
+                        } else {
+                            break;
+                        }
+                    }
+                    Err(child::parse_child_error(&bytes).unwrap_or_else(|| {
+                        VesselError::Namespace(
+                            "setup child exited before creating its user namespace".into(),
+                        )
+                    }))
+                }
+                ReadOutcome::Timeout => Err(VesselError::Namespace(
+                    "timed out waiting for user namespace setup".into(),
+                )),
+            };
+            if let Err(error) = mapping {
+                let _ = kill(child_pid, Signal::SIGKILL);
+                let _ = waitpid(child_pid, None);
+                return Err(error);
             }
-            Ok(ChildHandle {
-                pid: child,
-                init_pid: None,
-                start_time: process::start_time(child.as_raw()),
-                error_pipe: File::from(read_fd),
-                ready_pipe: File::from(ready_read),
-                status_pipe: status_file,
-                gate_pipe: gate_file,
-                namespace_pipe: Some(File::from(namespace_read)),
-                namespaces: None,
-                reaped: false,
-            })
+            gate_file.write_all(b"m").map_err(|error| {
+                let _ = kill(child_pid, Signal::SIGKILL);
+                let _ = waitpid(child_pid, None);
+                VesselError::Namespace(format!("cannot release user namespace setup: {error}"))
+            })?;
         }
-        ForkResult::Child => {
-            drop(read_fd);
-            drop(ready_read);
-            drop(status_read);
-            drop(gate_write);
-            drop(namespace_read);
-            child::run(&child_spec, write_fd, ready_write, status_write, gate_read)
-        }
+        Ok(ChildHandle {
+            pid: child_pid,
+            init_pid: None,
+            start_time: process::start_time(child_pid.as_raw()),
+            error_pipe: File::from(read_fd),
+            ready_pipe: File::from(ready_read),
+            status_pipe: status_file,
+            gate_pipe: gate_file,
+            namespace_pipe: Some(File::from(namespace_read)),
+            namespaces: None,
+            reaped: false,
+        })
+    } else {
+        drop(read_fd);
+        drop(ready_read);
+        drop(status_read);
+        drop(gate_write);
+        drop(namespace_read);
+        child::run(&child_spec, write_fd, ready_write, status_write, gate_read)
     }
 }
 
