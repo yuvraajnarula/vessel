@@ -340,6 +340,7 @@ pub fn execute_pull(
         reference: image.to_string(),
         platform: platform.map(String::from),
         config,
+        progress: None,
     };
 
     let result = pull(&store, &options)?;

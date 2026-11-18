@@ -186,4 +186,11 @@ code=$(req GET /v1.24/unknown/endpoint)
 grep -q 'not supported' "$WORK/out" || fail "501 body missing 'not supported'"
 pass "GET /unknown/endpoint -> 501 with message"
 
+# The 501 counter is exposed on /info so operators can see which endpoints
+# to implement next (roadmap 11.5).
+code=$(req GET /v1.24/info)
+[[ "$code" == "200" ]] || fail "info returned $code"
+grep -q '"vessel_compat_unsupported_requests"' "$WORK/out" || fail "info missing unsupported counter"
+pass "GET /info exposes vessel_compat_unsupported_requests"
+
 echo "compat: all checks passed"

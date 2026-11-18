@@ -2147,7 +2147,8 @@ async fn pull_image(stream: &mut UnixStream, request: &Request) -> Result<(), Ve
     let start = json!({"status": format!("Pulling from {reference}")});
     let _ = stream.write_all(format!("{start}\n").as_bytes()).await;
     let _ = stream.flush().await;
-    let result = tokio::task::spawn_blocking(move || {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let handle = tokio::task::spawn_blocking(move || {
         let store = image_store()?;
         vessel_image::pull::pull(
             &store,
@@ -2155,11 +2156,28 @@ async fn pull_image(stream: &mut UnixStream, request: &Request) -> Result<(), Ve
                 reference,
                 platform: None,
                 config: vessel_image::RegistryConfig::load()?,
+                progress: Some(sender),
             },
         )
-    })
-    .await
-    .map_err(|error| VesselError::Internal(format!("pull task failed: {error}")))?;
+    });
+    // Drain the progress channel while the pull runs, so the client sees
+    // Docker-style {"stream": ...} lines as layers download.
+    while let Ok(progress) = receiver.recv() {
+        let line = match (progress.current, progress.total) {
+            (Some(current), Some(total)) => json!({
+                "status": progress.status,
+                "layer": progress.layer,
+                "current": current,
+                "total": total,
+            }),
+            _ => json!({"status": progress.status, "layer": progress.layer}),
+        };
+        if stream.write_all(format!("{line}\n").as_bytes()).await.is_err() {
+            break;
+        }
+        let _ = stream.flush().await;
+    }
+    let result = handle.await.map_err(|error| VesselError::Internal(format!("pull task failed: {error}")))?;
     let line = match result {
         Ok(result) => json!({
             "status": format!("Status: Downloaded newer image for {}", result.image.reference),

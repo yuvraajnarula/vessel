@@ -18,6 +18,20 @@ use crate::registry::RegistryClient;
 use crate::store::{chain_ids, ImageConfig, ImageRecord, ImageStore, LayerRecord};
 use crate::unpack::unpack_diff;
 
+/// One progress event during a pull. The gateway turns these into Docker-style
+/// `{"stream": ...}` JSON lines; the CLI ignores them.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PullProgress {
+    /// `pulling layer <digest>` / `downloaded` / `verifying checksum` / `done`.
+    pub status: String,
+    /// Layer digest the event refers to, if any.
+    pub layer: Option<String>,
+    /// Bytes downloaded so far for this layer, if known.
+    pub current: Option<u64>,
+    /// Total bytes for this layer, if known.
+    pub total: Option<u64>,
+}
+
 const ACCEPT_MANIFESTS: &str = concat!(
     "application/vnd.oci.image.index.v1+json, ",
     "application/vnd.docker.distribution.manifest.list.v2+json, ",
@@ -30,6 +44,9 @@ pub struct PullOptions {
     pub reference: String,
     pub platform: Option<String>,
     pub config: RegistryConfig,
+    /// Optional sink for progress events. The gateway uses this to emit
+    /// Docker-style `{"stream": ...}` lines; the CLI passes `None`.
+    pub progress: Option<std::sync::mpsc::Sender<PullProgress>>,
 }
 
 #[derive(Debug, Clone)]
@@ -193,7 +210,36 @@ pub fn pull(store: &ImageStore, options: &PullOptions) -> Result<PullResult, Ves
         })
         .collect();
 
-    let downloaded = download_layers(store, &reference, &options.config, &jobs)?;
+    for job in &jobs {
+        if let Some(sender) = &options.progress {
+            let _ = sender.send(PullProgress {
+                status: format!("pulling layer {}", job.descriptor.digest),
+                layer: Some(job.descriptor.digest.clone()),
+                current: Some(0),
+                total: Some(job.descriptor.size),
+            });
+        }
+    }
+    let downloaded = download_layers(store, &reference, &options.config, &jobs, &options.progress)?;
+
+    for job in &jobs {
+        if let Some(sender) = &options.progress {
+            let _ = sender.send(PullProgress {
+                status: "downloaded".into(),
+                layer: Some(job.descriptor.digest.clone()),
+                current: Some(job.descriptor.size),
+                total: Some(job.descriptor.size),
+            });
+        }
+    }
+    if let Some(sender) = &options.progress {
+        let _ = sender.send(PullProgress {
+            status: "verifying checksum".into(),
+            layer: None,
+            current: None,
+            total: None,
+        });
+    }
 
     let mut previous_layer: Option<PathBuf> = None;
     let mut layers = Vec::with_capacity(jobs.len());
@@ -268,6 +314,21 @@ pub fn pull(store: &ImageStore, options: &PullOptions) -> Result<PullResult, Ves
     store.save_record(&record)?;
     store.tag(&reference.whole(), &manifest_digest)?;
 
+    if let Some(sender) = &options.progress {
+        let _ = sender.send(PullProgress {
+            status: format!("download: new with id {}", reference_key(&reference)),
+            layer: None,
+            current: None,
+            total: None,
+        });
+        let _ = sender.send(PullProgress {
+            status: "Pull complete".into(),
+            layer: None,
+            current: None,
+            total: None,
+        });
+    }
+
     let reused_layers = jobs.len().saturating_sub(downloaded);
     Ok(PullResult {
         image: record,
@@ -289,6 +350,7 @@ fn download_layers(
     reference: &Reference,
     config: &RegistryConfig,
     jobs: &[DownloadJob],
+    progress: &Option<std::sync::mpsc::Sender<PullProgress>>,
 ) -> Result<usize, VesselError> {
     let mut downloaded = 0_usize;
     let mut errors = Vec::new();
@@ -299,6 +361,7 @@ fn download_layers(
             let config = config.clone();
             let descriptor = job.descriptor.clone();
             let chain_id = job.chain_id.clone();
+            let progress = progress.clone();
             let blob = match store.blob_path(&descriptor.digest) {
                 Ok(blob) => blob,
                 Err(error) => {
@@ -310,10 +373,26 @@ fn download_layers(
                 job.index,
                 scope.spawn(move || {
                     if blob.is_file() {
+                        if let Some(sender) = &progress {
+                            let _ = sender.send(PullProgress {
+                                status: "downloaded".into(),
+                                layer: Some(descriptor.digest.clone()),
+                                current: Some(descriptor.size),
+                                total: Some(descriptor.size),
+                            });
+                        }
                         return Ok(false);
                     }
                     let mut client = RegistryClient::new(reference, config)?;
                     client.blob_to_file(&descriptor.digest, descriptor.size, &blob)?;
+                    if let Some(sender) = &progress {
+                        let _ = sender.send(PullProgress {
+                            status: "downloaded".into(),
+                            layer: Some(descriptor.digest.clone()),
+                            current: Some(descriptor.size),
+                            total: Some(descriptor.size),
+                        });
+                    }
                     if !blob.is_file() {
                         return Err(VesselError::ImagePullFailed(format!(
                             "blob {} was not written for layer {chain_id}",
