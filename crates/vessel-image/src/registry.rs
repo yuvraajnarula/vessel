@@ -231,6 +231,297 @@ impl RegistryClient {
         Ok(())
     }
 
+    /// Uploads a blob to the registry using a single (monolithic) PUT.
+    /// Returns the digest that the registry recorded for the blob.
+    pub fn blob_put(&mut self, digest: &str, bytes: &[u8]) -> Result<String, VesselError> {
+        let path = format!(
+            "/v2/{}/blobs/{}",
+            self.repository,
+            percent_encode_path(digest)
+        );
+        let response = self.request_method(
+            "PUT",
+            &path,
+            None,
+            Some("application/octet-stream"),
+            Some(bytes.to_vec()),
+            true,
+            false,
+        )?;
+        let status = response.status();
+        if !(200..=299).contains(&status) {
+            let body = response
+                .into_string()
+                .unwrap_or_else(|_| String::new())
+                .trim()
+                .to_string();
+            return Err(VesselError::ImagePullFailed(format!(
+                "registry {} rejected blob {}: HTTP {status}{}",
+                self.reference.registry(),
+                digest,
+                if body.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {body}")
+                }
+            )));
+        }
+        Ok(digest.to_string())
+    }
+
+    /// Uploads a manifest to the registry. Returns the digest the registry
+    /// recorded for the manifest (from the `Docker-Content-Digest` header,
+    /// falling back to a locally computed digest).
+    pub fn manifest_put(
+        &mut self,
+        reference: &str,
+        bytes: &[u8],
+        media_type: &str,
+    ) -> Result<String, VesselError> {
+        let path = format!(
+            "/v2/{}/manifests/{}",
+            self.repository,
+            percent_encode_path(reference)
+        );
+        let response = self.request_method(
+            "PUT",
+            &path,
+            None,
+            Some(media_type),
+            Some(bytes.to_vec()),
+            true,
+            false,
+        )?;
+        let status = response.status();
+        if !(200..=299).contains(&status) {
+            let body = response
+                .into_string()
+                .unwrap_or_else(|_| String::new())
+                .trim()
+                .to_string();
+            return Err(VesselError::ImagePullFailed(format!(
+                "registry {} rejected manifest {}: HTTP {status}{}",
+                self.reference.registry(),
+                reference,
+                if body.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {body}")
+                }
+            )));
+        }
+        let header_digest = response.header("Docker-Content-Digest").map(str::to_string);
+        if let Some(header) = &header_digest {
+            return Ok(header.clone());
+        }
+        Ok(sha256_digest(bytes))
+    }
+
+    fn request_method(
+        &mut self,
+        method: &str,
+        path: &str,
+        accept: Option<&str>,
+        content_type: Option<&str>,
+        body: Option<Vec<u8>>,
+        retry_auth: bool,
+        not_found_on_401: bool,
+    ) -> Result<ureq::Response, VesselError> {
+        let url = format!("{}{}", self.base, path);
+        let mut last_error = None;
+        for attempt in 0..=MAX_RETRIES {
+            let result = match method {
+                "GET" => {
+                    let mut request = self.agent.get(&url);
+                    if let Some(accept) = accept {
+                        request = request.set("Accept", accept);
+                    }
+                    if let Some(authorization) = &self.authorization {
+                        request = request.set("Authorization", authorization);
+                    }
+                    request.call()
+                }
+                "PUT" | "POST" => {
+                    let mut request = match method {
+                        "PUT" => self.agent.put(&url),
+                        _ => self.agent.post(&url),
+                    };
+                    if let Some(accept) = accept {
+                        request = request.set("Accept", accept);
+                    }
+                    if let Some(content_type) = content_type {
+                        request = request.set("Content-Type", content_type);
+                    }
+                    if let Some(authorization) = &self.authorization {
+                        request = request.set("Authorization", authorization);
+                    }
+                    match body {
+                        Some(ref bytes) => request.send_bytes(bytes.as_slice()),
+                        None => request.call(),
+                    }
+                }
+                "DELETE" => {
+                    let mut request = self.agent.delete(&url);
+                    if let Some(accept) = accept {
+                        request = request.set("Accept", accept);
+                    }
+                    if let Some(authorization) = &self.authorization {
+                        request = request.set("Authorization", authorization);
+                    }
+                    request.call()
+                }
+                other => {
+                    return Err(VesselError::Internal(format!(
+                        "unsupported HTTP method {other}"
+                    )));
+                }
+            };
+            match result {
+                Ok(response) => return Ok(response),
+                Err(ureq::Error::Status(status, response)) => {
+                    if status == 401 && retry_auth {
+                        let challenge = response
+                            .header("WWW-Authenticate")
+                            .unwrap_or_default()
+                            .to_string();
+                        self.authenticate(&challenge)?;
+                        return self.request_method_no_retry(
+                            method,
+                            path,
+                            accept,
+                            content_type,
+                            body,
+                            not_found_on_401,
+                        );
+                    }
+                    if status == 404 {
+                        return Err(VesselError::ImageNotFound(format!(
+                            "{} (registry returned 404)",
+                            self.reference.whole()
+                        )));
+                    }
+                    let body_text = response
+                        .into_string()
+                        .unwrap_or_else(|_| String::new())
+                        .trim()
+                        .to_string();
+                    last_error = Some(VesselError::ImagePullFailed(format!(
+                        "registry {} returned HTTP {status}{}",
+                        self.reference.registry(),
+                        if body_text.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {body_text}")
+                        }
+                    )));
+                }
+                Err(ureq::Error::Transport(error)) => {
+                    last_error = Some(VesselError::ImagePullFailed(format!(
+                        "cannot reach registry {}: {error}",
+                        self.reference.registry()
+                    )));
+                }
+            }
+            if attempt < MAX_RETRIES {
+                std::thread::sleep(Duration::from_millis(200 * (attempt as u64 + 1)));
+            }
+        }
+        Err(last_error.unwrap_or_else(|| {
+            VesselError::ImagePullFailed(format!(
+                "registry request to {} failed",
+                self.reference.registry()
+            ))
+        }))
+    }
+
+    fn request_method_no_retry(
+        &mut self,
+        method: &str,
+        path: &str,
+        accept: Option<&str>,
+        content_type: Option<&str>,
+        body: Option<Vec<u8>>,
+        not_found_on_401: bool,
+    ) -> Result<ureq::Response, VesselError> {
+        let url = format!("{}{}", self.base, path);
+        let result = match method {
+            "GET" => {
+                let mut request = self.agent.get(&url);
+                if let Some(accept) = accept {
+                    request = request.set("Accept", accept);
+                }
+                if let Some(authorization) = &self.authorization {
+                    request = request.set("Authorization", authorization);
+                }
+                request.call()
+            }
+            "PUT" | "POST" => {
+                let mut request = match method {
+                    "PUT" => self.agent.put(&url),
+                    _ => self.agent.post(&url),
+                };
+                if let Some(accept) = accept {
+                    request = request.set("Accept", accept);
+                }
+                if let Some(content_type) = content_type {
+                    request = request.set("Content-Type", content_type);
+                }
+                if let Some(authorization) = &self.authorization {
+                    request = request.set("Authorization", authorization);
+                }
+                match body {
+                    Some(ref bytes) => request.send_bytes(bytes.as_slice()),
+                    None => request.call(),
+                }
+            }
+            "DELETE" => {
+                let mut request = self.agent.delete(&url);
+                if let Some(accept) = accept {
+                    request = request.set("Accept", accept);
+                }
+                if let Some(authorization) = &self.authorization {
+                    request = request.set("Authorization", authorization);
+                }
+                request.call()
+            }
+            other => {
+                return Err(VesselError::Internal(format!(
+                    "unsupported HTTP method {other}"
+                )));
+            }
+        };
+        match result {
+            Ok(response) => Ok(response),
+            Err(ureq::Error::Status(status, response)) => {
+                let body_text = response
+                    .into_string()
+                    .unwrap_or_else(|_| String::new())
+                    .trim()
+                    .to_string();
+                if status == 404 || (status == 401 && not_found_on_401) {
+                    Err(VesselError::ImageNotFound(format!(
+                        "{} (registry returned HTTP {status})",
+                        self.reference.whole()
+                    )))
+                } else {
+                    Err(VesselError::ImagePullFailed(format!(
+                        "registry {} returned HTTP {status}{}",
+                        self.reference.registry(),
+                        if body_text.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {body_text}")
+                        }
+                    )))
+                }
+            }
+            Err(ureq::Error::Transport(error)) => Err(VesselError::ImagePullFailed(format!(
+                "cannot reach registry {}: {error}",
+                self.reference.registry()
+            ))),
+        }
+    }
+
     fn request(
         &mut self,
         path: &str,

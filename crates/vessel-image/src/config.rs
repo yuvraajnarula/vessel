@@ -28,6 +28,10 @@ pub struct RegistryConfig {
     pub mirrors: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub auths: BTreeMap<String, AuthEntry>,
+    /// Trusted ed25519 public keys per registry, PEM-encoded.
+    /// Used to verify image signatures at pull/run time.
+    #[serde(default)]
+    pub trusted_keys: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -95,6 +99,67 @@ impl RegistryConfig {
             }
         }
         None
+    }
+
+    /// Store credentials for a registry, overwriting any existing entry.
+    /// Credentials are written to the vessel config file
+    /// (`$VESSEL_CONFIG` or `$HOME/.config/vessel/config.json`) in Docker's
+    /// `auths` format so they are reusable by other tools.
+    pub fn set_credentials(
+        &mut self,
+        registry: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<(), VesselError> {
+        let key = registry_keys(registry)[0].to_string();
+        self.auths.insert(
+            key,
+            AuthEntry {
+                username: Some(username.to_string()),
+                password: Some(password.to_string()),
+                auth: None,
+            },
+        );
+        self.save()
+    }
+
+    /// Persist the config to the vessel config file.
+    pub fn save(&self) -> Result<(), VesselError> {
+        let path = config_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                VesselError::Filesystem(format!(
+                    "cannot create config directory {}: {error}",
+                    parent.display()
+                ))
+            })?;
+        }
+        let bytes = serde_json::to_vec_pretty(self).map_err(|error| {
+            VesselError::Filesystem(format!("cannot encode registry config: {error}"))
+        })?;
+        crate::store::write_atomic(&path, &bytes).map_err(|error| {
+            VesselError::Filesystem(format!("cannot write config {}: {error}", path.display()))
+        })
+    }
+
+    /// Returns the trusted ed25519 public keys (PEM-encoded) for a registry.
+    pub fn trusted_keys(&self, registry: &str) -> Vec<String> {
+        for key in registry_keys(registry) {
+            if let Some(keys) = self.trusted_keys.get(key) {
+                return keys.clone();
+            }
+        }
+        Vec::new()
+    }
+
+    /// Trust an ed25519 public key for a registry. Persists to the config file.
+    pub fn trust_key(&mut self, registry: &str, pem: &str) -> Result<(), VesselError> {
+        let key = registry_keys(registry)[0].to_string();
+        self.trusted_keys
+            .entry(key)
+            .or_default()
+            .push(pem.to_string());
+        self.save()
     }
 }
 

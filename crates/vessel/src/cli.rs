@@ -251,6 +251,24 @@ pub enum Commands {
         #[arg(long)]
         lazy: bool,
     },
+    /// Log in to a container registry. Prompts for username and password and
+    /// stores them in the vessel config file (`$HOME/.config/vessel/config.json`).
+    Login {
+        /// Registry server (e.g., docker.io, ghcr.io). Defaults to docker.io.
+        #[arg(default_value = "docker.io")]
+        server: String,
+    },
+    /// Push an image to a container registry. Uploads all layers, the config,
+    /// and the manifest from the local content store.
+    Push {
+        /// Image reference (e.g., docker.io/library/alpine:latest)
+        image: String,
+
+        /// Sign the manifest with a locally-generated ed25519 key and trust
+        /// the resulting public key for this registry.
+        #[arg(long)]
+        sign: bool,
+    },
     /// List containers.
     Ps {
         /// Include stopped containers.

@@ -210,6 +210,9 @@ pub struct PolicyConfig {
     /// Profile definitions.
     #[serde(default)]
     pub profiles: BTreeMap<String, Profile>,
+    /// Require valid image signatures before starting containers.
+    #[serde(default)]
+    pub require_signed_images: bool,
 }
 
 impl PolicyConfig {

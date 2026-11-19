@@ -325,6 +325,14 @@ fn dispatch(cli: Cli) -> Result<i32> {
             commands::pull::execute(&image, platform.as_deref(), rootless, lazy, json)?;
             Ok(0)
         }
+        Commands::Login { server } => {
+            commands::login::execute(&server, json)?;
+            Ok(0)
+        }
+        Commands::Push { image, sign } => {
+            commands::push::execute(&image, sign, json)?;
+            Ok(0)
+        }
         Commands::Ps { all, filter } => {
             commands::ps::execute(all, &filter, json)?;
             Ok(0)

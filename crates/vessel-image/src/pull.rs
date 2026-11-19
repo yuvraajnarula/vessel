@@ -536,6 +536,130 @@ pub fn ensure_layers(
     Ok(unpacked)
 }
 
+/// Result of a `vessel push`.
+#[derive(Debug, Clone)]
+pub struct PushResult {
+    pub reference: String,
+    pub manifest_digest: String,
+    pub config_digest: String,
+    pub pushed_layers: usize,
+    pub total_layers: usize,
+}
+
+/// Push an image to a registry: upload every layer blob, the config blob, and
+/// the manifest. All blobs are read from the local content store; the manifest
+/// is re-uploaded as stored. If `signing_key` is provided, the manifest digest
+/// is signed and the signature is written to the content store.
+pub fn push(
+    store: &ImageStore,
+    reference: &Reference,
+    config: &RegistryConfig,
+    progress: &Option<std::sync::mpsc::Sender<PullProgress>>,
+    signing_key: Option<&crate::signing::SigningKey>,
+) -> Result<PushResult, VesselError> {
+    let image = store.resolve(&reference.whole())?;
+    let mut client = RegistryClient::new(reference.clone(), config.clone())?;
+
+    let mut pushed_layers = 0_usize;
+    for (index, layer) in image.layers.iter().enumerate() {
+        if let Some(sender) = &progress {
+            let _ = sender.send(PullProgress {
+                status: format!("pushing layer {}", layer.digest),
+                layer: Some(layer.digest.clone()),
+                current: Some(0),
+                total: Some(layer.size),
+            });
+        }
+        let blob_path = store.blob_path(&layer.digest)?;
+        let bytes = fs::read(&blob_path).map_err(|error| {
+            VesselError::ImagePullFailed(format!(
+                "cannot read layer blob {}: {error}",
+                layer.digest
+            ))
+        })?;
+        client.blob_put(&layer.digest, &bytes)?;
+        pushed_layers += 1;
+        if let Some(sender) = &progress {
+            let _ = sender.send(PullProgress {
+                status: "pushed".into(),
+                layer: Some(layer.digest.clone()),
+                current: Some(layer.size),
+                total: Some(layer.size),
+            });
+        }
+        let _ = index;
+    }
+
+    // Upload the config blob.
+    if let Some(sender) = &progress {
+        let _ = sender.send(PullProgress {
+            status: "pushing config".into(),
+            layer: None,
+            current: Some(0),
+            total: None,
+        });
+    }
+    let config_blob_path = store.blob_path(&image.config_digest)?;
+    let config_bytes = fs::read(&config_blob_path).map_err(|error| {
+        VesselError::ImagePullFailed(format!(
+            "cannot read config blob {}: {error}",
+            image.config_digest
+        ))
+    })?;
+    client.blob_put(&image.config_digest, &config_bytes)?;
+    if let Some(sender) = &progress {
+        let _ = sender.send(PullProgress {
+            status: "pushed".into(),
+            layer: None,
+            current: None,
+            total: None,
+        });
+    }
+
+    // Upload the manifest.
+    let manifest_blob_path = store.blob_path(&image.manifest_digest)?;
+    let manifest_bytes = fs::read(&manifest_blob_path).map_err(|error| {
+        VesselError::ImagePullFailed(format!(
+            "cannot read manifest blob {}: {error}",
+            image.manifest_digest
+        ))
+    })?;
+    let manifest_digest = client.manifest_put(
+        &reference.whole(),
+        &manifest_bytes,
+        "application/vnd.oci.image.manifest.v1+json",
+    )?;
+
+    // Sign the manifest if a key was provided.
+    if let Some(key) = signing_key {
+        let sig = key.sign(manifest_digest.as_bytes());
+        crate::signing::write_signature(store.root(), &image.manifest_digest, &sig)?;
+    }
+
+    if let Some(sender) = &progress {
+        let _ = sender.send(PullProgress {
+            status: format!("push: new with id {}", reference_key(reference)),
+            layer: None,
+            current: None,
+            total: None,
+        });
+        let _ = sender.send(PullProgress {
+            status: "Push complete".into(),
+            layer: None,
+            current: None,
+            total: None,
+        });
+    }
+
+    Ok(PushResult {
+        reference: reference.whole(),
+        manifest_digest,
+        config_digest: image.config_digest,
+        pushed_layers,
+        total_layers: image.layers.len(),
+    })
+}
+
 fn select_manifest<'a>(
     manifests: &'a [Descriptor],
     wanted: &str,

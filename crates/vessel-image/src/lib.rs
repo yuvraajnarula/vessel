@@ -12,10 +12,11 @@ pub mod error;
 pub mod pull;
 pub mod reference;
 pub mod registry;
+pub mod signing;
 pub mod store;
 pub mod unpack;
 
 pub use config::RegistryConfig;
-pub use pull::{ensure_layers, pull, PullOptions, PullResult};
+pub use pull::{ensure_layers, pull, push, PullOptions, PullProgress, PullResult, PushResult};
 pub use reference::{normalize_reference, platform};
 pub use store::{ImageConfig, ImageRecord, ImageStore, LayerRecord};

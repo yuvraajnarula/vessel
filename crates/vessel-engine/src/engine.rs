@@ -42,12 +42,13 @@ use vessel_core::error::VesselError;
 use vessel_core::events::EventLog;
 use vessel_core::name::{validate_container_name, validate_hostname, validate_secret_name};
 use vessel_core::paths;
-use vessel_core::policy::Principal;
+use vessel_core::policy::{PolicyConfig, Principal};
 use vessel_core::time::now_unix;
 use vessel_core::units::parse_size;
 use vessel_core::{id, name};
 use vessel_image::config::RegistryConfig;
 use vessel_image::pull::{effective_command, ensure_layers, merged_env};
+use vessel_image::signing::{read_signature, signature_exists, VerifyingKey};
 use vessel_image::store::ImageConfig;
 use vessel_image::ImageStore;
 use vessel_runtime::cgroup::{self, Cgroup};
@@ -649,6 +650,41 @@ impl Engine {
                     let config = RegistryConfig::load().unwrap_or_default();
                     let _layers =
                         ensure_layers(image_store, &options.image, &config, &image.layers, &None)?;
+                }
+                // Signature verification: if policy requires signed images, verify
+                // the manifest signature against a trusted key before starting.
+                if PolicyConfig::load()
+                    .unwrap_or_default()
+                    .require_signed_images
+                {
+                    if let Some(image_store) = image_store.as_ref().and_then(|s| s.as_ref().ok()) {
+                        if signature_exists(image_store.root(), &image.manifest_digest) {
+                            let sig = read_signature(image_store.root(), &image.manifest_digest)?;
+                            let config = RegistryConfig::load().unwrap_or_default();
+                            let reference =
+                                vessel_image::reference::normalize_reference(&options.image)?;
+                            let trusted_keys = config.trusted_keys(reference.registry());
+                            let verified = trusted_keys.iter().any(|pem| {
+                                VerifyingKey::from_pem(pem)
+                                    .ok()
+                                    .and_then(|vk| {
+                                        vk.verify(image.manifest_digest.as_bytes(), &sig).ok()
+                                    })
+                                    .is_some()
+                            });
+                            if !verified {
+                                return Err(VesselError::RegistryAuth(format!(
+                                    "image {} has no valid signature from a trusted key",
+                                    image.reference
+                                )));
+                            }
+                        } else {
+                            return Err(VesselError::RegistryAuth(format!(
+                                "image {} is not signed; require_signed_images is set",
+                                image.reference
+                            )));
+                        }
+                    }
                 }
                 let merged = paths::overlay_merged_for(&id, rootless);
                 let command = effective_command(

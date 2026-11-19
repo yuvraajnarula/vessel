@@ -8,11 +8,13 @@ license.workspace = true
 [dependencies]
 vessel-core = { path = "../vessel-core" }
 base64.workspace = true
+ed25519-dalek.workspace = true
 filetime.workspace = true
 flate2.workspace = true
 hex.workspace = true
 libc.workspace = true
 oci-spec.workspace = true
+rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
