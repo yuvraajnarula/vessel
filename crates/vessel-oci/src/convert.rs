@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -97,6 +98,47 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         bail!("rootfs {} is not a directory", rootfs.display());
     }
 
+    /// Detect a WebAssembly module in the rootfs. Returns the path to the
+    /// `.wasm` file relative to the rootfs root, if one exists.
+    fn detect_wasm_module(rootfs: &Path) -> Option<PathBuf> {
+        // Look for main.wasm at the rootfs root, then any .wasm file.
+        for candidate in ["main.wasm", "app.wasm", "module.wasm"] {
+            let path = rootfs.join(candidate);
+            if path.is_file() && is_wasm_module(&path) {
+                return Some(PathBuf::from(candidate));
+            }
+        }
+        // Fall back to scanning for any .wasm file at depth 1.
+        if let Ok(entries) = std::fs::read_dir(rootfs) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_some_and(|ext| ext == "wasm")
+                    && path.is_file()
+                    && is_wasm_module(&path)
+                {
+                    return path.file_name().map(PathBuf::from);
+                }
+            }
+        }
+        None
+    }
+
+    /// Reads the first 4 bytes of `path` and checks for the WebAssembly magic
+    /// number `\0asm` (0x00 0x61 0x73 0x6D).
+    fn is_wasm_module(path: &Path) -> bool {
+        let mut file = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(_) => return false,
+        };
+        let mut magic = [0_u8; 4];
+        if file.read_exact(&mut magic).is_err() {
+            return false;
+        }
+        magic == [0x00, 0x61, 0x73, 0x6D]
+    }
+
+    let wasm_module = detect_wasm_module(&rootfs);
+
     let command = if has_process {
         let command = process.args().clone().unwrap_or_default();
         if command.is_empty() {
@@ -104,6 +146,13 @@ pub fn prepare(bundle: &Path, id: &str, state_dir: &Path) -> Result<Prepared> {
         }
         validate_command(&command)?;
         command
+    } else if let Some(wasm_path) = &wasm_module {
+        // WebAssembly module: invoke wasmtime as a pluggable runtime handler.
+        // The wasmtime binary must be installed on the host.
+        vec![
+            "wasmtime".to_string(),
+            wasm_path.to_string_lossy().to_string(),
+        ]
     } else {
         // Inert; `start` never releases the container. This also keeps the
         // init stub from ever exec'ing an empty command.

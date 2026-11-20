@@ -1,3 +1,4 @@
+pub mod build;
 pub mod commit;
 pub mod cp;
 pub mod daemon_cmds;

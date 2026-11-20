@@ -6,6 +6,7 @@ description.workspace = true
 license.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 vessel-core = { path = "../vessel-core" }
 base64.workspace = true
 ed25519-dalek.workspace = true
@@ -23,6 +24,7 @@ thiserror.workspace = true
 tracing.workspace = true
 ureq.workspace = true
 url.workspace = true
+walkdir.workspace = true
 xattr.workspace = true
 zstd.workspace = true
 

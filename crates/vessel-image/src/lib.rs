@@ -7,6 +7,7 @@
 //! outside the daemon/API crates.
 
 pub mod archive;
+pub mod build;
 pub mod config;
 pub mod error;
 pub mod pull;

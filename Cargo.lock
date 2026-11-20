@@ -1656,6 +1656,7 @@ dependencies = [
 name = "vessel-image"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64",
  "ed25519-dalek",
  "filetime",
@@ -1674,6 +1675,7 @@ dependencies = [
  "ureq",
  "url",
  "vessel-core",
+ "walkdir",
  "xattr",
  "zstd",
 ]

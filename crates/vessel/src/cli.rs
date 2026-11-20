@@ -251,6 +251,20 @@ pub enum Commands {
         #[arg(long)]
         lazy: bool,
     },
+    /// Build an image from a Dockerfile.
+    Build {
+        /// Path to the Dockerfile (defaults to ./Dockerfile).
+        #[arg(default_value = "Dockerfile")]
+        dockerfile: String,
+
+        /// Build context directory (defaults to current directory).
+        #[arg(default_value = ".")]
+        context: String,
+
+        /// Tag to apply to the built image (e.g., myapp:latest).
+        #[arg(short = 't', long)]
+        tag: Option<String>,
+    },
     /// Log in to a container registry. Prompts for username and password and
     /// stores them in the vessel config file (`$HOME/.config/vessel/config.json`).
     Login {

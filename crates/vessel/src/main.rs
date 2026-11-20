@@ -325,6 +325,14 @@ fn dispatch(cli: Cli) -> Result<i32> {
             commands::pull::execute(&image, platform.as_deref(), rootless, lazy, json)?;
             Ok(0)
         }
+        Commands::Build {
+            dockerfile,
+            context,
+            tag,
+        } => {
+            commands::build::execute(&dockerfile, &context, tag.as_deref(), json)?;
+            Ok(0)
+        }
         Commands::Login { server } => {
             commands::login::execute(&server, json)?;
             Ok(0)
