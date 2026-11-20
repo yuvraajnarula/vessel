@@ -201,3 +201,15 @@ runtime-tools checkout and its generated test binaries.
 - The OCI `create`-without-`process` path keeps an inert placeholder and makes
   `start` fail, matching the OCI spec even though runtime-tools' assertion is
   inverted.
+
+## Phase 13 (ecosystem and extras)
+
+- 13.2 WebAssembly: `vessel-oci` detects `\0asm` magic in rootfs and invokes
+  `wasmtime` as a pluggable runtime handler when no process args specified.
+  Core binary stays lean - wasmtime not embedded into vessel-runtime.
+- 13.3 Native image builder: `vessel build` parses Dockerfile subset
+  (`FROM RUN COPY ENV WORKDIR ENTRYPOINT CMD`), executes RUN steps against
+  staging rootfs, commits results as layers with Docker-compatible chain IDs.
+- 13.6 Registry features: `vessel login`, `vessel push`, detached ed25519
+  image signing. `RegistryConfig.trusted_keys`, `PolicyConfig.require_signed_images`,
+  `Engine::prepare()` signature verification.

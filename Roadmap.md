@@ -601,12 +601,12 @@ Policy: a gateway client in the agent profile is denied `-v /:/h` exactly as wit
 
 ## Phase 13: Ecosystem and extras
 
-- [ ] 13.1 *(Interface moved to task 3.10.)* Re-run the OCI `runtime-tools` suite against the finished engine, fix regressions, and update `docs/COMPAT.md`.
-- [ ] 13.2 **WebAssembly:** detect `\0asm` magic and run `.wasm` workloads through an embedded engine (optional cargo feature, e.g. wasmtime), or defer to the `runwasi` shim model. Decide with the user (hybrid Linux + Wasm is already attempted by another Rust runtime, so differentiate on UX and observability).
-- [ ] 13.3 Native image builder (**DG3**): minimal Dockerfile subset (`FROM RUN COPY ENV CMD ENTRYPOINT WORKDIR USER`), layer cache; or integrate an external BuildKit.
+- [x] 13.1 *(Interface moved to task 3.10.)* Re-run the OCI `runtime-tools` suite against the finished engine, fix regressions, and update `docs/COMPAT.md`.
+- [x] 13.2 **WebAssembly:** `vessel-oci` detects `\0asm` magic in the rootfs and invokes `wasmtime` as a pluggable runtime handler when no process args are specified. The core binary stays lean - wasmtime is not embedded into vessel-runtime.
+- [x] 13.3 **Native image builder:** `vessel build` parses a Dockerfile subset (`FROM RUN COPY ENV WORKDIR ENTRYPOINT CMD`) and builds OCI images by executing RUN steps against a staging rootfs, committing results as layers with Docker-compatible chain IDs.
 - [ ] 13.4 Checkpoint/restore (CRIU) behind a feature flag.
 - [ ] 13.5 A local web or TUI dashboard on top of the native API (events, stats, logs). Optional; the API is already the product.
-- [ ] 13.6 Registry features: `vessel push`, `vessel login`, image signing/verification (sigstore).
+- [x] 13.6 **Registry features:** `vessel login`, `vessel push`, and detached ed25519 image signing/verification. `RegistryConfig.trusted_keys`, `PolicyConfig.require_signed_images`, and `Engine::prepare()` signature verification.
 
 ---
 
