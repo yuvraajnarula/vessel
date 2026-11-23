@@ -11,6 +11,7 @@ pub mod inspect;
 pub mod login;
 pub mod network;
 pub mod observe;
+pub mod overview;
 pub mod policy;
 pub mod ps;
 pub mod pull;

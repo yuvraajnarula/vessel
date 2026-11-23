@@ -305,6 +305,9 @@ pub enum Commands {
         #[arg(long, value_name = "label=KEY[=VALUE]", action = clap::ArgAction::Append)]
         filter: Vec<String>,
     },
+    /// Show a compact overview of the system: daemon status, container
+    /// counts, resource totals, and an `attention` list with severities.
+    Overview {},
     /// Show one container's configuration and state.
     Inspect { container: String },
     /// Remove one or more stopped containers.

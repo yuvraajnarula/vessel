@@ -421,6 +421,10 @@ fn dispatch(cli: Cli) -> Result<i32> {
             commands::ps::execute(all, &filter, json)?;
             Ok(0)
         }
+        Commands::Overview {} => {
+            commands::overview::execute(json)?;
+            Ok(0)
+        }
         Commands::Inspect { container } => {
             commands::inspect::execute(&container, json)?;
             Ok(0)
