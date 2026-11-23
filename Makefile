@@ -106,6 +106,16 @@ bench: build
 clean:
 	$(CARGO) clean
 
+# 14.9 Packaging: build .deb and .rpm packages.
+deb:
+	bash packaging/deb/build.sh
+
+rpm:
+	bash packaging/rpm/build.sh
+
+packages: deb rpm
+	@echo "Built .deb and .rpm in target/deb/ and target/rpm/"
+
 # 14.11 Security process: cargo deny and cargo audit gating.
 deny:
 	$(CARGO) deny check
