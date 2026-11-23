@@ -289,6 +289,7 @@ impl ContainerStore {
     fn load_dir(&self, directory: &Path) -> Result<Container, VesselError> {
         let config: ContainerConfig = read_json(directory, CONFIG_FILE)?;
         let state: ContainerState = read_json(directory, STATE_FILE)?;
+        let state = state.migrate()?;
         Ok(Container::new(config, state))
     }
 

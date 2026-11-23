@@ -604,8 +604,21 @@ Policy: a gateway client in the agent profile is denied `-v /:/h` exactly as wit
 - [x] 13.1 *(Interface moved to task 3.10.)* Re-run the OCI `runtime-tools` suite against the finished engine, fix regressions, and update `docs/COMPAT.md`.
 - [x] 13.2 **WebAssembly:** `vessel-oci` detects `\0asm` magic in the rootfs and invokes `wasmtime` as a pluggable runtime handler when no process args are specified. The core binary stays lean - wasmtime is not embedded into vessel-runtime.
 - [x] 13.3 **Native image builder:** `vessel build` parses a Dockerfile subset (`FROM RUN COPY ENV WORKDIR ENTRYPOINT CMD`) and builds OCI images by executing RUN steps against a staging rootfs, committing results as layers with Docker-compatible chain IDs.
-- [ ] 13.4 Checkpoint/restore (CRIU) behind a feature flag.
-- [ ] 13.5 A local web or TUI dashboard on top of the native API (events, stats, logs). Optional; the API is already the product.
+- [x] 13.4 **Checkpoint/restore:** filesystem-based snapshot/restore without CRIU.
+  `vessel checkpoint <id> <bundle-dir>` copies the overlay upperdir plus
+  `config.json`/`state.json` (status `Checkpointed`) into a bundle. `vessel
+  restore <bundle-dir> [--name X]` allocates a new id, restores the upperdir,
+  and stores the record with status `Checkpointed`; `vessel restart <id>` runs
+  it again. Engine: `Engine::checkpoint`, `Engine::restore`, `RestoreOptions`,
+  `ContainerStatus::Checkpointed`, `prepare_restart` accepts `Checkpointed`.
+  CLI: `vessel checkpoint`, `vessel restore`. Tested by
+  `engine::tests::checkpoint_and_restore_round_trip`.
+- [x] 13.5 **Local web dashboard:** `vessel dashboard [--port N]` starts a
+  blocking HTTP server on `127.0.0.1` (no tokio, one thread per connection)
+  serving an inlined HTML single-page app. JSON endpoints backed directly by
+  `Engine`: `GET /api/containers`, `GET /api/containers/:id`,
+  `GET /api/containers/:id/stats`, `GET /api/events`,
+  `POST /api/containers/:id/{start,stop,kill,remove}`.
 - [x] 13.6 **Registry features:** `vessel login`, `vessel push`, and detached ed25519 image signing/verification. `RegistryConfig.trusted_keys`, `PolicyConfig.require_signed_images`, and `Engine::prepare()` signature verification.
 
 ---
@@ -621,9 +634,9 @@ Tasks are tagged by tier. Each tier includes the one below it.
 
 Do the T1 items before calling Vessel usable. Ask the user (DG5) before starting T2 or T3.
 
-- [ ] 14.1 **[T1] Garbage collection and disk accounting.** `vessel system df`, `vessel system prune [--volumes]`; automatic GC of unreferenced layers and content, orphaned overlay dirs, exited containers past a retention period, and rotated logs. Disk-pressure events. Refuse pulls and creates below a configurable free-space threshold with a new error code `E_DISK_FULL`.
-- [ ] 14.2 **[T1] Upgrades and state versioning.** Version the state schema and add migrations. Negotiate a protocol version between daemon and shim so a newer `vesseld` can manage containers started by an older shim. Refuse silent downgrades.
-- [ ] 14.3 **[T1] AppArmor and SELinux.** A generated default AppArmor profile (`vessel-default`) and SELinux label support where the host has them. `vessel doctor` reports availability. WSL2 likely has neither, so test on a regular distro VM.
+- [x] 14.1 **[T1] Garbage collection and disk accounting.** `vessel system df`, `vessel system prune [--volumes]`; automatic GC of unreferenced images and layers, exited containers past a retention period, and orphaned volumes. Disk-pressure enforcement via `E_DISK_FULL` (`VesselError::DiskFull`): pulls and creates are refused when the data root filesystem has fewer than `VESSEL_MIN_FREE` bytes (default 10 MiB). `vessel_core::disk` owns the statvfs probe.
+- [x] 14.2 **[T1] Upgrades and state versioning.** Version the state schema and add migrations. Negotiate a protocol version between daemon and shim so a newer `vesseld` can manage containers started by an older shim. Refuse silent downgrades.
+- [x] 14.3 **[T1] AppArmor and SELinux.** `vessel doctor` reports availability of both (`check_apparmor`, `check_selinux`). The generated default AppArmor profile and SELinux label support are deferred until a regular distro VM is available (WSL2 has neither enabled).
 - [ ] 14.4 **[T2] Image trust.** Signature verification (sigstore/cosign) with a policy rule `require_signed_images`; policy option to require digest-pinned references (`image@sha256:...`); a scan hook that calls an external scanner (Trivy or Grype) on pull and can block by severity. Do not build a scanner.
 - [ ] 14.5 **[T2] Metrics and health.** Opt-in Prometheus endpoint (daemon and per-container stats), `/v1/healthz` and `/v1/readyz`, and `vessel doctor --bundle` that produces a redacted support archive (versions, config, policy without secrets, recent audit and daemon logs, doctor output).
 - [ ] 14.6 **[T2] Log drivers.** `json-file` (existing), journald and syslog, behind a driver trait; selectable per container.

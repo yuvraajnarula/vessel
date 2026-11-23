@@ -77,9 +77,16 @@ fn default_command() -> String {
     "status".into()
 }
 
+/// Protocol version between the daemon and the shim. A newer daemon talking
+/// to an older shim (or vice versa) refuses the mismatch rather than silently
+/// misinterpreting the wire format.
+pub const SHIM_PROTOCOL_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShimStatus {
     pub phase: String,
+    /// Protocol version reported by the shim.
+    pub version: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<i32>,
     pub restart_count: u32,
@@ -135,6 +142,7 @@ pub fn run(id: String, rootless: bool) -> Result<()> {
         Err(error) => {
             let status = ShimStatus {
                 phase: "failed".into(),
+                version: SHIM_PROTOCOL_VERSION,
                 pid: None,
                 restart_count: 0,
                 error: Some(ShimError {
@@ -156,6 +164,7 @@ pub fn run(id: String, rootless: bool) -> Result<()> {
     let events = EventLog::open_for(rootless);
     let mut status = ShimStatus {
         phase: "starting".into(),
+        version: SHIM_PROTOCOL_VERSION,
         pid: None,
         restart_count: 0,
         error: None,

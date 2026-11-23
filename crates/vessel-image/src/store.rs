@@ -385,7 +385,7 @@ impl ImageStore {
     /// Deletes layer snapshots that no remaining image record references. Two
     /// images can share a base chain, so deleting every layer of a removed
     /// record would corrupt the other image.
-    fn remove_unreferenced_layers(&self, candidates: &[LayerRecord]) -> Result<(), VesselError> {
+    pub fn remove_unreferenced_layers(&self, candidates: &[LayerRecord]) -> Result<(), VesselError> {
         let referenced: BTreeSet<String> = self
             .all_records()?
             .into_iter()
@@ -410,7 +410,7 @@ impl ImageStore {
         Ok(())
     }
 
-    fn record_path(&self, digest: &str) -> Result<PathBuf, VesselError> {
+    pub fn record_path(&self, digest: &str) -> Result<PathBuf, VesselError> {
         let hex = paths::digest_hex(digest)?;
         Ok(self
             .root
@@ -419,7 +419,7 @@ impl ImageStore {
             .join(format!("{hex}.json")))
     }
 
-    fn all_records(&self) -> Result<Vec<ImageRecord>, VesselError> {
+    pub fn all_records(&self) -> Result<Vec<ImageRecord>, VesselError> {
         let mut records = Vec::new();
         let directory = self.root.join("images").join("records");
         let entries = match fs::read_dir(&directory) {

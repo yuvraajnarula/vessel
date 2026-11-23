@@ -19,6 +19,7 @@ pub mod rm;
 pub mod rootfs;
 pub mod run;
 pub mod secret;
+pub mod system;
 pub mod volume;
 
 /// Returns true when the current effective user is not root, meaning Vessel

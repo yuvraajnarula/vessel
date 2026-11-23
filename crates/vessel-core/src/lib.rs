@@ -2,6 +2,7 @@
 
 pub mod caps;
 pub mod config;
+pub mod disk;
 pub mod error;
 pub mod events;
 pub mod id;

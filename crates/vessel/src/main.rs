@@ -15,13 +15,16 @@ use vessel_core::config::{
 use vessel_core::error::{VesselError, E_INTERNAL};
 use vessel_core::name::validate_secret_name;
 use vessel_core::units::{parse_cpus, parse_memory_swap, parse_size};
+use vessel_engine::{Engine, RestoreOptions};
 use vessel_runtime::security::validate_sysctls;
 
 mod cli;
 mod client;
 mod commands;
+mod dashboard;
 
-use cli::{Cli, Commands, DaemonCommands, ImageCommands};
+use cli::{Cli, Commands, DaemonCommands, ImageCommands, SystemCommands};
+use commands::is_rootless;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -193,6 +196,40 @@ fn dispatch(cli: Cli) -> Result<i32> {
         }
         Commands::Restart { containers } => {
             commands::daemon_cmds::restart(&containers, json)?;
+            Ok(0)
+        }
+        Commands::Checkpoint { container, dest } => {
+            let engine = Engine::open_for(is_rootless());
+            engine.checkpoint(&container, &dest)?;
+            if json {
+                let value = serde_json::json!({
+                    "status": "checkpointed",
+                    "container": container,
+                    "dest": dest.display().to_string(),
+                });
+                println!("{}", serde_json::to_string(&value)?);
+            } else {
+                println!("checkpointed {container} -> {}", dest.display());
+            }
+            Ok(0)
+        }
+        Commands::Restore { src, name } => {
+            let engine = Engine::open_for(is_rootless());
+            let container = engine.restore(&src, RestoreOptions { name })?;
+            if json {
+                let value = serde_json::json!({
+                    "id": container.id,
+                    "name": container.name,
+                    "status": container.state.status.as_str(),
+                });
+                println!("{}", serde_json::to_string(&value)?);
+            } else {
+                println!("restored {} ({})", container.id, container.name);
+            }
+            Ok(0)
+        }
+        Commands::Dashboard { port } => {
+            dashboard::run(port, is_rootless())?;
             Ok(0)
         }
         Commands::Wait { containers } => {
@@ -379,6 +416,16 @@ fn dispatch(cli: Cli) -> Result<i32> {
             1
         }),
         Commands::Policy { command } => commands::policy::execute(command, json),
+        Commands::System { command } => match command {
+            SystemCommands::Df => {
+                commands::system::df(is_rootless(), json)?;
+                Ok(0)
+            }
+            SystemCommands::Prune { volumes } => {
+                commands::system::prune(is_rootless(), volumes, json)?;
+                Ok(0)
+            }
+        },
         Commands::Image(cmd) => match cmd {
             ImageCommands::Ls { digests } => {
                 commands::image::list(digests, json)?;

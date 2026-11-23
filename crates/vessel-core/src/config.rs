@@ -19,6 +19,7 @@ pub enum ContainerStatus {
     Running,
     Exited,
     Dead,
+    Checkpointed,
 }
 
 impl ContainerStatus {
@@ -28,6 +29,7 @@ impl ContainerStatus {
             ContainerStatus::Running => "running",
             ContainerStatus::Exited => "exited",
             ContainerStatus::Dead => "dead",
+            ContainerStatus::Checkpointed => "checkpointed",
         }
     }
 }
@@ -658,6 +660,10 @@ pub struct ContainerConfig {
 /// Mutable lifecycle data. Every update replaces the file atomically.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContainerState {
+    /// Schema version for the state file. Older files are migrated by
+    /// [`ContainerState::migrate`] before use.
+    #[serde(default = "ContainerState::default_schema_version")]
+    pub schema_version: u32,
     pub status: ContainerStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<i32>,
@@ -710,6 +716,7 @@ pub struct ContainerState {
 impl ContainerState {
     pub fn created() -> Self {
         ContainerState {
+            schema_version: Self::SCHEMA_VERSION,
             status: ContainerStatus::Created,
             pid: None,
             pid_start_time: None,
@@ -733,6 +740,7 @@ impl ContainerState {
 
     pub fn running(pid: i32, pid_start_time: Option<u64>, started_at: u64) -> Self {
         ContainerState {
+            schema_version: Self::SCHEMA_VERSION,
             status: ContainerStatus::Running,
             pid: Some(pid),
             pid_start_time,
@@ -751,6 +759,38 @@ impl ContainerState {
             health_last_check: None,
             health_last_exit_code: None,
             health_last_output: None,
+        }
+    }
+
+    /// Current schema version. Files written with an older version are
+    /// migrated by [`ContainerState::migrate`]; a newer version means a newer
+    /// Vessel wrote them and the caller must refuse to operate.
+    const SCHEMA_VERSION: u32 = 1;
+
+    fn default_schema_version() -> u32 {
+        Self::SCHEMA_VERSION
+    }
+
+    /// Migrates a deserialized state to the current schema version. Returns
+    /// `Ok(state)` on success or `Err` if the file is from a future version.
+    pub fn migrate(mut self) -> Result<Self, VesselError> {
+        match self.schema_version {
+            0 => {
+                // Version 0 predates the schema_version field. Treat the
+                // deserialized state as version 1 (all fields were optional
+                // with `#[serde(default)]` so missing values are already
+                // filled in).
+                self.schema_version = Self::SCHEMA_VERSION;
+                Ok(self)
+            }
+            v if v <= Self::SCHEMA_VERSION => {
+                self.schema_version = Self::SCHEMA_VERSION;
+                Ok(self)
+            }
+            other => Err(VesselError::InvalidArgument(format!(
+                "container state schema version {other} is newer than supported ({})",
+                Self::SCHEMA_VERSION
+            ))),
         }
     }
 }

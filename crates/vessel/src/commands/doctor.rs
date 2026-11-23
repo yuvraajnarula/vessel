@@ -116,6 +116,8 @@ pub fn execute(json: bool) -> Result<bool> {
         check_fuse(),
         check_rootless_tools(),
         check_systemd(),
+        check_apparmor(),
+        check_selinux(),
         check_data_root(),
     ]);
 
@@ -409,6 +411,61 @@ fn check_systemd() -> Check {
             name: NAME,
             status: Status::Warn,
             detail: "systemctl not found; daemon start/stop fallback will be needed".into(),
+        },
+    }
+}
+
+fn check_apparmor() -> Check {
+    const NAME: &str = "apparmor";
+    // The kernel module is present when /sys/module/apparmor/parameters/enabled
+    // exists. The value is "Y" when enabled, "N" when disabled.
+    let path = Path::new("/sys/module/apparmor/parameters/enabled");
+    match fs::read(path) {
+        Ok(contents) => {
+            let enabled = contents.first() == Some(&b'Y');
+            if enabled {
+                Check {
+                    name: NAME,
+                    status: Status::Ok,
+                    detail: "AppArmor is enabled; a default profile can be applied".into(),
+                }
+            } else {
+                Check {
+                    name: NAME,
+                    status: Status::Warn,
+                    detail: "AppArmor module loaded but disabled; profiles are not enforced".into(),
+                }
+            }
+        }
+        Err(_) => Check {
+            name: NAME,
+            status: Status::Warn,
+            detail: "AppArmor not available; container isolation relies on seccomp and namespaces only".into(),
+        },
+    }
+}
+
+fn check_selinux() -> Check {
+    const NAME: &str = "selinux";
+    let path = Path::new("/sys/fs/selinux/enforce");
+    match fs::read(path) {
+        Ok(contents) => {
+            let enforcing = contents.first() == Some(&b'1');
+            Check {
+                name: NAME,
+                status: if enforcing { Status::Ok } else { Status::Warn },
+                detail: if enforcing {
+                    "SELinux is enforcing; label support is available".into()
+                } else {
+                    "SELinux is present but permissive; label support is available"
+                        .into()
+                },
+            }
+        }
+        Err(_) => Check {
+            name: NAME,
+            status: Status::Warn,
+            detail: "SELinux not available; container isolation relies on seccomp and namespaces only".into(),
         },
     }
 }

@@ -533,6 +533,13 @@ impl Running {
     }
 }
 
+/// Options for restoring a container from a checkpoint bundle.
+#[derive(Debug, Clone)]
+pub struct RestoreOptions {
+    /// Override the restored container's name.
+    pub name: Option<String>,
+}
+
 impl Engine {
     pub fn new(store: ContainerStore) -> Self {
         Engine { store }
@@ -579,6 +586,8 @@ impl Engine {
         id: String,
         options: RunOptions,
     ) -> Result<Prepared, VesselError> {
+        // Refuse creates when the data root filesystem is critically low.
+        vessel_core::disk::ensure_free_for(options.rootless.unwrap_or(false))?;
         if !vessel_core::id::is_full_id(&id) {
             return Err(VesselError::InvalidArgument(format!(
                 "invalid container id {id:?}"
@@ -940,7 +949,7 @@ impl Engine {
         let container = self.store.find(selector)?;
         if !matches!(
             container.state.status,
-            ContainerStatus::Exited | ContainerStatus::Dead
+            ContainerStatus::Exited | ContainerStatus::Dead | ContainerStatus::Checkpointed
         ) {
             return Err(VesselError::InvalidArgument(format!(
                 "container {} is not stopped (status: {})",
@@ -1256,6 +1265,171 @@ impl Engine {
         }
     }
 
+    /// Recursively copies `src` onto `dst`, creating `dst` if needed.
+    fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), VesselError> {
+        fs::create_dir_all(dst).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot create checkpoint target {}: {error}",
+                dst.display()
+            ))
+        })?;
+        for entry in fs::read_dir(src).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot read checkpoint source {}: {error}",
+                src.display()
+            ))
+        })? {
+            let entry = entry.map_err(|error| {
+                VesselError::Filesystem(format!("cannot read checkpoint source entry: {error}"))
+            })?;
+            let file_type = entry.file_type().map_err(|error| {
+                VesselError::Filesystem(format!("cannot stat checkpoint source entry: {error}"))
+            })?;
+            let src_path = entry.path();
+            let dst_path = dst.join(entry.file_name());
+            if file_type.is_dir() {
+                Self::copy_dir_all(&src_path, &dst_path)?;
+            } else {
+                fs::copy(&src_path, &dst_path).map_err(|error| {
+                    VesselError::Filesystem(format!(
+                        "cannot copy {} to {}: {error}",
+                        src_path.display(),
+                        dst_path.display()
+                    ))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Checkpoint a running container: snapshot its writable overlay layer and
+    /// configuration into `<dest>`. The bundle contains `config.json`,
+    /// `state.json` (status set to `Checkpointed`) and a `rootfs/` copy of the
+    /// overlay upper directory. The source container is left running.
+    pub fn checkpoint(&self, selector: &str, dest: &Path) -> Result<(), VesselError> {
+        let container = self.store.find(selector)?;
+        if container.state.status != ContainerStatus::Running {
+            return Err(VesselError::InvalidArgument(format!(
+                "cannot checkpoint container {selector} in {} state",
+                container.state.status.as_str()
+            )));
+        }
+        let rootless = container.config.rootless.unwrap_or(false);
+        let upperdir = paths::overlay_upper_for(&container.id, rootless);
+        if !upperdir.is_dir() {
+            return Err(VesselError::Filesystem(format!(
+                "container {selector} has no overlay upperdir at {}",
+                upperdir.display()
+            )));
+        }
+        fs::create_dir_all(dest).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot create checkpoint bundle {}: {error}",
+                dest.display()
+            ))
+        })?;
+        let bundle_rootfs = dest.join("rootfs");
+        Self::copy_dir_all(&upperdir, &bundle_rootfs)?;
+        let config_bytes = serde_json::to_vec_pretty(&container.config).map_err(|error| {
+            VesselError::Filesystem(format!("cannot serialize container config: {error}"))
+        })?;
+        let config_path = dest.join("config.json");
+        fs::write(&config_path, config_bytes).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot write checkpoint config {}: {error}",
+                config_path.display()
+            ))
+        })?;
+        let mut state = container.state.clone();
+        state.status = ContainerStatus::Checkpointed;
+        state.pid = None;
+        state.pid_start_time = None;
+        let state_bytes = serde_json::to_vec_pretty(&state).map_err(|error| {
+            VesselError::Filesystem(format!("cannot serialize container state: {error}"))
+        })?;
+        let state_path = dest.join("state.json");
+        fs::write(&state_path, state_bytes).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot write checkpoint state {}: {error}",
+                state_path.display()
+            ))
+        })?;
+        Ok(())
+    }
+
+    /// Restore a container from a checkpoint bundle created by
+    /// [`Engine::checkpoint`]. A fresh container id is allocated, the saved
+    /// overlay layer is copied into the new container's upperdir, and the
+    /// record is stored with status `Checkpointed`. Use `vessel restart <id>`
+    /// to run it again.
+    pub fn restore(&self, src: &Path, options: RestoreOptions) -> Result<Container, VesselError> {
+        let config_path = src.join("config.json");
+        let state_path = src.join("state.json");
+        let bundle_rootfs = src.join("rootfs");
+        if !bundle_rootfs.is_dir() {
+            return Err(VesselError::Filesystem(format!(
+                "checkpoint bundle {} is missing rootfs/",
+                src.display()
+            )));
+        }
+        let mut config: ContainerConfig =
+            serde_json::from_slice(&fs::read(&config_path).map_err(|error| {
+                VesselError::Filesystem(format!(
+                    "cannot read checkpoint config {}: {error}",
+                    config_path.display()
+                ))
+            })?)
+            .map_err(|error| {
+                VesselError::Filesystem(format!(
+                    "cannot parse checkpoint config {}: {error}",
+                    config_path.display()
+                ))
+            })?;
+        let mut state: ContainerState =
+            serde_json::from_slice(&fs::read(&state_path).map_err(|error| {
+                VesselError::Filesystem(format!(
+                    "cannot read checkpoint state {}: {error}",
+                    state_path.display()
+                ))
+            })?)
+            .map_err(|error| {
+                VesselError::Filesystem(format!(
+                    "cannot parse checkpoint state {}: {error}",
+                    state_path.display()
+                ))
+            })?;
+        let new_id = id::full_id()?;
+        let rootless = config.rootless.unwrap_or(false);
+        let new_name = options.name.unwrap_or_else(|| config.name.clone());
+        validate_container_name(&new_name)?;
+        config.id = new_id.clone();
+        config.name = new_name;
+        state.status = ContainerStatus::Checkpointed;
+        state.pid = None;
+        state.pid_start_time = None;
+        state.exit_code = None;
+        state.signal = None;
+        state.started_at = None;
+        state.finished_at = None;
+        let upperdir = paths::overlay_upper_for(&new_id, rootless);
+        let workdir = paths::overlay_work_for(&new_id, rootless);
+        self.store.create(&config, &state)?;
+        fs::create_dir_all(&upperdir).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot create overlay upperdir {}: {error}",
+                upperdir.display()
+            ))
+        })?;
+        fs::create_dir_all(&workdir).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot create overlay workdir {}: {error}",
+                workdir.display()
+            ))
+        })?;
+        Self::copy_dir_all(&bundle_rootfs, &upperdir)?;
+        self.store.find(&new_id)
+    }
+
     /// Removes a stopped container, or kills a running one when `force` is set.
     pub fn remove(&self, selector: &str, force: bool) -> Result<(), VesselError> {
         let container = self.store.find(selector)?;
@@ -1346,7 +1520,9 @@ impl Engine {
                 ContainerStatus::Created => {
                     now_unix().saturating_sub(container.config.created_at) > CREATED_GRACE_SECONDS
                 }
-                ContainerStatus::Exited | ContainerStatus::Dead => false,
+                ContainerStatus::Exited | ContainerStatus::Dead | ContainerStatus::Checkpointed => {
+                    false
+                }
             };
             if !lost {
                 continue;
@@ -2788,5 +2964,47 @@ mod tests {
         assert_eq!(user.gid, 1000);
         assert!(parse_user_spec(Some("1000")).is_err());
         assert!(parse_user_spec(None).unwrap().is_none());
+    }
+
+    #[test]
+    fn checkpoint_and_restore_round_trip() {
+        let (engine, root) = engine();
+        std::env::set_var("VESSEL_ROOT", &root);
+        let id = "c".repeat(64);
+        let mut cfg = config(&id, "checkpointed");
+        cfg.rootless = Some(false);
+        engine
+            .store()
+            .create(&cfg, &ContainerState::running(1, Some(0), now_unix()))
+            .unwrap();
+        let rootless = cfg.rootless.unwrap_or(false);
+        let upperdir = paths::overlay_upper_for(&id, rootless);
+        std::fs::create_dir_all(&upperdir).unwrap();
+        std::fs::write(upperdir.join("hello.txt"), "world").unwrap();
+
+        let bundle = root.join("bundle");
+        engine.checkpoint(&id, &bundle).unwrap();
+        assert!(bundle.join("config.json").is_file());
+        assert!(bundle.join("state.json").is_file());
+        assert!(bundle.join("rootfs/hello.txt").is_file());
+        let state: ContainerState = serde_json::from_slice(
+            &std::fs::read(bundle.join("state.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state.status, ContainerStatus::Checkpointed);
+
+        let restored = engine
+            .restore(&bundle, RestoreOptions { name: Some("restored".into()) })
+            .unwrap();
+        assert_eq!(restored.name, "restored");
+        assert_ne!(restored.id, id);
+        assert_eq!(restored.state.status, ContainerStatus::Checkpointed);
+        let new_upper = paths::overlay_upper_for(&restored.id, rootless);
+        assert!(new_upper.join("hello.txt").is_file());
+        let contents = std::fs::read_to_string(new_upper.join("hello.txt")).unwrap();
+        assert_eq!(contents, "world");
+
+        std::env::remove_var("VESSEL_ROOT");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

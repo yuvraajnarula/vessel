@@ -710,7 +710,7 @@ async fn wait_container(stream: &mut UnixStream, selector: &str) -> Result<(), V
                         .unwrap_or_else(|| format!("container {} is dead", container.name)),
                 ))
             }
-            ContainerStatus::Created => {}
+            ContainerStatus::Created | ContainerStatus::Checkpointed => {}
         }
         sleep(Duration::from_millis(100)).await;
     }
@@ -1381,6 +1381,7 @@ async fn wait_for_shim(id: &str) -> Result<vessel_shim::ShimStatus, VesselError>
         if let Some(error) = vessel_shim::read_runtime_error(id, ROOTLESS.load(Ordering::Relaxed)) {
             return Ok(vessel_shim::ShimStatus {
                 phase: "failed".into(),
+                version: vessel_shim::SHIM_PROTOCOL_VERSION,
                 pid: None,
                 restart_count: 0,
                 error: Some(error),
@@ -1418,7 +1419,16 @@ async fn shim_request(id: &str, command: Value) -> Option<Value> {
         .await
         .ok()?
         .ok()?;
-    serde_json::from_str(&line).ok()
+    let value: serde_json::Value = serde_json::from_str(&line).ok()?;
+    // Negotiate the shim protocol version. A mismatch means a newer daemon
+    // is talking to an older shim (or vice versa); refuse rather than
+    // misinterpret the wire format.
+    if let Some(version) = value.get("version").and_then(|v| v.as_u64()) {
+        if version != vessel_shim::SHIM_PROTOCOL_VERSION as u64 {
+            return None;
+        }
+    }
+    Some(value)
 }
 
 async fn wait_stopped(id: &str, timeout: Duration) -> Result<(), VesselError> {

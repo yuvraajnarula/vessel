@@ -740,6 +740,7 @@ fn docker_status(container: &Container) -> &'static str {
         vessel_core::config::ContainerStatus::Exited => "exited",
         vessel_core::config::ContainerStatus::Created => "created",
         vessel_core::config::ContainerStatus::Dead => "dead",
+        vessel_core::config::ContainerStatus::Checkpointed => "exited",
     }
 }
 

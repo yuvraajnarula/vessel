@@ -122,6 +122,8 @@ struct Rootfs {
 }
 
 pub fn pull(store: &ImageStore, options: &PullOptions) -> Result<PullResult, VesselError> {
+    // Refuse pulls when the data root filesystem is critically low.
+    vessel_core::disk::ensure_free_for(false)?;
     let reference = normalize_reference(&options.reference)?;
     let mut client = RegistryClient::new(reference.clone(), options.config.clone())?;
     let host_platform = options

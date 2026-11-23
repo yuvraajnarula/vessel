@@ -210,6 +210,38 @@ runtime-tools checkout and its generated test binaries.
 - 13.3 Native image builder: `vessel build` parses Dockerfile subset
   (`FROM RUN COPY ENV WORKDIR ENTRYPOINT CMD`), executes RUN steps against
   staging rootfs, commits results as layers with Docker-compatible chain IDs.
+- 13.4 Checkpoint/restore: filesystem-based snapshot/restore without CRIU.
+  `vessel checkpoint <id> <bundle-dir>` copies the overlay upperdir plus
+  `config.json`/`state.json` (status `Checkpointed`) into a bundle. `vessel
+  restore <bundle-dir> [--name X]` allocates a new id, restores the upperdir,
+  and stores the record with status `Checkpointed`; `vessel restart <id>` runs
+  it again. Engine: `Engine::checkpoint`, `Engine::restore`, `RestoreOptions`,
+  `ContainerStatus::Checkpointed`, `prepare_restart` accepts `Checkpointed`.
+  CLI: `vessel checkpoint`, `vessel restore`. Tested by
+  `engine::tests::checkpoint_and_restore_round_trip`.
+- 13.5 Local web dashboard: `vessel dashboard [--port N]` starts a blocking
+  HTTP server on `127.0.0.1` (no tokio, one thread per connection) serving an
+  inlined HTML single-page app. JSON endpoints backed directly by `Engine`:
+  `GET /api/containers`, `GET /api/containers/:id`, `GET /api/containers/:id/stats`,
+  `GET /api/events`, `POST /api/containers/:id/{start,stop,kill,remove}`.
 - 13.6 Registry features: `vessel login`, `vessel push`, detached ed25519
   image signing. `RegistryConfig.trusted_keys`, `PolicyConfig.require_signed_images`,
   `Engine::prepare()` signature verification.
+
+## Phase 14: Production hardening
+
+- 14.1 Garbage collection and disk accounting: `vessel system df`, `vessel system
+  prune [--volumes]`; automatic GC of unreferenced images and layers, exited
+  containers past a retention period, and orphaned volumes. Disk-pressure
+  enforcement via `E_DISK_FULL` (`VesselError::DiskFull`): pulls and creates are
+  refused when the data root filesystem has fewer than `VESSEL_MIN_FREE` bytes
+  (default 10 MiB). `vessel_core::disk` owns the statvfs probe.
+- 14.2 Upgrades and state versioning: `ContainerState.schema_version` (default 1)
+  plus `ContainerState::migrate()` and `ContainerState::schema_version()`; the
+  store calls `migrate()` on load so older state files round-trip. The daemon
+  and shim negotiate `SHIM_PROTOCOL_VERSION` (currently 1) over the control
+  socket; a mismatch is refused rather than silently misinterpreted.
+- 14.3 AppArmor and SELinux: `vessel doctor` reports availability of both
+  (`check_apparmor`, `check_selinux`). The generated default AppArmor profile
+  and SELinux label support are deferred until a regular distro VM is
+  available (WSL2 has neither enabled).

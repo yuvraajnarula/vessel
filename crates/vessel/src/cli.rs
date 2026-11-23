@@ -352,6 +352,29 @@ pub enum Commands {
         #[arg(required = true)]
         containers: Vec<String>,
     },
+    /// Checkpoint a running container's filesystem and config into a bundle dir.
+    Checkpoint {
+        #[arg(required = true)]
+        container: String,
+        /// Destination directory for the checkpoint bundle.
+        #[arg(required = true)]
+        dest: PathBuf,
+    },
+    /// Restore a container from a checkpoint bundle dir.
+    Restore {
+        /// Checkpoint bundle directory.
+        #[arg(required = true)]
+        src: PathBuf,
+        /// Override the restored container's name.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Start a local web dashboard on the native engine API.
+    Dashboard {
+        /// Port to listen on (default 8080).
+        #[arg(long, default_value_t = 8080)]
+        port: u16,
+    },
     /// Wait for containers to exit and print their exit codes.
     Wait {
         #[arg(required = true)]
@@ -546,6 +569,11 @@ pub enum Commands {
         #[command(subcommand)]
         command: PolicyCommands,
     },
+    /// Disk usage and garbage collection.
+    System {
+        #[command(subcommand)]
+        command: SystemCommands,
+    },
 }
 
 #[derive(Subcommand)]
@@ -703,5 +731,17 @@ pub enum ImageCommands {
         source: String,
         /// Image reference (e.g., myapp:latest).
         reference: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum SystemCommands {
+    /// Show disk usage.
+    Df,
+    /// Remove unused data.
+    Prune {
+        /// Also remove unused named volumes.
+        #[arg(long)]
+        volumes: bool,
     },
 }

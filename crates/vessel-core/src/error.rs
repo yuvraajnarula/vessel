@@ -15,6 +15,7 @@ pub const E_NETWORK: &str = "E_NETWORK";
 pub const E_POLICY_DENIED: &str = "E_POLICY_DENIED";
 pub const E_INVALID_ARGUMENT: &str = "E_INVALID_ARGUMENT";
 pub const E_DAEMON_UNAVAILABLE: &str = "E_DAEMON_UNAVAILABLE";
+pub const E_DISK_FULL: &str = "E_DISK_FULL";
 pub const E_INTERNAL: &str = "E_INTERNAL";
 
 /// Typed engine errors. The string codes are a public contract: never rename one
@@ -67,6 +68,9 @@ pub enum VesselError {
     #[error("daemon unavailable: {0}")]
     DaemonUnavailable(String),
 
+    #[error("no space left on device: {0}")]
+    DiskFull(String),
+
     #[error("internal error: {0}")]
     Internal(String),
 
@@ -111,6 +115,7 @@ impl VesselError {
             VesselError::PolicyDenied(_) => E_POLICY_DENIED,
             VesselError::InvalidArgument(_) => E_INVALID_ARGUMENT,
             VesselError::DaemonUnavailable(_) => E_DAEMON_UNAVAILABLE,
+            VesselError::DiskFull(_) => E_DISK_FULL,
             VesselError::Internal(_) | VesselError::Io(_) | VesselError::Nix(_) => E_INTERNAL,
             VesselError::ChildFailure { code, .. } => code,
         }
