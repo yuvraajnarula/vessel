@@ -39,3 +39,19 @@ jobs:
         run: make test-fault
       - name: 24-hour churn soak
         run: make soak SOAK_SECONDS=86400
+
+  fuzz:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt, clippy
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Build fuzz targets
+        run: cargo fuzz build --fuzz-dir fuzz
+      - name: Run unpack fuzz target (hostile layers)
+        run: cargo fuzz run unpack --fuzz-dir fuzz -- -max_total_time=60 -max_len=4096
