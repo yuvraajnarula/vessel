@@ -5,14 +5,15 @@ pub mod config;
 pub mod disk;
 pub mod error;
 pub mod events;
+pub mod explain;
 pub mod id;
 pub mod labels;
 pub mod name;
 pub mod paths;
 pub mod policy;
 pub mod redact;
-pub mod tls;
 pub mod time;
+pub mod tls;
 pub mod units;
 
 pub use config::{

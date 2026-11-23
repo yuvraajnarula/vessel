@@ -36,6 +36,45 @@ pub struct RegistryConfig {
     /// digest-pinned and signed with a trusted key.
     #[serde(default)]
     pub require_signed_images: Option<bool>,
+    /// When true, images must be referenced by digest (`image@sha256:...`).
+    /// This can also be set in the policy file; either switch enables it.
+    #[serde(default)]
+    pub require_digest_pinned: Option<bool>,
+    /// Optional external signature verifier, for example cosign:
+    /// `cosign verify --key /etc/vessel/cosign.pub {image}`.
+    /// Placeholders: `{image}`, `{digest}`. Exit code 0 means trusted.
+    #[serde(default)]
+    pub signature_verifier: Option<String>,
+    /// Optional external vulnerability scanner run after a successful pull.
+    #[serde(default)]
+    pub scanner: Option<ScannerConfig>,
+}
+
+/// External scanner hook. Vessel does not implement scanning; it runs the
+/// configured command and maps a non-zero exit to a policy denial.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScannerConfig {
+    /// Command template. Placeholders: `{image}`, `{digest}`, `{severity}`.
+    /// Example: `trivy image --severity {severity} --exit-code 1 {image}`.
+    pub command: String,
+    /// Severity passed to the scanner through `{severity}`.
+    #[serde(default = "default_severity")]
+    pub block_severity: String,
+    /// Seconds before the scanner is killed. Default: 300.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
+    /// When true (the default), a missing scanner or a non-zero exit blocks
+    /// the image. Set false for advisory scanning.
+    #[serde(default = "default_true")]
+    pub enforce: bool,
+}
+
+fn default_severity() -> String {
+    "HIGH,CRITICAL".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

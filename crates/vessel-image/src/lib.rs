@@ -15,9 +15,10 @@ pub mod reference;
 pub mod registry;
 pub mod signing;
 pub mod store;
+pub mod trust;
 pub mod unpack;
 
-pub use config::RegistryConfig;
+pub use config::{RegistryConfig, ScannerConfig};
 pub use pull::{ensure_layers, pull, push, PullOptions, PullProgress, PullResult, PushResult};
 pub use reference::{normalize_reference, platform};
 pub use store::{ImageConfig, ImageRecord, ImageStore, LayerRecord};

@@ -104,9 +104,9 @@ impl Report {
     }
 }
 
-/// Runs every check, prints the report and returns whether the host is healthy.
-pub fn execute(json: bool, bundle: Option<&str>) -> Result<bool, anyhow::Error> {
-    let report = Report::from_checks(vec![
+/// Runs every doctor check without printing. `overview` reuses this at depth 1.
+pub fn collect() -> Report {
+    Report::from_checks(vec![
         check_kernel(),
         check_cgroup_v2(),
         check_cgroup_delegation(),
@@ -119,7 +119,12 @@ pub fn execute(json: bool, bundle: Option<&str>) -> Result<bool, anyhow::Error> 
         check_apparmor(),
         check_selinux(),
         check_data_root(),
-    ]);
+    ])
+}
+
+/// Runs every check, prints the report and returns whether the host is healthy.
+pub fn execute(json: bool, bundle: Option<&str>) -> Result<bool, anyhow::Error> {
+    let report = collect();
 
     if let Some(path) = bundle {
         write_bundle(path, &report)?;
@@ -137,14 +142,13 @@ pub fn execute(json: bool, bundle: Option<&str>) -> Result<bool, anyhow::Error> 
 /// the daemon log tail, and the policy config (no secrets). The bundle never
 /// contains container environment variables or secret values.
 fn write_bundle(path: &str, report: &Report) -> Result<(), anyhow::Error> {
-    let file = std::fs::File::create(path).with_context(|| {
-        format!("cannot create support bundle {path}")
-    })?;
+    let file = std::fs::File::create(path)
+        .with_context(|| format!("cannot create support bundle {path}"))?;
     let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
     let mut tar = tar::Builder::new(encoder);
 
-    let report_json = serde_json::to_vec_pretty(report)
-        .with_context(|| "cannot serialize doctor report")?;
+    let report_json =
+        serde_json::to_vec_pretty(report).with_context(|| "cannot serialize doctor report")?;
     let mut header = tar::Header::new_gnu();
     header.set_size(report_json.len() as u64);
     header.set_mode(0o644);
@@ -154,7 +158,12 @@ fn write_bundle(path: &str, report: &Report) -> Result<(), anyhow::Error> {
     // Append the daemon log tail if present (last 200 lines, redacted).
     if let Ok(log_path) = std::env::var("VESSEL_BUNDLE_LOG") {
         if let Ok(contents) = std::fs::read_to_string(&log_path) {
-            let tail: String = contents.lines().rev().take(200).collect::<Vec<_>>().join("\n");
+            let tail: String = contents
+                .lines()
+                .rev()
+                .take(200)
+                .collect::<Vec<_>>()
+                .join("\n");
             let bytes = tail.into_bytes();
             let mut header = tar::Header::new_gnu();
             header.set_size(bytes.len() as u64);
@@ -478,7 +487,9 @@ fn check_apparmor() -> Check {
         Err(_) => Check {
             name: NAME,
             status: Status::Warn,
-            detail: "AppArmor not available; container isolation relies on seccomp and namespaces only".into(),
+            detail:
+                "AppArmor not available; container isolation relies on seccomp and namespaces only"
+                    .into(),
         },
     }
 }
@@ -495,15 +506,16 @@ fn check_selinux() -> Check {
                 detail: if enforcing {
                     "SELinux is enforcing; label support is available".into()
                 } else {
-                    "SELinux is present but permissive; label support is available"
-                        .into()
+                    "SELinux is present but permissive; label support is available".into()
                 },
             }
         }
         Err(_) => Check {
             name: NAME,
             status: Status::Warn,
-            detail: "SELinux not available; container isolation relies on seccomp and namespaces only".into(),
+            detail:
+                "SELinux not available; container isolation relies on seccomp and namespaces only"
+                    .into(),
         },
     }
 }

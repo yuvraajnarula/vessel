@@ -189,7 +189,8 @@ pub fn prune(rootless: bool, volumes: bool, json_output: bool) -> Result<()> {
         });
         println!("{}", serde_json::to_string(&output)?);
     } else {
-        if images_removed.is_empty() && containers_removed.is_empty() && volumes_removed.is_empty() {
+        if images_removed.is_empty() && containers_removed.is_empty() && volumes_removed.is_empty()
+        {
             println!("Nothing to prune.");
         } else {
             if !images_removed.is_empty() {

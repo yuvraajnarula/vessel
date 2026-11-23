@@ -7,7 +7,9 @@ use vessel_engine::PolicyEngine;
 
 pub fn execute(command: crate::cli::PolicyCommands, json_output: bool) -> Result<i32> {
     match command {
-        crate::cli::PolicyCommands::Show { json } => show_policy(json || json_output),
+        crate::cli::PolicyCommands::Show { as_uid, json } => {
+            show_policy(as_uid.as_deref(), json || json_output)
+        }
         crate::cli::PolicyCommands::Check {
             as_uid,
             operation,
@@ -17,50 +19,88 @@ pub fn execute(command: crate::cli::PolicyCommands, json_output: bool) -> Result
     }
 }
 
-fn show_policy(json_output: bool) -> Result<i32> {
+fn show_policy(as_uid: Option<&str>, json_output: bool) -> Result<i32> {
     let config = PolicyConfig::load()?;
 
-    // Get current user's profile
     let current_uid = nix::unistd::Uid::current().as_raw();
     let current_gid = nix::unistd::Gid::current().as_raw();
-    let profile_name = config.resolve_profile(current_uid, current_gid);
+    let uid = match as_uid {
+        None | Some("me") => current_uid,
+        Some(value) => value
+            .parse::<u32>()
+            .map_err(|_| anyhow::anyhow!("--as must be `me` or a numeric uid, got {value:?}"))?,
+    };
+    let gid = if uid == current_uid {
+        current_gid
+    } else {
+        config
+            .uid_map
+            .get(&uid)
+            .and_then(|profile| config.gid_map.iter().find(|(_, p)| *p == profile))
+            .map(|(gid, _)| *gid)
+            .unwrap_or(current_gid)
+    };
+    let profile_name = config.resolve_profile(uid, gid);
     let profile = config.get_profile(profile_name);
 
     if json_output {
         let output = json!({
             "gateway_uid": config.gateway_uid,
+            "require_signed_images": config.require_signed_images,
+            "require_digest_pinned": config.require_digest_pinned,
             "current_user": {
                 "uid": current_uid,
                 "gid": current_gid,
+            },
+            "inspected_user": {
+                "uid": uid,
+                "gid": gid,
                 "profile": profile_name,
+            },
+            "effective_profile": profile,
+            "you_may": {
+                "privileged": profile.allow_privileged,
+                "host_network": profile.allow_host_network,
+                "bind_mounts_under": profile.allowed_bind_mounts,
+                "pull_from": profile.allowed_registries,
+                "run_images": profile.allowed_images,
+                "max_memory_bytes": profile.max_memory,
+                "max_cpus": profile.max_cpus,
+                "max_pids": profile.max_pids,
+                "max_containers": profile.max_containers,
             },
             "profiles": config.profiles,
         });
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
         println!("Gateway UID: {:?}", config.gateway_uid);
+        println!("Current user: uid={}, gid={}", current_uid, current_gid);
         println!(
-            "Current user: uid={}, gid={}, profile={}",
-            current_uid, current_gid, profile_name
+            "Inspected user: uid={}, gid={}, profile={}",
+            uid, gid, profile_name
         );
         println!();
+        println!("What you may do:");
+        println!("  privileged:        {}", profile.allow_privileged);
+        println!("  host network:      {}", profile.allow_host_network);
+        println!("  bind mounts under: {:?}", profile.allowed_bind_mounts);
+        println!("  pull from:         {:?}", profile.allowed_registries);
+        println!("  run images:        {:?}", profile.allowed_images);
+        println!("  max memory:        {:?}", profile.max_memory);
+        println!("  max cpus:          {:?}", profile.max_cpus);
+        println!("  max pids:          {:?}", profile.max_pids);
+        println!("  max containers:    {:?}", profile.max_containers);
+        println!();
         println!("Profile '{}':", profile_name);
-        println!("  allow_privileged: {}", profile.allow_privileged);
-        println!("  allow_host_network: {}", profile.allow_host_network);
-        println!("  allowed_bind_mounts: {:?}", profile.allowed_bind_mounts);
-        println!("  allowed_registries: {:?}", profile.allowed_registries);
-        println!("  allowed_images: {:?}", profile.allowed_images);
         println!("  cap_add_allowlist: {:?}", profile.cap_add_allowlist);
         println!(
             "  require_read_only_rootfs: {}",
             profile.require_read_only_rootfs
         );
         println!("  require_no_new_privs: {}", profile.require_no_new_privs);
-        println!("  max_memory: {:?}", profile.max_memory);
-        println!("  max_cpus: {:?}", profile.max_cpus);
-        println!("  max_pids: {:?}", profile.max_pids);
-        println!("  max_containers: {:?}", profile.max_containers);
         println!("  allowed_devices: {:?}", profile.allowed_devices);
+        println!("  allowed_repos: {:?}", profile.allowed_repos);
+        println!("  allowed_egress: {:?}", profile.allowed_egress);
     }
     Ok(0)
 }

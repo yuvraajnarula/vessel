@@ -61,6 +61,11 @@ impl LogSink {
         Ok(())
     }
 
+    /// Path of the active JSON-lines log file.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     fn rotate(&mut self) -> io::Result<()> {
         let previous = self.path.with_extension("jsonl.1");
         let _ = fs::remove_file(&previous);

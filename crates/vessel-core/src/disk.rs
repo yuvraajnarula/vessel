@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use nix::sys::statvfs;
 use crate::error::VesselError;
 use crate::paths;
+use nix::sys::statvfs;
 
 /// Default free-space threshold in bytes. Pulls and creates are refused when
 /// fewer than this many bytes remain on the data root filesystem.

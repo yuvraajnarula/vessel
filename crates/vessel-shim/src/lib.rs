@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Error as IoError, ErrorKind, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -52,34 +52,109 @@ pub enum LogDriver {
 impl LogDriver {
     /// Flushes buffered container logs through the configured driver.
     fn flush(&self, id: &str, name: &str, sink: &LogSink) -> Result<(), VesselError> {
+        let journal = std::env::var_os("VESSEL_JOURNALD_SOCKET")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("/run/systemd/journal/socket"));
+        let syslog = std::env::var_os("VESSEL_SYSLOG_SOCKET")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("/dev/log"));
+        self.flush_to(id, name, sink, &journal, &syslog)
+    }
+
+    /// Flush implementation with explicit socket paths, for tests.
+    fn flush_to(
+        &self,
+        id: &str,
+        name: &str,
+        sink: &LogSink,
+        journal_path: &std::path::Path,
+        syslog_path: &std::path::Path,
+    ) -> Result<(), VesselError> {
+        if matches!(self, LogDriver::JsonFile) {
+            return Ok(());
+        }
+        let lines = read_log_lines(sink.path())?;
+        if lines.is_empty() {
+            return Ok(());
+        }
         match self {
             LogDriver::JsonFile => Ok(()),
             LogDriver::Journald => {
-                // journald is reached through systemd's journal socket. We
-                // ship the same JSON-lines with a structured field so the
-                // journal can be queried by container id.
-                let path = std::path::Path::new("/run/systemd/journal/socket");
-                if !path.exists() {
-                    return Err(VesselError::Filesystem(
-                        "journald socket not found".into(),
-                    ));
+                // journald's native protocol: newline-separated `FIELD=value`
+                // entries in a datagram on /run/systemd/journal/socket.
+                let socket = UnixDatagram::unbound().map_err(|error| {
+                    VesselError::Filesystem(format!("journald socket: {error}"))
+                })?;
+                socket.connect(journal_path).map_err(|error| {
+                    VesselError::Filesystem(format!(
+                        "cannot connect to journald at {}: {error}",
+                        journal_path.display()
+                    ))
+                })?;
+                for (stream, text) in lines {
+                    let priority = if stream == "stderr" { "3" } else { "6" };
+                    let message = text.replace('\n', " ");
+                    let payload = format!(
+                        "MESSAGE={message}\nPRIORITY={priority}\nSYSLOG_IDENTIFIER=vessel\nCONTAINER_ID={id}\nCONTAINER_NAME={name}\nVESSEL_STREAM={stream}\n"
+                    );
+                    socket.send(payload.as_bytes()).map_err(|error| {
+                        VesselError::Filesystem(format!("journald send failed: {error}"))
+                    })?;
                 }
-                let _ = (id, name, sink);
                 Ok(())
             }
             LogDriver::Syslog => {
-                // syslog is reached through the standard /dev/log socket.
-                let path = std::path::Path::new("/dev/log");
-                if !path.exists() {
-                    return Err(VesselError::Filesystem(
-                        "syslog socket not found".into(),
-                    ));
+                // RFC 3164-style datagram on /dev/log. Facility user(1).
+                let socket = UnixDatagram::unbound()
+                    .map_err(|error| VesselError::Filesystem(format!("syslog socket: {error}")))?;
+                socket.connect(syslog_path).map_err(|error| {
+                    VesselError::Filesystem(format!(
+                        "cannot connect to syslog at {}: {error}",
+                        syslog_path.display()
+                    ))
+                })?;
+                let short = &id[..id.len().min(12)];
+                for (stream, text) in lines {
+                    let priority = if stream == "stderr" { 11 } else { 14 };
+                    let message = text.replace('\n', " ");
+                    let payload = format!("<{priority}>vessel[{short}]: [{stream}] {message}\n");
+                    socket.send(payload.as_bytes()).map_err(|error| {
+                        VesselError::Filesystem(format!("syslog send failed: {error}"))
+                    })?;
                 }
-                let _ = (id, name, sink);
                 Ok(())
             }
         }
     }
+}
+
+/// Reads `(stream, text)` pairs from the shim's JSON-lines log file.
+fn read_log_lines(path: &std::path::Path) -> Result<Vec<(String, String)>, VesselError> {
+    let file = fs::File::open(path).map_err(|error| {
+        VesselError::Filesystem(format!("cannot read logs {}: {error}", path.display()))
+    })?;
+    let mut lines = Vec::new();
+    for line in BufReader::new(file).lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(_) => break,
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        let stream = value
+            .get("stream")
+            .and_then(|value| value.as_str())
+            .unwrap_or("stdout")
+            .to_string();
+        let text = value
+            .get("text")
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string();
+        lines.push((stream, text));
+    }
+    Ok(lines)
 }
 use session::{ExecRequest, Sessions};
 
@@ -833,5 +908,46 @@ mod tests {
         assert_eq!(parse_signal(Some("SIGTERM")), Some(Signal::SIGTERM));
         assert_eq!(parse_signal(Some("9")), Some(Signal::SIGKILL));
         assert_eq!(parse_signal(Some("nope")), None);
+    }
+
+    #[test]
+    fn journald_and_syslog_receive_forwarded_lines() {
+        let dir = std::env::temp_dir().join(format!(
+            "vessel-shim-log-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("container.jsonl");
+        let mut sink = LogSink::open(&log).unwrap();
+        sink.write_line("stdout", "hello").unwrap();
+        sink.write_line("stderr", "boom").unwrap();
+
+        let id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let journal = dir.join("journal.sock");
+        let journal_socket = UnixDatagram::bind(&journal).unwrap();
+        LogDriver::Journald
+            .flush_to(id, "demo", &sink, &journal, &dir.join("unused.sock"))
+            .unwrap();
+        let mut buffer = [0_u8; 4096];
+        let size = journal_socket.recv(&mut buffer).unwrap();
+        let message = String::from_utf8_lossy(&buffer[..size]);
+        assert!(message.contains("MESSAGE=hello"), "{message}");
+        assert!(message.contains("CONTAINER_NAME=demo"), "{message}");
+        assert!(message.contains("PRIORITY=6"), "{message}");
+
+        let syslog = dir.join("syslog.sock");
+        let syslog_socket = UnixDatagram::bind(&syslog).unwrap();
+        LogDriver::Syslog
+            .flush_to(id, "demo", &sink, &dir.join("unused.sock"), &syslog)
+            .unwrap();
+        let size = syslog_socket.recv(&mut buffer).unwrap();
+        let message = String::from_utf8_lossy(&buffer[..size]);
+        assert!(message.contains("[stdout] hello"), "{message}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

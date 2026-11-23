@@ -237,7 +237,11 @@ fn parse_request(buf: &[u8]) -> Option<Request> {
         Some((p, q)) => (p.to_string(), parse_query(q)),
         None => (target.to_string(), BTreeMap::new()),
     };
-    Some(Request { method, path, query })
+    Some(Request {
+        method,
+        path,
+        query,
+    })
 }
 
 fn parse_query(qs: &str) -> BTreeMap<String, String> {
@@ -289,7 +293,9 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 fn read_all(stream: &mut TcpStream) -> Vec<u8> {
-    stream.set_read_timeout(Some(std::time::Duration::from_millis(500))).ok();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+        .ok();
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     loop {
@@ -343,10 +349,19 @@ fn handle_api(engine: &Engine, rootless: bool, req: &Request) -> (u16, serde_jso
         .collect();
     match (req.method.as_str(), segments.as_slice()) {
         ("GET", ["containers"]) => {
-            let all = req.query.get("all").map(|v| v == "1" || v == "true").unwrap_or(false);
+            let all = req
+                .query
+                .get("all")
+                .map(|v| v == "1" || v == "true")
+                .unwrap_or(false);
             let containers = match engine.list(all) {
                 Ok(list) => list,
-                Err(e) => return (500, json!({"error": {"code": "E_INTERNAL", "message": e.to_string(), "details": {}}})),
+                Err(e) => {
+                    return (
+                        500,
+                        json!({"error": {"code": "E_INTERNAL", "message": e.to_string(), "details": {}}}),
+                    )
+                }
             };
             let mut out = Vec::new();
             for c in containers {
@@ -363,51 +378,78 @@ fn handle_api(engine: &Engine, rootless: bool, req: &Request) -> (u16, serde_jso
             }
             (200, json!(out))
         }
-        ("GET", ["containers", id]) => {
-            match engine.inspect(id) {
-                Ok(c) => {
-                    let stats = collect_stats(&c, rootless);
-                    (200, json!({
+        ("GET", ["containers", id]) => match engine.inspect(id) {
+            Ok(c) => {
+                let stats = collect_stats(&c, rootless);
+                (
+                    200,
+                    json!({
                         "id": c.id,
                         "name": c.name,
                         "image": c.config.image,
                         "state": c.state,
                         "status": c.state.status.as_str(),
                         "stats": stats,
-                    }))
-                }
-                Err(e) => (404, json!({"error": {"code": "E_CONTAINER_NOT_FOUND", "message": e.to_string(), "details": {}}})),
+                    }),
+                )
             }
-        }
-        ("GET", ["containers", id, "stats"]) => {
-            match engine.inspect(id) {
-                Ok(c) => (200, json!(collect_stats(&c, rootless))),
-                Err(e) => (404, json!({"error": {"code": "E_CONTAINER_NOT_FOUND", "message": e.to_string(), "details": {}}})),
-            }
-        }
+            Err(e) => (
+                404,
+                json!({"error": {"code": "E_CONTAINER_NOT_FOUND", "message": e.to_string(), "details": {}}}),
+            ),
+        },
+        ("GET", ["containers", id, "stats"]) => match engine.inspect(id) {
+            Ok(c) => (200, json!(collect_stats(&c, rootless))),
+            Err(e) => (
+                404,
+                json!({"error": {"code": "E_CONTAINER_NOT_FOUND", "message": e.to_string(), "details": {}}}),
+            ),
+        },
         ("GET", ["events"]) => {
-            let since: u64 = req.query.get("since").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let since: u64 = req
+                .query
+                .get("since")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             let log = EventLog::open_for(rootless);
             match log.since(since) {
                 Ok(events) => (200, json!(events)),
-                Err(e) => (500, json!({"error": {"code": "E_INTERNAL", "message": e.to_string(), "details": {}}})),
+                Err(e) => (
+                    500,
+                    json!({"error": {"code": "E_INTERNAL", "message": e.to_string(), "details": {}}}),
+                ),
             }
         }
         ("POST", ["containers", id, action]) => {
-            let force = req.query.get("force").map(|v| v == "1" || v == "true").unwrap_or(false);
+            let force = req
+                .query
+                .get("force")
+                .map(|v| v == "1" || v == "true")
+                .unwrap_or(false);
             let result = match *action {
                 "start" => do_start(engine, id),
                 "stop" => do_stop(engine, id),
                 "kill" => do_kill(engine, id),
                 "remove" => do_remove(engine, id, force),
-                _ => return (400, json!({"error": {"code": "E_INVALID_ARGUMENT", "message": format!("unknown action {action}"), "details": {}}})),
+                _ => {
+                    return (
+                        400,
+                        json!({"error": {"code": "E_INVALID_ARGUMENT", "message": format!("unknown action {action}"), "details": {}}}),
+                    )
+                }
             };
             match result {
                 Ok(()) => (200, json!({"ok": true})),
-                Err(e) => (500, json!({"error": {"code": "E_INTERNAL", "message": e.to_string(), "details": {}}})),
+                Err(e) => (
+                    500,
+                    json!({"error": {"code": "E_INTERNAL", "message": e.to_string(), "details": {}}}),
+                ),
             }
         }
-        _ => (404, json!({"error": {"code": "E_NOT_FOUND", "message": "endpoint not found", "details": {}}})),
+        _ => (
+            404,
+            json!({"error": {"code": "E_NOT_FOUND", "message": "endpoint not found", "details": {}}}),
+        ),
     }
 }
 
@@ -449,11 +491,7 @@ fn collect_stats(container: &vessel_core::config::Container, rootless: bool) -> 
 }
 
 fn cgroup_number(dir: &Path, name: &str) -> Option<u64> {
-    fs::read_to_string(dir.join(name))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
+    fs::read_to_string(dir.join(name)).ok()?.trim().parse().ok()
 }
 
 fn cgroup_keyed(dir: &Path, name: &str, key: &str) -> Option<u64> {
@@ -469,7 +507,10 @@ fn cgroup_keyed(dir: &Path, name: &str, key: &str) -> Option<u64> {
 fn handle_connection(mut stream: TcpStream, engine: Arc<Engine>, rootless: bool) {
     let buf = read_all(&mut stream);
     let Some(req) = parse_request(&buf) else {
-        let _ = writeln!(stream, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = writeln!(
+            stream,
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
         return;
     };
     let path = req.path.clone();
@@ -487,10 +528,7 @@ fn handle_connection(mut stream: TcpStream, engine: Arc<Engine>, rootless: bool)
 }
 
 pub fn run(port: u16, rootless: bool) -> anyhow::Result<()> {
-    let listener = TcpListener::bind((
-        BIND_ADDR.parse::<std::net::Ipv4Addr>()?,
-        port,
-    ))?;
+    let listener = TcpListener::bind((BIND_ADDR.parse::<std::net::Ipv4Addr>()?, port))?;
     println!("vessel dashboard listening on http://{BIND_ADDR}:{port}",);
     let engine = Arc::new(Engine::open_for(rootless));
     for stream in listener.incoming() {

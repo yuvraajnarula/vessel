@@ -527,8 +527,7 @@ async fn route(
         }
         ("GET", ["readyz"]) => {
             // Readiness: the daemon can reach its store and the shim binary.
-            let ready = daemon_engine().list(true).is_ok()
-                && shim_binary().exists();
+            let ready = daemon_engine().list(true).is_ok() && shim_binary().exists();
             if ready {
                 http::send_json(stream, 200, &json!({"ok": true}))
                     .await

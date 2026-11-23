@@ -307,7 +307,32 @@ pub enum Commands {
     },
     /// Show a compact overview of the system: daemon status, container
     /// counts, resource totals, and an `attention` list with severities.
-    Overview {},
+    Overview {
+        /// Detail level: 0 (about 400 tokens), 1 (one line per container),
+        /// or 2 (full command map and guide pointers).
+        #[arg(long, value_name = "N", default_value_t = 0)]
+        depth: u8,
+    },
+    /// Embedded guide for agents and humans.
+    Guide {
+        /// Topic to look up (e.g. quickstart, container, network, policy).
+        topic: Option<String>,
+
+        /// Output format.
+        #[arg(long, value_name = "FORMAT", default_value = "md")]
+        format: String,
+    },
+    /// Print the full command tree with flags, types and mutation markers.
+    #[command(name = "commands")]
+    CommandList {},
+    /// Print the JSON Schema for a command's `--json` output.
+    Schema {
+        /// Command name (for example `ps`, `inspect`, `overview`).
+        #[arg(default_value = "overview")]
+        command: String,
+    },
+    /// Explain a stable error code: cause, usual fix and an example.
+    Explain { code: String },
     /// Show one container's configuration and state.
     Inspect { container: String },
     /// Remove one or more stopped containers.
@@ -704,8 +729,11 @@ pub enum DaemonCommands {
 
 #[derive(Subcommand)]
 pub enum PolicyCommands {
-    /// Show the effective policy for the current user.
+    /// Show the effective policy for the current user or another uid.
     Show {
+        /// User to inspect: `me` (default) or a numeric uid.
+        #[arg(long = "as", value_name = "UID")]
+        as_uid: Option<String>,
         /// Output as JSON.
         #[arg(long)]
         json: bool,

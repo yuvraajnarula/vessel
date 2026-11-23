@@ -20,7 +20,13 @@ pub fn rootless_cgroup_root() -> PathBuf {
 }
 
 /// Returns the cgroup root based on rootless mode.
+/// Returns the cgroup root based on rootless mode. `VESSEL_CGROUP_ROOT`
+/// isolates test runs (and developer experiments) from the real Vessel
+/// subtree, including containers started by a production daemon.
 pub fn cgroup_root_for(rootless: bool) -> PathBuf {
+    if let Some(root) = env::var_os("VESSEL_CGROUP_ROOT") {
+        return PathBuf::from(root);
+    }
     if rootless {
         rootless_cgroup_root()
     } else {

@@ -385,7 +385,10 @@ impl ImageStore {
     /// Deletes layer snapshots that no remaining image record references. Two
     /// images can share a base chain, so deleting every layer of a removed
     /// record would corrupt the other image.
-    pub fn remove_unreferenced_layers(&self, candidates: &[LayerRecord]) -> Result<(), VesselError> {
+    pub fn remove_unreferenced_layers(
+        &self,
+        candidates: &[LayerRecord],
+    ) -> Result<(), VesselError> {
         let referenced: BTreeSet<String> = self
             .all_records()?
             .into_iter()

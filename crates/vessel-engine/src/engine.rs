@@ -48,7 +48,7 @@ use vessel_core::units::parse_size;
 use vessel_core::{id, name};
 use vessel_image::config::RegistryConfig;
 use vessel_image::pull::{effective_command, ensure_layers, merged_env};
-use vessel_image::signing::{read_signature, signature_exists, verify_signature, VerifyingKey};
+use vessel_image::signing::verify_signature;
 use vessel_image::store::ImageConfig;
 use vessel_image::ImageStore;
 use vessel_runtime::cgroup::{self, Cgroup};
@@ -549,6 +549,9 @@ pub struct Overview {
     pub counts: ContainerCounts,
     pub resources: ResourceTotals,
     pub attention: Vec<Attention>,
+    /// One entry per container at depth >= 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub containers: Vec<Container>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -583,6 +586,7 @@ pub struct Attention {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Severity {
     Info,
     Warn,
@@ -657,6 +661,18 @@ impl Engine {
             validate_hostname(hostname)?;
         }
 
+        let registry_config = RegistryConfig::load().unwrap_or_default();
+        let policy_config = PolicyConfig::load().unwrap_or_default();
+        if (policy_config.require_digest_pinned
+            || registry_config.require_digest_pinned.unwrap_or(false))
+            && !options.image.contains('@')
+        {
+            return Err(VesselError::PolicyDenied(format!(
+                "image {:?} is not digest-pinned; use image@sha256:...",
+                options.image
+            )));
+        }
+
         // Use rootless store if requested
         let store = if options.rootless.unwrap_or(false) {
             ContainerStore::open_rootless()
@@ -686,24 +702,34 @@ impl Engine {
             Some(Ok(store)) => match store.resolve(&options.image) {
                 Ok(image) => {
                     // 14.4 Image trust: verify the detached ed25519 signature
-                    // when the policy requires signed images.
-                    let config = RegistryConfig::load().unwrap_or_default();
-                    if config.require_signed_images.unwrap_or(false) {
-                        let trusted_keys: Vec<String> = config
-                            .trusted_keys
-                            .values()
-                            .flatten()
-                            .cloned()
-                            .collect();
-                        if let Err(error) = verify_signature(
-                            store.root(),
-                            &image.manifest_digest,
-                            &trusted_keys,
-                        ) {
-                            return Err(VesselError::RegistryAuth(format!(
-                                "image {}: {error}",
-                                options.image
-                            )));
+                    // or the configured external verifier when the policy
+                    // requires signed images.
+                    let require_signed = registry_config.require_signed_images.unwrap_or(false)
+                        || policy_config.require_signed_images;
+                    if require_signed {
+                        if let Some(verifier) = &registry_config.signature_verifier {
+                            vessel_image::trust::verify_external(
+                                verifier,
+                                &options.image,
+                                &image.manifest_digest,
+                            )?;
+                        } else {
+                            let trusted_keys: Vec<String> = registry_config
+                                .trusted_keys
+                                .values()
+                                .flatten()
+                                .cloned()
+                                .collect();
+                            if let Err(error) = verify_signature(
+                                store.root(),
+                                &image.manifest_digest,
+                                &trusted_keys,
+                            ) {
+                                return Err(VesselError::RegistryAuth(format!(
+                                    "image {}: {error}",
+                                    options.image
+                                )));
+                            }
                         }
                     }
                     Some(image)
@@ -738,41 +764,6 @@ impl Engine {
                     let config = RegistryConfig::load().unwrap_or_default();
                     let _layers =
                         ensure_layers(image_store, &options.image, &config, &image.layers, &None)?;
-                }
-                // Signature verification: if policy requires signed images, verify
-                // the manifest signature against a trusted key before starting.
-                if PolicyConfig::load()
-                    .unwrap_or_default()
-                    .require_signed_images
-                {
-                    if let Some(image_store) = image_store.as_ref().and_then(|s| s.as_ref().ok()) {
-                        if signature_exists(image_store.root(), &image.manifest_digest) {
-                            let sig = read_signature(image_store.root(), &image.manifest_digest)?;
-                            let config = RegistryConfig::load().unwrap_or_default();
-                            let reference =
-                                vessel_image::reference::normalize_reference(&options.image)?;
-                            let trusted_keys = config.trusted_keys(reference.registry());
-                            let verified = trusted_keys.iter().any(|pem| {
-                                VerifyingKey::from_pem(pem)
-                                    .ok()
-                                    .and_then(|vk| {
-                                        vk.verify(image.manifest_digest.as_bytes(), &sig).ok()
-                                    })
-                                    .is_some()
-                            });
-                            if !verified {
-                                return Err(VesselError::RegistryAuth(format!(
-                                    "image {} has no valid signature from a trusted key",
-                                    image.reference
-                                )));
-                            }
-                        } else {
-                            return Err(VesselError::RegistryAuth(format!(
-                                "image {} is not signed; require_signed_images is set",
-                                image.reference
-                            )));
-                        }
-                    }
                 }
                 let merged = paths::overlay_merged_for(&id, rootless);
                 let command = effective_command(
@@ -1317,7 +1308,7 @@ impl Engine {
     /// Returns a compact overview of the system: daemon status, container
     /// counts, resource totals, and an `attention` list with severities.
     /// Used by `vessel overview` (phase 15.7).
-    pub fn overview(&self) -> Result<Overview, VesselError> {
+    pub fn overview(&self, include_containers: bool) -> Result<Overview, VesselError> {
         let containers = self.list(true)?;
         let mut running = 0;
         let mut exited = 0;
@@ -1359,6 +1350,32 @@ impl Engine {
             });
         }
 
+        let mut memory_limit_bytes = 0_u64;
+        let mut memory_usage_bytes = 0_u64;
+        let mut pids_current = 0_u64;
+        let mut pids_limit = 0_u64;
+        let cgroup_root = paths::cgroup_root_for(self.store.rootless());
+        for container in &containers {
+            if let Some(limit) = container.config.limits.memory_max {
+                memory_limit_bytes = memory_limit_bytes.saturating_add(limit);
+            }
+            if let Some(limit) = container.config.limits.pids_max {
+                pids_limit = pids_limit.saturating_add(limit);
+            }
+            if container.state.status != ContainerStatus::Running {
+                continue;
+            }
+            let cgroup = cgroup_root.join(&container.id);
+            if let Ok(value) = fs::read_to_string(cgroup.join("memory.current")) {
+                memory_usage_bytes =
+                    memory_usage_bytes.saturating_add(value.trim().parse::<u64>().unwrap_or(0));
+            }
+            if let Ok(value) = fs::read_to_string(cgroup.join("pids.current")) {
+                pids_current =
+                    pids_current.saturating_add(value.trim().parse::<u64>().unwrap_or(0));
+            }
+        }
+
         Ok(Overview {
             daemon: DaemonOverview {
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -1372,8 +1389,18 @@ impl Engine {
                 checkpointed,
                 created,
             },
-            resources: ResourceTotals::default(),
+            resources: ResourceTotals {
+                memory_limit_bytes,
+                memory_usage_bytes,
+                pids_current,
+                pids_limit,
+            },
             attention,
+            containers: if include_containers {
+                containers
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -3146,14 +3173,17 @@ mod tests {
         assert!(bundle.join("config.json").is_file());
         assert!(bundle.join("state.json").is_file());
         assert!(bundle.join("rootfs/hello.txt").is_file());
-        let state: ContainerState = serde_json::from_slice(
-            &std::fs::read(bundle.join("state.json")).unwrap(),
-        )
-        .unwrap();
+        let state: ContainerState =
+            serde_json::from_slice(&std::fs::read(bundle.join("state.json")).unwrap()).unwrap();
         assert_eq!(state.status, ContainerStatus::Checkpointed);
 
         let restored = engine
-            .restore(&bundle, RestoreOptions { name: Some("restored".into()) })
+            .restore(
+                &bundle,
+                RestoreOptions {
+                    name: Some("restored".into()),
+                },
+            )
             .unwrap();
         assert_eq!(restored.name, "restored");
         assert_ne!(restored.id, id);

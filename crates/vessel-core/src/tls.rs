@@ -7,9 +7,9 @@
 //!
 //! The TLS setup is opt-in: the default unix socket is unchanged.
 
+use crate::error::VesselError;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use crate::error::VesselError;
 
 /// TLS configuration for the daemon's remote API.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -50,18 +50,13 @@ impl TlsConfig {
             ))
         })?;
         serde_json::from_slice(&bytes).map_err(|error| {
-            VesselError::InvalidArgument(format!(
-                "invalid TLS config {}: {error}",
-                path.display()
-            ))
+            VesselError::InvalidArgument(format!("invalid TLS config {}: {error}", path.display()))
         })
     }
 
     fn config_path() -> PathBuf {
         std::env::var("VESSEL_CONFIG")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| {
-                std::path::PathBuf::from("/etc/vessel/tls.json")
-            })
+            .unwrap_or_else(|_| std::path::PathBuf::from("/etc/vessel/tls.json"))
     }
 }

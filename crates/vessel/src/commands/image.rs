@@ -9,7 +9,7 @@ use vessel_image::archive::{
 };
 use vessel_image::pull::{pull, PullOptions};
 use vessel_image::store::ImageStore;
-use vessel_image::RegistryConfig;
+use vessel_image::{trust, RegistryConfig};
 
 pub fn list(digests: bool, json_output: bool) -> Result<()> {
     let store = ImageStore::open_default()?;
@@ -336,16 +336,23 @@ pub fn execute_pull(
         ImageStore::open_default()?
     };
     let config = RegistryConfig::load()?;
+    let policy = vessel_core::policy::PolicyConfig::load().unwrap_or_default();
 
     // 14.4 Image trust: refuse images whose reference is not pinned to a
-    // digest when the policy requires signed images. Tagged references are
-    // mutable and can be re-pointed at an attacker-controlled manifest.
+    // digest when the policy requires signed or pinned images. Tagged
+    // references are mutable and can be re-pointed at an attacker-controlled
+    // manifest.
     let reference = image;
-    if config.require_signed_images.unwrap_or(false) && !reference.contains('@') {
-        anyhow::bail!(
-            "image {reference:?} is not digest-pinned; use @sha256:... or set \
-             require_signed_images=false in the registry config"
-        );
+    let require_digest = policy.require_digest_pinned
+        || config.require_digest_pinned.unwrap_or(false)
+        || config.require_signed_images.unwrap_or(false)
+        || policy.require_signed_images;
+    if require_digest && !reference.contains('@') {
+        return Err(vessel_core::VesselError::PolicyDenied(format!(
+            "image {reference:?} is not digest-pinned; use @sha256:... or \
+             disable require_digest_pinned/require_signed_images"
+        ))
+        .into());
     }
 
     let options = PullOptions {
@@ -358,6 +365,21 @@ pub fn execute_pull(
 
     let result = pull(&store, &options)?;
 
+    // External signature verification (for example cosign). The detached
+    // ed25519 path remains available when no verifier is configured.
+    if policy.require_signed_images || options.config.require_signed_images.unwrap_or(false) {
+        if let Some(verifier) = &options.config.signature_verifier {
+            trust::verify_external(verifier, reference, &result.image.manifest_digest)?;
+        }
+    }
+
+    // Optional external vulnerability scanner (14.4). Vessel never embeds a
+    // scanner; it runs the configured command and can block the image.
+    let scan = match &options.config.scanner {
+        Some(scanner) => trust::run_scanner(scanner, reference, &result.image.manifest_digest)?,
+        None => None,
+    };
+
     if json_output {
         let output = json!({
             "reference": result.image.reference,
@@ -367,6 +389,7 @@ pub fn execute_pull(
             "size": result.image.size,
             "downloaded_layers": result.downloaded_layers,
             "reused_layers": result.reused_layers,
+            "scan": scan,
         });
         println!("{}", serde_json::to_string(&output)?);
     } else {

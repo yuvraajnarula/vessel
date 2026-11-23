@@ -1,7 +1,8 @@
-.PHONY: all build release test test-unit test-e2e test-root test-daemon test-persist test-images test-compat install-user lint fmt fmt-check clippy doctor baseline clean deny audit bundle
+.PHONY: all build release test test-unit test-e2e test-root test-daemon test-persist test-images test-compat test-fault soak install-user lint fmt fmt-check clippy doctor baseline clean deny audit bundle
 
 CARGO ?= cargo
 VESSEL_TEST_ROOT ?= /var/lib/vessel-test
+VESSEL_CGROUP_ROOT ?= /sys/fs/cgroup/vessel-test
 VESSEL_OCI_BIN ?= $(CURDIR)/target/debug/vessel-oci
 VESSELD_BIN ?= $(CURDIR)/target/debug/vesseld
 VESSEL_SHIM_BIN ?= $(CURDIR)/target/debug/vessel-shim
@@ -35,26 +36,37 @@ test-e2e: build
 # Root-only tests. They never touch the developer's real Vessel state.
 # This is the only target allowed to need root (AGENTS.md).
 test-root: build
-	sudo -E env VESSEL_ROOT=$(VESSEL_TEST_ROOT) PATH="$(PATH)" $(CARGO) test -- --ignored --test-threads=1
-	sudo -E env VESSEL_ROOT=$(VESSEL_TEST_ROOT) PATH="$(PATH)" VESSEL_BIN=$(CURDIR)/target/debug/vessel bash tests/security/run.sh
-	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_OCI_BIN=$(VESSEL_OCI_BIN) PATH="$(PATH)" bash tests/oci/run.sh
-	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_BIN=$(CURDIR)/target/debug/vessel VESSELD_BIN=$(VESSELD_BIN) VESSEL_SHIM_BIN=$(VESSEL_SHIM_BIN) PATH="$(PATH)" bash tests/daemon/run.sh
+	sudo -E env VESSEL_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) PATH="$(PATH)" $(CARGO) test -- --ignored --test-threads=1
+	sudo -E env VESSEL_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) PATH="$(PATH)" VESSEL_BIN=$(CURDIR)/target/debug/vessel bash tests/security/run.sh
+	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) VESSEL_OCI_BIN=$(VESSEL_OCI_BIN) PATH="$(PATH)" bash tests/oci/run.sh
+	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) VESSEL_BIN=$(CURDIR)/target/debug/vessel VESSELD_BIN=$(VESSELD_BIN) VESSEL_SHIM_BIN=$(VESSEL_SHIM_BIN) PATH="$(PATH)" bash tests/daemon/run.sh
+	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) VESSEL_BIN=$(CURDIR)/target/debug/vessel VESSELD_BIN=$(VESSELD_BIN) VESSEL_SHIM_BIN=$(VESSEL_SHIM_BIN) PATH="$(PATH)" bash tests/fault/run.sh
 
 # Phase 5 daemon/shim checks only (root, isolated data root).
 test-daemon: build
-	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_BIN=$(CURDIR)/target/debug/vessel VESSELD_BIN=$(VESSELD_BIN) VESSEL_SHIM_BIN=$(VESSEL_SHIM_BIN) PATH="$(PATH)" bash tests/daemon/run.sh
+	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) VESSEL_BIN=$(CURDIR)/target/debug/vessel VESSELD_BIN=$(VESSELD_BIN) VESSEL_SHIM_BIN=$(VESSEL_SHIM_BIN) PATH="$(PATH)" bash tests/daemon/run.sh
 
 # Phase 5.9 unattended persistence check (root, isolated). Waits 60 seconds by
 # default; `VESSEL_PERSIST_SECONDS=600 make test-persist` reproduces the
 # 10-minute acceptance run.
 test-persist: build
-	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_PERSIST_SECONDS=$(VESSEL_PERSIST_SECONDS) VESSEL_BIN=$(CURDIR)/target/debug/vessel VESSELD_BIN=$(VESSELD_BIN) VESSEL_SHIM_BIN=$(VESSEL_SHIM_BIN) PATH="$(PATH)" bash tests/daemon/persistence.sh
+	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) VESSEL_PERSIST_SECONDS=$(VESSEL_PERSIST_SECONDS) VESSEL_BIN=$(CURDIR)/target/debug/vessel VESSELD_BIN=$(VESSELD_BIN) VESSEL_SHIM_BIN=$(VESSEL_SHIM_BIN) PATH="$(PATH)" bash tests/daemon/persistence.sh
+
+# Phase 14.7 fault injection (root, isolated): disk pressure, injected write
+# failures, slow writes, daemon/shim SIGKILL and OOM.
+test-fault: build
+	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) VESSEL_BIN=$(CURDIR)/target/debug/vessel VESSELD_BIN=$(VESSELD_BIN) VESSEL_SHIM_BIN=$(VESSEL_SHIM_BIN) PATH="$(PATH)" bash tests/fault/run.sh
+
+# Phase 14.7 churn soak (root, isolated): fd and RSS growth thresholds.
+# `SOAK_SECONDS=86400 make soak` is the nightly run.
+soak: build
+	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) VESSEL_BIN=$(CURDIR)/target/debug/vessel VESSELD_BIN=$(VESSELD_BIN) VESSEL_SHIM_BIN=$(VESSEL_SHIM_BIN) SOAK_SECONDS=$(SOAK_SECONDS) MAX_RSS_GROWTH_KB=$(MAX_RSS_GROWTH_KB) MAX_FD_GROWTH=$(MAX_FD_GROWTH) PATH="$(PATH)" bash scripts/soak.sh
 
 # Network-dependent phase 4 acceptance suite. Root-only and isolated from the
 # developer's Vessel state. Not part of test-root because it pulls from a
 # registry; run it explicitly with `make test-images`.
 test-images: build
-	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) PATH="$(PATH)" VESSEL_BIN=$(CURDIR)/target/debug/vessel bash tests/images/run.sh
+	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) PATH="$(PATH)" VESSEL_BIN=$(CURDIR)/target/debug/vessel bash tests/images/run.sh
 
 # Phase 11 Docker-compatibility gateway conformance. Uses an isolated data root
 # and socket; needs root to actually create containers.

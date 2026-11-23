@@ -421,8 +421,24 @@ fn dispatch(cli: Cli) -> Result<i32> {
             commands::ps::execute(all, &filter, json)?;
             Ok(0)
         }
-        Commands::Overview {} => {
-            commands::overview::execute(json)?;
+        Commands::Overview { depth } => {
+            commands::overview::execute(depth, json)?;
+            Ok(0)
+        }
+        Commands::Guide { topic, format } => {
+            commands::guide::execute(topic.as_deref(), &format, json)?;
+            Ok(0)
+        }
+        Commands::CommandList {} => {
+            commands::meta::commands(json)?;
+            Ok(0)
+        }
+        Commands::Schema { command } => {
+            commands::meta::schema(&command, json)?;
+            Ok(0)
+        }
+        Commands::Explain { code } => {
+            commands::meta::explain(&code, json)?;
             Ok(0)
         }
         Commands::Inspect { container } => {
@@ -930,14 +946,19 @@ fn error_info(error: &anyhow::Error) -> (&'static str, i32) {
 }
 
 fn report_error(error: &anyhow::Error, code: &str, json_output: bool) {
+    let explanation = vessel_core::explain::explain(code);
     if json_output {
-        let payload = json!({
+        let mut payload = json!({
             "error": {
                 "code": code,
                 "message": format!("{error:#}"),
                 "details": {}
             }
         });
+        if let Some(explanation) = explanation {
+            payload["error"]["hint"] = json!(explanation.fix);
+            payload["error"]["next_steps"] = json!([explanation.example]);
+        }
         match serde_json::to_string(&payload) {
             Ok(text) => println!("{text}"),
             Err(serialization_error) => {
@@ -946,6 +967,10 @@ fn report_error(error: &anyhow::Error, code: &str, json_output: bool) {
         }
     } else {
         eprintln!("vessel: {code}: {error:#}");
+        if let Some(explanation) = explanation {
+            eprintln!("hint: {}", explanation.fix);
+            eprintln!("example: {}", explanation.example);
+        }
     }
 }
 

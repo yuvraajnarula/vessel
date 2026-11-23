@@ -358,7 +358,27 @@ fn write_json<T: Serialize>(directory: &Path, file: &str, value: &T) -> Result<(
     atomic_write(directory, file, &bytes)
 }
 
+/// Env-gated fault injection for the 14.7 failure suite. It is inert unless
+/// the test harness sets one of these variables:
+///
+/// - `VESSEL_FAULT_IO_DELAY_MS`: sleep before every state write (slow disk).
+/// - `VESSEL_FAULT_WRITE_FAIL`: fail the write with `E_DISK_FULL`.
+fn fault_injection() -> Result<(), VesselError> {
+    if let Ok(value) = std::env::var("VESSEL_FAULT_IO_DELAY_MS") {
+        if let Ok(millis) = value.parse::<u64>() {
+            std::thread::sleep(std::time::Duration::from_millis(millis));
+        }
+    }
+    if std::env::var("VESSEL_FAULT_WRITE_FAIL").is_ok() {
+        return Err(VesselError::DiskFull(
+            "fault injection: simulated write failure".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn atomic_write(directory: &Path, file: &str, bytes: &[u8]) -> Result<(), VesselError> {
+    fault_injection()?;
     let temporary = directory.join(format!(
         ".{file}.tmp.{}.{}",
         std::process::id(),
@@ -579,6 +599,83 @@ mod tests {
             .create(&config(&"d".repeat(64), "real"), &ContainerState::created())
             .unwrap();
         assert_eq!(store.list().unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn corrupt_state_is_skipped_but_other_records_survive() {
+        let (store, root) = temp_store();
+        let good = "e".repeat(64);
+        let bad = "f".repeat(64);
+        store
+            .create(&config(&good, "good"), &ContainerState::created())
+            .unwrap();
+        store
+            .create(&config(&bad, "bad"), &ContainerState::created())
+            .unwrap();
+        fs::write(root.join(&bad).join("state.json"), b"{not json").unwrap();
+        let containers = store.list().unwrap();
+        assert_eq!(containers.len(), 1);
+        assert_eq!(containers[0].id, good);
+        assert!(store.find(&bad).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn random_state_versions_migrate_and_round_trip() {
+        let (store, root) = temp_store();
+        let id = "1".repeat(64);
+        store
+            .create(&config(&id, "property"), &ContainerState::created())
+            .unwrap();
+
+        // Deterministic xorshift values keep the test reproducible.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        for _ in 0..128 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let version = (seed % 2) as u32; // 0 (legacy) or 1 (current)
+            let status = match seed % 5 {
+                0 => ContainerStatus::Created,
+                1 => ContainerStatus::Running,
+                2 => ContainerStatus::Exited,
+                3 => ContainerStatus::Dead,
+                _ => ContainerStatus::Checkpointed,
+            };
+            let state = ContainerState {
+                schema_version: version,
+                status,
+                pid: Some((seed % 65_535) as i32),
+                exit_code: Some((seed % 256) as i32),
+                signal: Some(9),
+                oom_killed: seed & 1 == 1,
+                reason: Some("exited".into()),
+                reason_detail: Some("property".into()),
+                started_at: Some(seed % 1_000_000),
+                finished_at: Some(seed % 1_000_000),
+                restart_count: (seed % 7) as u32,
+                error_code: None,
+                ..ContainerState::created()
+            };
+            store.update_state(&id, &state).unwrap();
+            let loaded = store.find(&id).unwrap();
+            assert_eq!(loaded.state.schema_version, 1);
+            assert_eq!(loaded.state.exit_code, state.exit_code);
+            assert_eq!(loaded.state.signal, state.signal);
+            assert_eq!(loaded.state.oom_killed, state.oom_killed);
+            assert_eq!(loaded.state.restart_count, state.restart_count);
+            assert_eq!(loaded.state.status, state.status);
+        }
+
+        // A future schema is refused rather than silently downgraded: the
+        // record is skipped by `list` (and therefore not found), not mistaken
+        // for a current record.
+        let mut future = ContainerState::created();
+        future.schema_version = 99;
+        store.update_state(&id, &future).unwrap();
+        let error = store.find(&id).unwrap_err();
+        assert_eq!(error.code(), "E_CONTAINER_NOT_FOUND");
         fs::remove_dir_all(root).unwrap();
     }
 }

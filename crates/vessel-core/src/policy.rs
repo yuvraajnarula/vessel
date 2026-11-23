@@ -91,6 +91,15 @@ pub struct Profile {
     /// Allowed device paths.
     #[serde(default)]
     pub allowed_devices: Vec<String>,
+    /// Allowed remote repository patterns for `--github` (for example
+    /// `github.com/me/*`). Empty means public repositories only; private
+    /// repositories require an explicit matching entry.
+    #[serde(default)]
+    pub allowed_repos: Vec<String>,
+    /// Egress hosts allowed for remote runs. Empty applies the default
+    /// registry/git allowlist; `*` allows everything (admin only).
+    #[serde(default)]
+    pub allowed_egress: Vec<String>,
 }
 
 impl Profile {
@@ -111,6 +120,8 @@ impl Profile {
             max_pids: None,
             max_containers: None,
             allowed_devices: vec!["*".to_string()],
+            allowed_repos: vec!["*".to_string()],
+            allowed_egress: vec!["*".to_string()],
         }
     }
 
@@ -152,6 +163,12 @@ impl Profile {
             max_pids: None,
             max_containers: None,
             allowed_devices: vec![],
+            allowed_repos: vec![],
+            allowed_egress: vec![
+                "docker.io".to_string(),
+                "ghcr.io".to_string(),
+                "github.com".to_string(),
+            ],
         }
     }
 
@@ -172,6 +189,12 @@ impl Profile {
             max_pids: Some(100),
             max_containers: Some(10),
             allowed_devices: vec![],
+            allowed_repos: vec![],
+            allowed_egress: vec![
+                "docker.io".to_string(),
+                "ghcr.io".to_string(),
+                "github.com".to_string(),
+            ],
         }
     }
 
@@ -192,6 +215,8 @@ impl Profile {
             max_pids: Some(10),
             max_containers: Some(1),
             allowed_devices: vec![],
+            allowed_repos: vec![],
+            allowed_egress: vec![],
         }
     }
 }
@@ -213,6 +238,9 @@ pub struct PolicyConfig {
     /// Require valid image signatures before starting containers.
     #[serde(default)]
     pub require_signed_images: bool,
+    /// Require digest-pinned image references (`image@sha256:...`).
+    #[serde(default)]
+    pub require_digest_pinned: bool,
 }
 
 impl PolicyConfig {
