@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod build;
 pub mod commit;
 pub mod cp;
@@ -10,6 +11,7 @@ pub mod guide;
 pub mod image;
 pub mod inspect;
 pub mod login;
+pub mod mcp;
 pub mod meta;
 pub mod network;
 pub mod observe;

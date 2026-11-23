@@ -441,6 +441,16 @@ fn dispatch(cli: Cli) -> Result<i32> {
             commands::meta::explain(&code, json)?;
             Ok(0)
         }
+        Commands::Mcp { print_config } => {
+            if print_config {
+                commands::mcp::print_config()?;
+            }
+            Ok(0)
+        }
+        Commands::Agent { install } => {
+            commands::agent::install(install.as_deref())?;
+            Ok(0)
+        }
         Commands::Inspect { container } => {
             commands::inspect::execute(&container, json)?;
             Ok(0)

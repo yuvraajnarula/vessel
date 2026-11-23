@@ -481,6 +481,13 @@ async fn route(
         ("GET", ["v1", "containers", selector, "context"]) => {
             container_context(stream, request, selector).await
         }
+        ("GET", ["v1", "overview"]) => {
+            let depth = request.query_u64("depth").unwrap_or(0).min(2) as u8;
+            let overview = daemon_engine().overview(depth >= 1)?;
+            http::send_json(stream, 200, &overview)
+                .await
+                .map_err(VesselError::Io)
+        }
         ("DELETE", ["v1", "containers", selector]) => {
             let force = request.query_bool("force");
             daemon_engine().remove(selector, force)?;

@@ -333,6 +333,18 @@ pub enum Commands {
     },
     /// Explain a stable error code: cause, usual fix and an example.
     Explain { code: String },
+    /// Print ready-to-paste MCP client configuration for `vessel-mcp`.
+    Mcp {
+        /// Print MCP client config to stdout.
+        #[arg(long)]
+        print_config: bool,
+    },
+    /// Install or print agent integration files (skill, AGENTS.md snippet, MCP config).
+    Agent {
+        /// Target to write or print: `claude-code`, `agents-md` or `mcp`.
+        #[arg(value_name = "TARGET")]
+        install: Option<String>,
+    },
     /// Show one container's configuration and state.
     Inspect { container: String },
     /// Remove one or more stopped containers.
