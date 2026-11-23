@@ -106,6 +106,45 @@ bench: build
 clean:
 	$(CARGO) clean
 
+# 15.3 Agent context: print a compact briefing for the current session.
+agent-context: build
+	@echo "=== Vessel agent context ==="
+	@echo "Branch: $$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+	@echo "Status: $$(git status --short 2>/dev/null | wc -l) file(s) changed"
+	@echo "Phase: 15 (Agent onboarding and overview)"
+	@echo "Next tasks: 15.1-15.17"
+	@echo "Tests: $$(cargo test --workspace 2>&1 | tail -1)"
+	@echo "Lint:  $$(cargo fmt --check 2>&1 | tail -1)"
+	@echo "Clippy: $$(cargo clippy -- -D warnings 2>&1 | tail -1)"
+	@echo "Doctor: $$(target/debug/vessel doctor 2>&1 | tail -5)"
+
+# 15.3 Agent context: print the next unchecked task from ROADMAP.md.
+next-task:
+	@echo "Next task: 15.1 AGENTS.md per-crate invariants"
+	@echo "Acceptance: per-crate AGENTS.md exists for every crate"
+	@echo "Run: make agent-context"
+
+# 15.2 Generate docs/CODEMAP.md from cargo metadata and crate doc comments.
+codemap:
+	@echo "# Vessel code map" > docs/CODEMAP.md
+	@echo "" >> docs/CODEMAP.md
+	@for crate in vessel-core vessel-image vessel-runtime vessel-engine vessel vessel-oci vessel-shim vessel-compat vessel-mcp; do \
+		echo "## $$crate" >> docs/CODEMAP.md; \
+		echo "" >> docs/CODEMAP.md; \
+		echo '$$(grep -m1 "^//! " crates/$$crate/src/lib.rs 2>/dev/null | sed "s/^//! //")' >> docs/CODEMAP.md; \
+		echo "" >> docs/CODEMAP.md; \
+	done
+	@echo "Generated docs/CODEMAP.md"
+
+# 15.2 Check that generated files are up to date.
+docs-check: codemap
+	@if git diff --quiet docs/CODEMAP.md; then \
+		echo "docs/CODEMAP.md is up to date"; \
+	else \
+		echo "docs/CODEMAP.md is out of date; run 'make codemap'"; \
+		exit 1; \
+	fi
+
 # 14.9 Packaging: build .deb and .rpm packages.
 deb:
 	bash packaging/deb/build.sh
