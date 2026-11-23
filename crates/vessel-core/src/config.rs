@@ -642,6 +642,12 @@ pub struct ContainerConfig {
     /// Container log driver. `None` means the default `json-file`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_driver: Option<String>,
+    /// Signal to send on stop (default SIGTERM).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_signal: Option<String>,
+    /// Seconds to wait after the stop signal before SIGKILL (default 10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_timeout: Option<u64>,
     /// Agent/user metadata, filterable in `ps`, `events` and `logs`.
     #[serde(default)]
     pub labels: BTreeMap<String, String>,

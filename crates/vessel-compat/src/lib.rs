@@ -2503,6 +2503,13 @@ fn parse_create_body(
             .and_then(|o| o.get("Type"))
             .and_then(|v| v.as_str())
             .map(String::from),
+        stop_signal: host_config
+            .get("StopSignal")
+            .and_then(|v| v.as_str())
+            .map(String::from),
+        stop_timeout: host_config
+            .get("StopTimeout")
+            .and_then(|v| v.as_u64()),
     };
 
     if let Some(name) = &options.name {

@@ -164,6 +164,12 @@ pub struct RunOptions {
     /// Container log driver. `None` means the default `json-file`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_driver: Option<String>,
+    /// Signal to send on stop (default SIGTERM).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_signal: Option<String>,
+    /// Seconds to wait after the stop signal before SIGKILL (default 10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_timeout: Option<u64>,
 }
 
 pub struct Engine {
@@ -830,6 +836,8 @@ impl Engine {
             dns_search: options.dns_search.clone(),
             health: options.health.clone(),
             log_driver: options.log_driver.clone(),
+            stop_signal: options.stop_signal.clone(),
+            stop_timeout: options.stop_timeout,
             overlay_lowerdir,
             creator_uid: options.principal.as_ref().map(|p| p.uid),
             creator_gid: options.principal.as_ref().map(|p| p.gid),
@@ -2827,6 +2835,8 @@ mod tests {
             dns_search: Vec::new(),
             health: None,
             log_driver: None,
+            stop_signal: None,
+            stop_timeout: None,
             creator_uid: None,
             creator_gid: None,
             rootless: None,

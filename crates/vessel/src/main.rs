@@ -108,6 +108,8 @@ fn dispatch(cli: Cli) -> Result<i32> {
             health_start_period,
             command,
             log_driver,
+            stop_signal,
+            stop_timeout,
         } => {
             let limits = parse_limits(
                 memory.as_deref(),
@@ -182,6 +184,8 @@ fn dispatch(cli: Cli) -> Result<i32> {
                 &health_start_period,
                 rootless,
                 log_driver,
+                stop_signal,
+                stop_timeout,
                 json,
             )?)
         }

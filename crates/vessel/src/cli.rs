@@ -174,6 +174,14 @@ pub enum Commands {
         #[arg(long = "log-driver", value_name = "DRIVER")]
         log_driver: Option<String>,
 
+        /// Signal to send on stop (default SIGTERM).
+        #[arg(long = "stop-signal", value_name = "SIGNAL")]
+        stop_signal: Option<String>,
+
+        /// Seconds to wait after the stop signal before SIGKILL (default 10).
+        #[arg(long = "stop-timeout", value_name = "SECONDS")]
+        stop_timeout: Option<u64>,
+
         /// Set a process resource limit: `name=soft:hard` or `name=value`
         /// (repeatable).
         #[arg(long = "ulimit", value_name = "ULIMIT", action = clap::ArgAction::Append)]

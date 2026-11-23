@@ -495,6 +495,8 @@ mod tests {
             dns_search: Vec::new(),
             health: None,
             log_driver: None,
+            stop_signal: None,
+            stop_timeout: None,
             overlay_lowerdir: None,
             creator_uid: None,
             creator_gid: None,
