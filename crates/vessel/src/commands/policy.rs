@@ -15,7 +15,13 @@ pub fn execute(command: crate::cli::PolicyCommands, json_output: bool) -> Result
             operation,
             args,
         } => check_policy(as_uid, operation, args, json_output),
-        crate::cli::PolicyCommands::Audit { limit, json } => show_audit(limit, json || json_output),
+        crate::cli::PolicyCommands::Audit {
+            limit,
+            json,
+            denials,
+            since,
+            profile,
+        } => show_audit(limit, json || json_output, denials, since, profile),
     }
 }
 
@@ -213,13 +219,22 @@ fn check_policy(
     Ok(0)
 }
 
-fn show_audit(limit: usize, json_output: bool) -> Result<i32> {
+fn show_audit(
+    limit: usize,
+    json_output: bool,
+    denials: bool,
+    since: Option<u64>,
+    profile: Option<String>,
+) -> Result<i32> {
     let engine = PolicyEngine::global();
-    let entries = engine.audit_entries(limit);
+    let entries = engine.audit_entries_filtered(limit, denials, since, profile.as_deref());
 
     if json_output {
         let output = json!({
             "entries": entries,
+            "denials_only": denials,
+            "since_seconds": since,
+            "profile": profile,
         });
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {

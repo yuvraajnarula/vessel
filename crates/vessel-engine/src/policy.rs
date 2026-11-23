@@ -7,6 +7,7 @@ use vessel_core::config::{ContainerSecurity, Mount, NetworkMode};
 use vessel_core::error::VesselError;
 use vessel_core::paths;
 use vessel_core::policy::{PolicyConfig, Principal, Profile};
+use vessel_core::time;
 
 /// Policy evaluation result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -391,10 +392,44 @@ impl PolicyEngine {
             .map_err(|e| VesselError::Filesystem(format!("cannot write audit log: {e}")))
     }
 
+    /// Returns recent audit entries, optionally filtered by decision,
+    /// time window and principal profile.
+    pub fn audit_entries_filtered(
+        &self,
+        limit: usize,
+        denials_only: bool,
+        since_seconds: Option<u64>,
+        profile: Option<&str>,
+    ) -> Vec<vessel_core::policy::AuditEntry> {
+        let now = time::now_unix();
+        let cutoff = since_seconds.map(|s| now.saturating_sub(s));
+        let log = self.audit_log.lock().unwrap();
+        log.iter()
+            .rev()
+            .filter(|entry| {
+                if denials_only && entry.decision != "deny" {
+                    return false;
+                }
+                if let Some(cutoff) = cutoff {
+                    if entry.timestamp < cutoff {
+                        return false;
+                    }
+                }
+                if let Some(profile) = profile {
+                    if entry.principal.profile != profile {
+                        return false;
+                    }
+                }
+                true
+            })
+            .take(limit)
+            .cloned()
+            .collect()
+    }
+
     /// Returns recent audit entries.
     pub fn audit_entries(&self, limit: usize) -> Vec<vessel_core::policy::AuditEntry> {
-        let log = self.audit_log.lock().unwrap();
-        log.iter().rev().take(limit).cloned().collect()
+        self.audit_entries_filtered(limit, false, None, None)
     }
 }
 

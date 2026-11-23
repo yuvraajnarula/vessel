@@ -171,10 +171,11 @@ pub fn schema(command: &str, _json: bool) -> Result<()> {
         "images" => images_schema(),
         "doctor" => doctor_schema(),
         "system" => system_df_schema(),
+        "audit" => audit_schema(),
         "commands" => commands_schema(),
         other => bail!(
             "no JSON Schema for {other:?}; available: overview, ps, inspect, stats, events, \
-             logs, context, images, doctor, system, commands"
+             logs, context, images, doctor, system, audit, commands"
         ),
     };
     println!("{}", serde_json::to_string_pretty(&schema)?);
@@ -394,6 +395,34 @@ fn system_df_schema() -> Value {
     schema
 }
 
+fn audit_schema() -> Value {
+    let mut schema = base("vessel audit --json");
+    schema["type"] = json!("object");
+    schema["required"] = json!(["entries"]);
+    schema["properties"] = json!({
+        "entries": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["seq", "timestamp", "principal", "operation", "decision", "rule"],
+                "properties": {
+                    "seq": { "type": "integer" },
+                    "timestamp": { "type": "integer" },
+                    "principal": { "type": "object" },
+                    "operation": { "type": "string" },
+                    "decision": { "type": "string" },
+                    "rule": { "type": "string" },
+                    "args": { "type": "object" }
+                }
+            }
+        },
+        "denials_only": { "type": "boolean" },
+        "since_seconds": { "type": "integer" },
+        "profile": { "type": "string" }
+    });
+    schema
+}
+
 fn commands_schema() -> Value {
     let mut schema = base("vessel commands --json");
     schema["type"] = json!("object");
@@ -474,6 +503,7 @@ mod tests {
             ("images", images_schema()),
             ("doctor", doctor_schema()),
             ("system", system_df_schema()),
+            ("audit", audit_schema()),
             ("commands", commands_schema()),
         ] {
             assert_eq!(

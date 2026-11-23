@@ -447,8 +447,8 @@ fn dispatch(cli: Cli) -> Result<i32> {
             }
             Ok(0)
         }
-        Commands::Agent { install } => {
-            commands::agent::install(install.as_deref())?;
+        Commands::Agent { subcommand, target } => {
+            commands::agent::execute(&subcommand, target.as_deref())?;
             Ok(0)
         }
         Commands::Inspect { container } => {

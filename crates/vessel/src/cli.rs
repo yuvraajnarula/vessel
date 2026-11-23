@@ -341,9 +341,12 @@ pub enum Commands {
     },
     /// Install or print agent integration files (skill, AGENTS.md snippet, MCP config).
     Agent {
-        /// Target to write or print: `claude-code`, `agents-md` or `mcp`.
+        /// Subcommand: `install`, `report`.
+        #[arg(value_name = "SUBCOMMAND")]
+        subcommand: String,
+        /// Target to write or print: `claude-code`, `agents-md` or `mcp` (for `install`).
         #[arg(value_name = "TARGET")]
-        install: Option<String>,
+        target: Option<String>,
     },
     /// Show one container's configuration and state.
     Inspect { container: String },
@@ -769,6 +772,15 @@ pub enum PolicyCommands {
         /// Output as JSON.
         #[arg(long)]
         json: bool,
+        /// Show only denied entries.
+        #[arg(long)]
+        denials: bool,
+        /// Show only entries since this many seconds ago.
+        #[arg(long, value_name = "SECONDS")]
+        since: Option<u64>,
+        /// Filter by principal profile (e.g. agent, developer, admin).
+        #[arg(long, value_name = "PROFILE")]
+        profile: Option<String>,
     },
 }
 
