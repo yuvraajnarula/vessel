@@ -1,0 +1,29 @@
+{
+  "permissions": {
+    "allow": [
+      "cargo",
+      "make",
+      "git",
+      "bash",
+      "read",
+      "write",
+      "edit",
+      "glob",
+      "grep",
+      "task"
+    ],
+    "requireApproval": [
+      "sudo",
+      "paths:/var/lib/vessel/**",
+      "paths:/sys/fs/cgroup/**",
+      "paths:/var/lib/vessel-test/**",
+      "network:github.com",
+      "network:docker.io",
+      "network:ghcr.io"
+    ],
+    "deny": [
+      "paths:/root/**",
+      "network:localhost"
+    ]
+  }
+}

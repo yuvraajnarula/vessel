@@ -445,6 +445,8 @@ pub fn explain(code: &str, json_output: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::PathBuf;
 
     #[test]
     fn every_top_level_command_has_a_permission() {
@@ -499,5 +501,87 @@ mod tests {
     #[test]
     fn explain_rejects_unknown_codes() {
         assert!(explain("E_MADE_UP", false).is_err());
+    }
+
+    // Phase 15.16 anti-rot: every top-level command appears in the guide's
+    // command map so the guide cannot omit a command that exists.
+    #[test]
+    fn every_command_is_in_the_guide_command_map() {
+        let root = Cli::command();
+        let map = crate::commands::guide::command_map();
+        for sub in root.get_subcommands() {
+            let name = sub.get_name();
+            assert!(
+                map.contains(&format!("`{name}`")),
+                "command `{name}` is missing from the guide command map"
+            );
+        }
+    }
+
+    // Phase 15.16 anti-rot: every stable error code has an explain entry.
+    #[test]
+    fn every_error_code_has_an_explanation() {
+        for code in vessel_core::explain::ALL_CODES {
+            assert!(
+                vessel_core::explain::explain(code).is_some(),
+                "missing explanation for {code}"
+            );
+        }
+    }
+
+    // Phase 15.16 anti-rot: CLAUDE.md is loaded every session; keep it short.
+    #[test]
+    fn claude_md_stays_within_line_budget() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let claude = manifest_dir.join("../../CLAUDE.md");
+        let content = fs::read_to_string(&claude).expect("CLAUDE.md must exist");
+        let lines = content.lines().count();
+        assert!(
+            lines <= 150,
+            "CLAUDE.md is {lines} lines, over the 150 line budget"
+        );
+    }
+
+    // Phase 15.16 anti-rot: docs/CODEMAP.md must match `make codemap`.
+    #[test]
+    fn codemap_is_up_to_date() {
+        let expected = generate_codemap();
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let path = manifest_dir.join("../../docs/CODEMAP.md");
+        let actual = fs::read_to_string(&path).expect("docs/CODEMAP.md must exist");
+        assert_eq!(
+            actual, expected,
+            "docs/CODEMAP.md is out of date; run 'make codemap'"
+        );
+    }
+
+    fn generate_codemap() -> String {
+        let mut out = String::from("# Vessel code map\n\n");
+        for crate_name in [
+            "vessel-core",
+            "vessel-image",
+            "vessel-runtime",
+            "vessel-engine",
+            "vessel",
+            "vessel-oci",
+            "vessel-shim",
+            "vessel-compat",
+            "vessel-mcp",
+        ] {
+            out.push_str(&format!("## {crate_name}\n\n"));
+            let lib = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../crates/{crate_name}/src/lib.rs"));
+            let doc = fs::read_to_string(&lib)
+                .ok()
+                .and_then(|content| {
+                    content
+                        .lines()
+                        .find(|line| line.starts_with("//! "))
+                        .map(|line| line.trim_start_matches("//! ").trim().to_string())
+                })
+                .unwrap_or_default();
+            out.push_str(&format!("{doc}\n\n"));
+        }
+        out
     }
 }

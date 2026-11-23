@@ -143,7 +143,8 @@ codemap:
 	@for crate in vessel-core vessel-image vessel-runtime vessel-engine vessel vessel-oci vessel-shim vessel-compat vessel-mcp; do \
 		echo "## $$crate" >> docs/CODEMAP.md; \
 		echo "" >> docs/CODEMAP.md; \
-		echo '$$(grep -m1 "^//! " crates/$$crate/src/lib.rs 2>/dev/null | sed "s/^//! //")' >> docs/CODEMAP.md; \
+		doc=$$(grep -m1 '^//! ' crates/$$crate/src/lib.rs 2>/dev/null | sed 's|^//! ||'); \
+		echo "$$doc" >> docs/CODEMAP.md; \
 		echo "" >> docs/CODEMAP.md; \
 	done
 	@echo "Generated docs/CODEMAP.md"
