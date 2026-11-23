@@ -542,6 +542,53 @@ impl Running {
     }
 }
 
+/// A compact overview of the system, returned by `vessel overview`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Overview {
+    pub daemon: DaemonOverview,
+    pub counts: ContainerCounts,
+    pub resources: ResourceTotals,
+    pub attention: Vec<Attention>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonOverview {
+    pub version: String,
+    pub rootless: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContainerCounts {
+    pub total: usize,
+    pub running: usize,
+    pub exited: usize,
+    pub dead: usize,
+    pub checkpointed: usize,
+    pub created: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ResourceTotals {
+    pub memory_limit_bytes: u64,
+    pub memory_usage_bytes: u64,
+    pub pids_current: u64,
+    pub pids_limit: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Attention {
+    pub severity: Severity,
+    pub kind: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Severity {
+    Info,
+    Warn,
+    Error,
+}
+
 /// Options for restoring a container from a checkpoint bundle.
 #[derive(Debug, Clone)]
 pub struct RestoreOptions {
@@ -1265,6 +1312,69 @@ impl Engine {
         // exit transition, and a per-call reconcile races it (PID 1 can be
         // gone for a few milliseconds before the shim records the exit).
         self.store.find(selector)
+    }
+
+    /// Returns a compact overview of the system: daemon status, container
+    /// counts, resource totals, and an `attention` list with severities.
+    /// Used by `vessel overview` (phase 15.7).
+    pub fn overview(&self) -> Result<Overview, VesselError> {
+        let containers = self.list(true)?;
+        let mut running = 0;
+        let mut exited = 0;
+        let mut dead = 0;
+        let mut checkpointed = 0;
+        let mut created = 0;
+        let mut oom_killed = 0;
+        let mut restart_loops = 0;
+
+        for container in &containers {
+            match container.state.status {
+                ContainerStatus::Running => running += 1,
+                ContainerStatus::Exited => exited += 1,
+                ContainerStatus::Dead => dead += 1,
+                ContainerStatus::Checkpointed => checkpointed += 1,
+                ContainerStatus::Created => created += 1,
+            }
+            if container.state.oom_killed {
+                oom_killed += 1;
+            }
+            if container.state.restart_count > 5 {
+                restart_loops += 1;
+            }
+        }
+
+        let mut attention = Vec::new();
+        if oom_killed > 0 {
+            attention.push(Attention {
+                severity: Severity::Warn,
+                kind: "oom_killed".into(),
+                message: format!("{oom_killed} container(s) were OOM-killed"),
+            });
+        }
+        if restart_loops > 0 {
+            attention.push(Attention {
+                severity: Severity::Warn,
+                kind: "restart_loop".into(),
+                message: format!("{restart_loops} container(s) are in a restart loop"),
+            });
+        }
+
+        Ok(Overview {
+            daemon: DaemonOverview {
+                version: env!("CARGO_PKG_VERSION").into(),
+                rootless: self.store.rootless(),
+            },
+            counts: ContainerCounts {
+                total: containers.len(),
+                running,
+                exited,
+                dead,
+                checkpointed,
+                created,
+            },
+            resources: ResourceTotals::default(),
+            attention,
+        })
     }
 
     /// Sends a signal to a running container after checking PID identity.

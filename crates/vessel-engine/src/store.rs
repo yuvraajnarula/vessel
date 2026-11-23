@@ -42,6 +42,11 @@ impl ContainerStore {
         ContainerStore::new(vessel_core::paths::rootless_containers_dir())
     }
 
+    /// Returns whether this store is the rootless (per-user) one.
+    pub fn rootless(&self) -> bool {
+        self.root == vessel_core::paths::rootless_containers_dir()
+    }
+
     pub fn open_for(rootless: bool) -> Self {
         if rootless {
             ContainerStore::open_rootless()
