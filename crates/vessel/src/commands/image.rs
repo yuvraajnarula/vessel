@@ -337,8 +337,19 @@ pub fn execute_pull(
     };
     let config = RegistryConfig::load()?;
 
+    // 14.4 Image trust: refuse images whose reference is not pinned to a
+    // digest when the policy requires signed images. Tagged references are
+    // mutable and can be re-pointed at an attacker-controlled manifest.
+    let reference = image;
+    if config.require_signed_images.unwrap_or(false) && !reference.contains('@') {
+        anyhow::bail!(
+            "image {reference:?} is not digest-pinned; use @sha256:... or set \
+             require_signed_images=false in the registry config"
+        );
+    }
+
     let options = PullOptions {
-        reference: image.to_string(),
+        reference: reference.to_string(),
         platform: platform.map(String::from),
         config,
         progress: None,

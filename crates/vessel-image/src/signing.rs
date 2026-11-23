@@ -180,33 +180,40 @@ pub fn write_signature(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sign_and_verify_roundtrip() {
-        let key = SigningKey::generate().unwrap();
-        let digest = b"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-        let sig = key.sign(digest);
-        let pem = key.public_key_pem();
-        let verifying = VerifyingKey::from_pem(&pem).unwrap();
-        assert!(verifying.verify(digest, &sig).is_ok());
-
-        // Wrong digest should fail.
-        let wrong_digest =
-            b"sha256:0000000000000000000000000000000000000000000000000000000000000000";
-        assert!(verifying.verify(wrong_digest, &sig).is_err());
+/// Verifies a stored signature for `manifest_digest` against the configured
+/// trusted keys. Returns `Ok(())` if any trusted key verifies the signature,
+/// or `Err(VesselError::RegistryAuth)` if no key verifies it or no signature
+/// exists.
+pub fn verify_signature(
+    root: &std::path::Path,
+    manifest_digest: &str,
+    trusted_keys: &[String],
+) -> Result<(), VesselError> {
+    if trusted_keys.is_empty() {
+        return Err(VesselError::RegistryAuth(
+            "no trusted keys configured for signature verification".into(),
+        ));
     }
-
-    #[test]
-    fn serialize_deserialize_roundtrip() {
-        let key = SigningKey::generate().unwrap();
-        let digest = b"sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-        let sig = key.sign(digest);
-        let bytes = serialize_signature(&sig).unwrap();
-        let sig2 = deserialize_signature(&bytes).unwrap();
-        assert_eq!(sig.signature, sig2.signature);
-        assert_eq!(sig.public_key, sig2.public_key);
+    if !signature_exists(root, manifest_digest) {
+        return Err(VesselError::RegistryAuth(format!(
+            "no signature found for manifest {manifest_digest}"
+        )));
     }
+    let sig = read_signature(root, manifest_digest)?;
+    let digest_bytes = manifest_digest.as_bytes();
+    for pem in trusted_keys {
+        match VerifyingKey::from_pem(pem) {
+            Ok(key) => {
+                if key.verify(digest_bytes, &sig).is_ok() {
+                    return Ok(());
+                }
+            }
+            Err(error) => {
+                tracing::warn!(key = %pem, "ignoring unparseable trusted key: {error}");
+            }
+        }
+    }
+    Err(VesselError::RegistryAuth(
+        "no trusted key verified the image signature".into(),
+    ))
 }

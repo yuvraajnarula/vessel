@@ -32,6 +32,10 @@ pub struct RegistryConfig {
     /// Used to verify image signatures at pull/run time.
     #[serde(default)]
     pub trusted_keys: BTreeMap<String, Vec<String>>,
+    /// When true, `vessel pull` and `vessel run` refuse images that are not
+    /// digest-pinned and signed with a trusted key.
+    #[serde(default)]
+    pub require_signed_images: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

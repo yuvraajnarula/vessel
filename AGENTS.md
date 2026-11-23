@@ -250,6 +250,11 @@ runtime-tools checkout and its generated test binaries.
   that produces a redacted support archive (versions, config, policy without
   secrets, recent audit and daemon logs, doctor output). The bundle never
   contains container environment variables or secret values.
+- 14.4 Image trust: `RegistryConfig.trusted_keys` and
+  `RegistryConfig.require_signed_images`. `vessel pull` refuses images that
+  are not digest-pinned when the policy requires signed images. The engine
+  verifies the detached ed25519 signature at `prepare()` time. `signing.rs`
+  exposes `verify_signature(root, manifest_digest, trusted_keys)`.
 - 14.10 Release engineering: `CHANGELOG.md` (Keep a Changelog format), semantic
   versioning for the CLI, JSON shapes and API; a deprecation policy (at least
   one minor version of warning); signed release artifacts; an SBOM

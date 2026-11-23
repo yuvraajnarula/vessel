@@ -48,7 +48,7 @@ use vessel_core::units::parse_size;
 use vessel_core::{id, name};
 use vessel_image::config::RegistryConfig;
 use vessel_image::pull::{effective_command, ensure_layers, merged_env};
-use vessel_image::signing::{read_signature, signature_exists, VerifyingKey};
+use vessel_image::signing::{read_signature, signature_exists, verify_signature, VerifyingKey};
 use vessel_image::store::ImageConfig;
 use vessel_image::ImageStore;
 use vessel_runtime::cgroup::{self, Cgroup};
@@ -628,7 +628,30 @@ impl Engine {
         };
         let stored_image = match image_store.as_ref() {
             Some(Ok(store)) => match store.resolve(&options.image) {
-                Ok(image) => Some(image),
+                Ok(image) => {
+                    // 14.4 Image trust: verify the detached ed25519 signature
+                    // when the policy requires signed images.
+                    let config = RegistryConfig::load().unwrap_or_default();
+                    if config.require_signed_images.unwrap_or(false) {
+                        let trusted_keys: Vec<String> = config
+                            .trusted_keys
+                            .values()
+                            .flatten()
+                            .cloned()
+                            .collect();
+                        if let Err(error) = verify_signature(
+                            store.root(),
+                            &image.manifest_digest,
+                            &trusted_keys,
+                        ) {
+                            return Err(VesselError::RegistryAuth(format!(
+                                "image {}: {error}",
+                                options.image
+                            )));
+                        }
+                    }
+                    Some(image)
+                }
                 Err(VesselError::ImageNotFound(_)) => None,
                 Err(error) => return Err(error),
             },
