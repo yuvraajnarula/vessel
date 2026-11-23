@@ -451,6 +451,25 @@ fn dispatch(cli: Cli) -> Result<i32> {
             commands::agent::execute(&subcommand, target.as_deref())?;
             Ok(0)
         }
+        Commands::Sandbox {
+            subcommand,
+            project,
+            image,
+            mem,
+            net,
+            cmd,
+        } => {
+            commands::sandbox::execute(
+                &subcommand,
+                project.as_deref(),
+                &image,
+                &mem,
+                &net,
+                &cmd,
+                json,
+            )?;
+            Ok(0)
+        }
         Commands::Inspect { container } => {
             commands::inspect::execute(&container, json)?;
             Ok(0)

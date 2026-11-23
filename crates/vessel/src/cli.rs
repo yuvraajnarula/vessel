@@ -348,6 +348,28 @@ pub enum Commands {
         #[arg(value_name = "TARGET")]
         target: Option<String>,
     },
+    /// Run commands in a sandbox with agent-safe defaults (read-only rootfs,
+    /// capped memory, no network by default). Returns structured JSON.
+    Sandbox {
+        /// Subcommand: `run`, `start`, `exec`, `stop`.
+        #[arg(value_name = "SUBCOMMAND")]
+        subcommand: String,
+        /// Project directory to bind-mread-only into the container.
+        #[arg(long, value_name = "DIR")]
+        project: Option<String>,
+        /// Image to run (default: alpine).
+        #[arg(long, value_name = "IMAGE", default_value = "alpine")]
+        image: String,
+        /// Memory limit (e.g. 2g, 512m).
+        #[arg(long, value_name = "MEM", default_value = "2g")]
+        mem: String,
+        /// Network mode: `none` or `egress`.
+        #[arg(long, value_name = "MODE", default_value = "none")]
+        net: String,
+        /// Command and arguments to run (after --).
+        #[arg(value_name = "CMD")]
+        cmd: Vec<String>,
+    },
     /// Show one container's configuration and state.
     Inspect { container: String },
     /// Remove one or more stopped containers.
