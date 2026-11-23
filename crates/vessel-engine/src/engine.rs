@@ -1300,6 +1300,17 @@ impl Engine {
         }
     }
 
+    /// Pauses a running container by sending SIGSTOP. `vessel pause` is a
+    /// no-op on containers whose process is already stopped.
+    pub fn pause(&self, selector: &str) -> Result<(), VesselError> {
+        self.signal(selector, Signal::SIGSTOP)
+    }
+
+    /// Resumes a paused container by sending SIGCONT.
+    pub fn unpause(&self, selector: &str) -> Result<(), VesselError> {
+        self.signal(selector, Signal::SIGCONT)
+    }
+
     /// Recursively copies `src` onto `dst`, creating `dst` if needed.
     fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), VesselError> {
         fs::create_dir_all(dst).map_err(|error| {

@@ -204,6 +204,26 @@ fn dispatch(cli: Cli) -> Result<i32> {
             commands::daemon_cmds::restart(&containers, json)?;
             Ok(0)
         }
+        Commands::Pause { containers } => {
+            let engine = Engine::open_for(is_rootless());
+            for selector in &containers {
+                engine.pause(selector)?;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&json!({"ok": true}))?);
+            }
+            Ok(0)
+        }
+        Commands::Unpause { containers } => {
+            let engine = Engine::open_for(is_rootless());
+            for selector in &containers {
+                engine.unpause(selector)?;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&json!({"ok": true}))?);
+            }
+            Ok(0)
+        }
         Commands::Checkpoint { container, dest } => {
             let engine = Engine::open_for(is_rootless());
             engine.checkpoint(&container, &dest)?;

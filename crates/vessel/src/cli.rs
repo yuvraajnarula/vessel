@@ -392,6 +392,16 @@ pub enum Commands {
         #[arg(required = true)]
         containers: Vec<String>,
     },
+    /// Pause a running container (SIGSTOP).
+    Pause {
+        #[arg(required = true)]
+        containers: Vec<String>,
+    },
+    /// Resume a paused container (SIGCONT).
+    Unpause {
+        #[arg(required = true)]
+        containers: Vec<String>,
+    },
     /// Show a container's logs.
     Logs {
         container: String,
