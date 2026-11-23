@@ -1,0 +1,6 @@
+# Advisory database for cargo-audit. This file is intentionally minimal: the
+# workspace already pins its dependencies, and the advisory-db is fetched
+# automatically by `cargo audit` from crates.io.
+#
+# Add a CVE here only when a dependency cannot be upgraded yet and the risk is
+# accepted in writing. Format: https://docs.rust-lang.org/cargo/audit.html

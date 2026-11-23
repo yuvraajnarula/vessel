@@ -1,0 +1,38 @@
+# Cargo deny configuration (14.11 security process).
+#
+# `make deny` runs `cargo deny check`. Add entries here only after review.
+
+[advisories]
+# The advisory database is fetched from crates.io automatically.
+db-urls = ["https://rustsec.org/advisories"]
+yanked-dependencies = "deny"
+
+[sources]
+# Allow all sources; the workspace pins versions and the supply chain is
+# small enough to review by hand.
+unknown-registry = "allow"
+unknown-git = "allow"
+
+[licenses]
+# Default: allow the OSI-approved licenses the project already uses.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-DFS-2016",
+    "Unicode-3.0",
+    "Zlib",
+    "0BSD",
+    "Unlicense",
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+
+[output]
+# `cargo deny check` prints findings as text by default.
+format = "text"

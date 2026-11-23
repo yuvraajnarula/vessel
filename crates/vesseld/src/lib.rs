@@ -519,6 +519,55 @@ async fn route(
             }
         }
         ("GET", ["v1", "events"]) => stream_events(stream, request).await,
+        ("GET", ["healthz"]) => {
+            // Liveness: the daemon is up and answering.
+            http::send_json(stream, 200, &json!({"ok": true}))
+                .await
+                .map_err(VesselError::Io)
+        }
+        ("GET", ["readyz"]) => {
+            // Readiness: the daemon can reach its store and the shim binary.
+            let ready = daemon_engine().list(true).is_ok()
+                && shim_binary().exists();
+            if ready {
+                http::send_json(stream, 200, &json!({"ok": true}))
+                    .await
+                    .map_err(VesselError::Io)
+            } else {
+                http::send_json(stream, 503, &json!({"error": {"code": "E_INTERNAL", "message": "not ready", "details": {}}}))
+                    .await
+                    .map_err(VesselError::Io)
+            }
+        }
+        ("GET", ["metrics"]) => {
+            // Prometheus text format. No external dependency: the format is
+            // small enough to emit by hand.
+            let containers = daemon_engine().list(true).unwrap_or_default();
+            let running = containers
+                .iter()
+                .filter(|container| container.state.status == ContainerStatus::Running)
+                .count();
+            let total = containers.len();
+            let mut body = String::new();
+            body.push_str("# HELP vessel_daemon_up 1 if the daemon is running\n");
+            body.push_str("# TYPE vessel_daemon_up gauge\n");
+            body.push_str("vessel_daemon_up 1\n");
+            body.push_str("# HELP vessel_containers_total Total number of known containers\n");
+            body.push_str("# TYPE vessel_containers_total gauge\n");
+            body.push_str(&format!("vessel_containers_total {}\n", total));
+            body.push_str("# HELP vessel_containers_running Number of running containers\n");
+            body.push_str("# TYPE vessel_containers_running gauge\n");
+            body.push_str(&format!("vessel_containers_running {}\n", running));
+            body.push_str("# HELP vessel_daemon_uptime_seconds Daemon uptime in seconds\n");
+            body.push_str("# TYPE vessel_daemon_uptime_seconds gauge\n");
+            body.push_str(&format!(
+                "vessel_daemon_uptime_seconds {}\n",
+                state.started.elapsed().as_secs()
+            ));
+            http::send_text(stream, 200, "text/plain; version=0.0.4", body.as_bytes())
+                .await
+                .map_err(VesselError::Io)
+        }
         _ => {
             let message = format!("{} {} is not supported", request.method, request.path);
             http::send_json(

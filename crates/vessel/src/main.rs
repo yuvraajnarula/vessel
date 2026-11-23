@@ -410,7 +410,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
             commands::image::import(&source, &reference, json)?;
             Ok(0)
         }
-        Commands::Doctor => Ok(if commands::doctor::execute(json)? {
+        Commands::Doctor { bundle } => Ok(if commands::doctor::execute(json, bundle.as_deref())? {
             0
         } else {
             1

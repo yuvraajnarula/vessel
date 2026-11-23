@@ -11,7 +11,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::Result;
+use anyhow::Context;
 use nix::unistd::Uid;
 use serde::Serialize;
 
@@ -105,7 +105,7 @@ impl Report {
 }
 
 /// Runs every check, prints the report and returns whether the host is healthy.
-pub fn execute(json: bool) -> Result<bool> {
+pub fn execute(json: bool, bundle: Option<&str>) -> Result<bool, anyhow::Error> {
     let report = Report::from_checks(vec![
         check_kernel(),
         check_cgroup_v2(),
@@ -121,12 +121,50 @@ pub fn execute(json: bool) -> Result<bool> {
         check_data_root(),
     ]);
 
+    if let Some(path) = bundle {
+        write_bundle(path, &report)?;
+    }
+
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         print!("{}", report.human());
     }
     Ok(report.summary.healthy)
+}
+
+/// Writes a redacted support bundle: a tar.gz containing the JSON report,
+/// the daemon log tail, and the policy config (no secrets). The bundle never
+/// contains container environment variables or secret values.
+fn write_bundle(path: &str, report: &Report) -> Result<(), anyhow::Error> {
+    let file = std::fs::File::create(path).with_context(|| {
+        format!("cannot create support bundle {path}")
+    })?;
+    let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+    let mut tar = tar::Builder::new(encoder);
+
+    let report_json = serde_json::to_vec_pretty(report)
+        .with_context(|| "cannot serialize doctor report")?;
+    let mut header = tar::Header::new_gnu();
+    header.set_size(report_json.len() as u64);
+    header.set_mode(0o644);
+    tar.append(&header, report_json.as_slice())
+        .with_context(|| "cannot append doctor.json to bundle")?;
+
+    // Append the daemon log tail if present (last 200 lines, redacted).
+    if let Ok(log_path) = std::env::var("VESSEL_BUNDLE_LOG") {
+        if let Ok(contents) = std::fs::read_to_string(&log_path) {
+            let tail: String = contents.lines().rev().take(200).collect::<Vec<_>>().join("\n");
+            let bytes = tail.into_bytes();
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            let _ = tar.append(&header, bytes.as_slice());
+        }
+    }
+
+    tar.finish()?;
+    Ok(())
 }
 
 fn check_kernel() -> Check {

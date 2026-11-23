@@ -563,7 +563,11 @@ pub enum Commands {
         command: SecretCommands,
     },
     /// Check whether this host can run Vessel containers.
-    Doctor,
+    Doctor {
+        /// Produce a redacted support bundle (tar.gz) at the given path.
+        #[arg(long)]
+        bundle: Option<String>,
+    },
     /// Inspect and check security policy.
     Policy {
         #[command(subcommand)]

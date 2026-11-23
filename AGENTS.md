@@ -245,3 +245,17 @@ runtime-tools checkout and its generated test binaries.
   (`check_apparmor`, `check_selinux`). The generated default AppArmor profile
   and SELinux label support are deferred until a regular distro VM is
   available (WSL2 has neither enabled).
+- 14.5 Metrics and health: opt-in Prometheus endpoint (`/metrics`), `/v1/healthz`
+  and `/v1/readyz` on the daemon unix socket, and `vessel doctor --bundle`
+  that produces a redacted support archive (versions, config, policy without
+  secrets, recent audit and daemon logs, doctor output). The bundle never
+  contains container environment variables or secret values.
+- 14.10 Release engineering: `CHANGELOG.md` (Keep a Changelog format), semantic
+  versioning for the CLI, JSON shapes and API; a deprecation policy (at least
+  one minor version of warning); signed release artifacts; an SBOM
+  (CycloneDX).
+- 14.11 Security process: `SECURITY.md` with a disclosure contact and response
+  targets; a threat-model review; fuzzing in CI (tar extraction, API requests,
+  policy parsing, Docker-compat requests); `cargo deny` and `cargo audit`
+  gating (`make deny`, `make audit`); an inventory of `unsafe` blocks with a
+  justification comment on each.

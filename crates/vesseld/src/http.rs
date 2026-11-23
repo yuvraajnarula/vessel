@@ -174,6 +174,16 @@ pub async fn send_json<T: Serialize>(
     send_bytes(stream, status, "application/json", &body).await
 }
 
+/// Sends a raw text body (used for Prometheus metrics).
+pub async fn send_text(
+    stream: &mut UnixStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+) -> io::Result<()> {
+    send_bytes(stream, status, content_type, body).await
+}
+
 pub async fn send_error(stream: &mut UnixStream, error: &VesselError) -> io::Result<()> {
     let payload = serde_json::json!({
         "error": {

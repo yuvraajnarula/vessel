@@ -1,4 +1,4 @@
-.PHONY: all build release test test-unit test-e2e test-root test-daemon test-persist test-images test-compat install-user lint fmt fmt-check clippy doctor baseline clean
+.PHONY: all build release test test-unit test-e2e test-root test-daemon test-persist test-images test-compat install-user lint fmt fmt-check clippy doctor baseline clean deny audit bundle
 
 CARGO ?= cargo
 VESSEL_TEST_ROOT ?= /var/lib/vessel-test
@@ -105,3 +105,17 @@ bench: build
 
 clean:
 	$(CARGO) clean
+
+# 14.11 Security process: cargo deny and cargo audit gating.
+deny:
+	$(CARGO) deny check
+
+audit:
+	$(CARGO) audit
+
+# 14.5 Doctor support bundle (redacted tar.gz).
+bundle: build
+	@out=$${VESSEL_BUNDLE_OUT:-/tmp/vessel-support.tar.gz}; \
+	VESSEL_BUNDLE_LOG=$${VESSEL_BUNDLE_LOG:-/dev/null} \
+		$(CURDIR)/target/debug/vessel doctor --json --bundle "$$out" >/dev/null; \
+	echo "wrote $$out"
