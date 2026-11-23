@@ -2497,6 +2497,12 @@ fn parse_create_body(
         dns_search: Vec::new(),
         health,
         rootless: Some(rootless()),
+        log_driver: host_config
+            .get("LogConfig")
+            .and_then(|v| v.as_object())
+            .and_then(|o| o.get("Type"))
+            .and_then(|v| v.as_str())
+            .map(String::from),
     };
 
     if let Some(name) = &options.name {

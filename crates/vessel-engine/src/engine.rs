@@ -161,6 +161,9 @@ pub struct RunOptions {
     /// Rootless mode: run container in user namespace without root privileges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rootless: Option<bool>,
+    /// Container log driver. `None` means the default `json-file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_driver: Option<String>,
 }
 
 pub struct Engine {
@@ -826,6 +829,7 @@ impl Engine {
             dns_opts: options.dns_opts.clone(),
             dns_search: options.dns_search.clone(),
             health: options.health.clone(),
+            log_driver: options.log_driver.clone(),
             overlay_lowerdir,
             creator_uid: options.principal.as_ref().map(|p| p.uid),
             creator_gid: options.principal.as_ref().map(|p| p.gid),
@@ -2822,6 +2826,7 @@ mod tests {
             dns_opts: Vec::new(),
             dns_search: Vec::new(),
             health: None,
+            log_driver: None,
             creator_uid: None,
             creator_gid: None,
             rootless: None,

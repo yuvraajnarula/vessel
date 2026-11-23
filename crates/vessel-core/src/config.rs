@@ -639,6 +639,9 @@ pub struct ContainerConfig {
     /// Health check configuration. `None` means no health check runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<HealthConfig>,
+    /// Container log driver. `None` means the default `json-file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_driver: Option<String>,
     /// Agent/user metadata, filterable in `ps`, `events` and `logs`.
     #[serde(default)]
     pub labels: BTreeMap<String, String>,

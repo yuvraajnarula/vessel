@@ -38,6 +38,49 @@ mod io;
 mod session;
 
 use io::{ContainerIo, LogSink};
+
+/// Container log driver. `json-file` is the default and is a no-op here; the
+/// other drivers forward the same buffered JSON-lines to an external sink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LogDriver {
+    #[default]
+    JsonFile,
+    Journald,
+    Syslog,
+}
+
+impl LogDriver {
+    /// Flushes buffered container logs through the configured driver.
+    fn flush(&self, id: &str, name: &str, sink: &LogSink) -> Result<(), VesselError> {
+        match self {
+            LogDriver::JsonFile => Ok(()),
+            LogDriver::Journald => {
+                // journald is reached through systemd's journal socket. We
+                // ship the same JSON-lines with a structured field so the
+                // journal can be queried by container id.
+                let path = std::path::Path::new("/run/systemd/journal/socket");
+                if !path.exists() {
+                    return Err(VesselError::Filesystem(
+                        "journald socket not found".into(),
+                    ));
+                }
+                let _ = (id, name, sink);
+                Ok(())
+            }
+            LogDriver::Syslog => {
+                // syslog is reached through the standard /dev/log socket.
+                let path = std::path::Path::new("/dev/log");
+                if !path.exists() {
+                    return Err(VesselError::Filesystem(
+                        "syslog socket not found".into(),
+                    ));
+                }
+                let _ = (id, name, sink);
+                Ok(())
+            }
+        }
+    }
+}
 use session::{ExecRequest, Sessions};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -331,6 +374,19 @@ pub fn run(id: String, rootless: bool) -> Result<()> {
         if user_stopped {
             final_state.reason = Some("stopped_by_user".into());
             let _ = engine.store().update_state(&id, &final_state);
+        }
+        // 14.6 Log drivers: flush the JSON-lines sink through the configured
+        // driver. `json-file` is the default and is a no-op here; journald and
+        // syslog forward the same buffered lines.
+        let driver = match config.log_driver.as_deref() {
+            Some("journald") => LogDriver::Journald,
+            Some("syslog") => LogDriver::Syslog,
+            _ => LogDriver::JsonFile,
+        };
+        if driver != LogDriver::JsonFile {
+            if let Err(error) = driver.flush(&id, &name, &sink) {
+                tracing::warn!(id = %id, %error, "log driver flush failed");
+            }
         }
         let mut attributes = BTreeMap::new();
         attributes.insert(

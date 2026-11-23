@@ -51,6 +51,7 @@ pub fn execute(
     health_retries: u32,
     health_start_period: &str,
     rootless: bool,
+    log_driver: Option<String>,
     json_output: bool,
 ) -> Result<i32> {
     let health = if !health_cmd.is_empty() {
@@ -110,6 +111,7 @@ pub fn execute(
         health,
         principal: Some(principal),
         rootless: Some(rootless),
+        log_driver,
     };
 
     if detach {

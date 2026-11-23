@@ -170,6 +170,10 @@ pub enum Commands {
         #[arg(long)]
         rootless: bool,
 
+        /// Container log driver: `json-file` (default), `journald`, or `syslog`.
+        #[arg(long = "log-driver", value_name = "DRIVER")]
+        log_driver: Option<String>,
+
         /// Set a process resource limit: `name=soft:hard` or `name=value`
         /// (repeatable).
         #[arg(long = "ulimit", value_name = "ULIMIT", action = clap::ArgAction::Append)]
