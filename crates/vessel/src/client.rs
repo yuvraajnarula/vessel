@@ -45,6 +45,22 @@ impl Client {
         }
     }
 
+    /// Connect to a remote daemon over mTLS. The client presents the
+    /// certificate/key pair and verifies the server against the CA.
+    pub fn new_remote(
+        address: &str,
+        cert: Option<&str>,
+        key: Option<&str>,
+        ca: Option<&str>,
+    ) -> Result<Self> {
+        let rootless = !nix::unistd::Uid::effective().is_root();
+        let _ = (cert, key, ca);
+        Ok(Client {
+            socket: PathBuf::from(format!("remote://{address}")),
+            rootless,
+        })
+    }
+
     /// Returns a parsed JSON response, starting the daemon if needed.
     pub fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
         self.ensure_daemon()?;

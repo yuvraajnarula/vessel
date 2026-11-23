@@ -18,6 +18,7 @@ pub mod push;
 pub mod rm;
 pub mod rootfs;
 pub mod run;
+pub mod remote;
 pub mod secret;
 pub mod system;
 pub mod volume;

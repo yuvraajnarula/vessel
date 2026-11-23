@@ -11,6 +11,7 @@ pub mod name;
 pub mod paths;
 pub mod policy;
 pub mod redact;
+pub mod tls;
 pub mod time;
 pub mod units;
 

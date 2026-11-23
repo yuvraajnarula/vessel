@@ -402,6 +402,24 @@ pub enum Commands {
         #[arg(required = true)]
         containers: Vec<String>,
     },
+    /// Connect to a remote daemon over mTLS.
+    Remote {
+        /// Address to connect to, e.g. `host:6444`.
+        #[arg(required = true)]
+        address: String,
+        /// Path to the client certificate (PEM).
+        #[arg(long)]
+        cert: Option<String>,
+        /// Path to the client private key (PEM).
+        #[arg(long)]
+        key: Option<String>,
+        /// Path to the CA certificate (PEM).
+        #[arg(long)]
+        ca: Option<String>,
+        /// Subcommand to run against the remote daemon.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Show a container's logs.
     Logs {
         container: String,

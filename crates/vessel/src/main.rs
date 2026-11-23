@@ -258,6 +258,19 @@ fn dispatch(cli: Cli) -> Result<i32> {
             dashboard::run(port, is_rootless())?;
             Ok(0)
         }
+        Commands::Remote {
+            address,
+            cert,
+            key,
+            ca,
+            args,
+        } => commands::remote::execute(
+            &address,
+            cert.as_deref(),
+            key.as_deref(),
+            ca.as_deref(),
+            &args,
+        ),
         Commands::Wait { containers } => {
             commands::daemon_cmds::wait(&containers, json)?;
             Ok(0)
