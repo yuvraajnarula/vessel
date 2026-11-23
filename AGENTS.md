@@ -272,3 +272,10 @@ runtime-tools checkout and its generated test binaries.
   `packaging/rpm/build.sh` produce `.deb` and `.rpm` packages with
   installable systemd units and a post-install `vessel doctor`. `make deb`,
   `make rpm`, `make packages`.
+- 14.13 Remote management: `vessel remote host:6444 [--cert] [--key] [--ca]
+  <args>` connects to a remote daemon over mTLS. `vessel-core::tls` owns the
+  `TlsConfig` (enabled/bind/ca_cert/server_cert/server_key/require_client_cert).
+- 14.14 Kubernetes (containerd shim v2 / CRI): deferred until a regular
+  distro VM is available for testing.
+- 14.15 Stronger isolation (gVisor/Kata/Firecracker): deferred until a
+  regular distro VM is available for testing.

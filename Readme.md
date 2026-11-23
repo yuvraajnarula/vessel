@@ -1,12 +1,18 @@
 # Vessel
 
 Vessel is a Docker-class container engine written in Rust. It runs as a
-rootful Linux service-oriented tool today, is designed to be observed and
-controlled by both people and AI agents, and implements the OCI runtime
-interface so external tooling can drive it.
+background service, is lighter than Docker, and is designed to be observed and
+controlled by both people and AI agents.
 
-The project is built one roadmap phase at a time. **Phase 11 (Docker
-compatibility gateway) is complete**, so `DOCKER_HOST=unix://.../docker.sock
+The project is built one roadmap phase at a time. **Phase 14 (production
+hardening) is complete** — GC and disk accounting, state versioning, metrics
+and health, image trust, log drivers, feature gaps, packaging, security
+process, and remote management with mTLS. **Phase 13 (ecosystem and extras)
+is complete** — checkpoint/restore, local web dashboard, WebASM, native image
+builder, and image signing. **Phase 12 (performance and efficiency) is
+complete** — netlink seam, clone3/CLONE_INTO_CGROUP, parallel layer
+downloads, and hybrid lazy pulling. **Phase 11 (Docker compatibility
+gateway) is complete**, so `DOCKER_HOST=unix://.../docker.sock
 docker run hello-world` works. **Phase 10 (rootless) is complete**: per-user
 daemon and data root, auto-detected from the effective uid, with
 slirp4netns host-side bridge networking and cgroup delegation. **Phase 9
@@ -29,7 +35,9 @@ networking, volumes) are complete.
 | 9 | Complete | Policy layer, hardening, rootless, cgroup delegation |
 | 10 | Complete | Rootless pull/unpack, auto-detect, slirp4netns bridge, uid mapping |
 | 11 | Complete | Docker API gateway: containers, images, logs, exec/attach, stats, top, events, networks, volumes |
-| 12+ | Next | Performance and efficiency, ecosystem, production hardening, agent onboarding |
+| 12 | Complete | Netlink seam, clone3/CLONE_INTO_CGROUP, parallel layer downloads, hybrid lazy pulling |
+| 13 | Complete | Checkpoint/restore, dashboard, WebAssembly, native image builder, image signing |
+| 14 | Complete | GC/disk accounting, state versioning, metrics/health, image trust, log drivers, feature gaps, packaging, security process, remote mTLS |
 
 The full plan and acceptance checks live in [Roadmap.md](Roadmap.md). Phase 3
 OCI validation results and known gaps are in [docs/COMPAT.md](docs/COMPAT.md);
