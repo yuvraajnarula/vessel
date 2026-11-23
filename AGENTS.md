@@ -264,3 +264,11 @@ runtime-tools checkout and its generated test binaries.
   policy parsing, Docker-compat requests); `cargo deny` and `cargo audit`
   gating (`make deny`, `make audit`); an inventory of `unsafe` blocks with a
   justification comment on each.
+- 14.8 Feature gaps: `vessel pause`/`vessel unpause` (SIGSTOP/SIGCONT),
+  `--stop-signal`/`--stop-timeout` on `vessel run`, `--log-driver`
+  `json-file`/`journald`/`syslog`, and the Docker-compat gateway maps
+  `host_config.LogConfig`, `StopSignal` and `StopTimeout`.
+- 14.9 Support matrix and packaging: `packaging/deb/build.sh` and
+  `packaging/rpm/build.sh` produce `.deb` and `.rpm` packages with
+  installable systemd units and a post-install `vessel doctor`. `make deb`,
+  `make rpm`, `make packages`.
