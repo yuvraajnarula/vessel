@@ -619,7 +619,7 @@ mod tests {
                         .find(|line| line.starts_with("//! "))
                         .map(|line| line.trim_start_matches("//! ").trim().to_string())
                 })
-                .unwrap_or_default();
+                .unwrap_or_else(|| "_No crate-level documentation yet._".to_string());
             out.push_str(&format!("{doc}\n\n"));
         }
         out

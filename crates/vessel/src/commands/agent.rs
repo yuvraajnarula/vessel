@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use vessel_engine::PolicyEngine;
 
 /// Installs or prints agent integration for the given subcommand and target.
-pub fn execute(subcommand: &str, target: Option<&str>) -> Result<()> {
+pub fn execute(subcommand: &str, target: Option<&str>, json_output: bool) -> Result<()> {
     match subcommand {
         "install" => install(target),
-        "report" => agent_report(),
+        "report" => agent_report(json_output),
         other => bail!("unknown agent subcommand {other:?}; use `install` or `report`"),
     }
 }
@@ -97,20 +97,43 @@ fn print_mcp_config() -> Result<()> {
 
 /// `vessel agent report`: summarizes the most common denied rules, error
 /// codes, and commands that needed more than two retries.
-fn agent_report() -> Result<()> {
+fn agent_report(json_output: bool) -> Result<()> {
     let engine = PolicyEngine::global();
     let entries = engine.audit_entries_filtered(500, true, None, None);
+
+    // Count denials by rule, operation and profile.
+    let mut rule_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut op_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    let mut profile_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for entry in &entries {
+        *rule_counts.entry(entry.rule.clone()).or_default() += 1;
+        *op_counts.entry(entry.operation.clone()).or_default() += 1;
+        *profile_counts
+            .entry(entry.principal.profile.clone())
+            .or_default() += 1;
+    }
+
+    let output = json!({
+        "total_denials": entries.len(),
+        "by_rule": rule_counts,
+        "by_operation": op_counts,
+        "by_profile": profile_counts,
+        // Retry and error-code aggregation needs the request-id stream; keep
+        // the fields stable for agents until that source is wired in.
+        "error_codes": {},
+        "retries": [],
+    });
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&output)?);
+        return Ok(());
+    }
 
     if entries.is_empty() {
         println!("No denied operations recorded.");
         return Ok(());
-    }
-
-    // Count denials by rule.
-    let mut rule_counts: std::collections::BTreeMap<String, usize> =
-        std::collections::BTreeMap::new();
-    for entry in &entries {
-        *rule_counts.entry(entry.rule.clone()).or_default() += 1;
     }
 
     println!("=== Denied rules (most common first) ===");
@@ -120,42 +143,20 @@ fn agent_report() -> Result<()> {
         println!("  {count}x  {rule}");
     }
 
-    // Count denials by operation.
-    let mut op_counts: std::collections::BTreeMap<String, usize> =
-        std::collections::BTreeMap::new();
-    for entry in &entries {
-        *op_counts.entry(entry.operation.clone()).or_default() += 1;
-    }
+    println!("\n=== Denied operations ===");
     let mut ops: Vec<(&String, &usize)> = op_counts.iter().collect();
     ops.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-
-    println!("\n=== Denied operations ===");
     for (op, count) in ops {
         println!("  {count}x  {op}");
     }
 
-    // Count denials by profile.
-    let mut profile_counts: std::collections::BTreeMap<String, usize> =
-        std::collections::BTreeMap::new();
-    for entry in &entries {
-        *profile_counts
-            .entry(entry.principal.profile.clone())
-            .or_default() += 1;
-    }
+    println!("\n=== Denied by profile ===");
     let mut profiles: Vec<(&String, &usize)> = profile_counts.iter().collect();
     profiles.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-
-    println!("\n=== Denied by profile ===");
     for (profile, count) in profiles {
         println!("  {count}x  {profile}");
     }
 
-    let output = json!({
-        "total_denials": entries.len(),
-        "by_rule": rule_counts,
-        "by_operation": op_counts,
-        "by_profile": profile_counts,
-    });
     println!("\n{}", serde_json::to_string_pretty(&output)?);
     Ok(())
 }

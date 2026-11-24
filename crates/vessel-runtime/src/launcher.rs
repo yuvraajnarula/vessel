@@ -395,20 +395,39 @@ pub fn spawn(spec: &ContainerSpec) -> Result<ChildHandle, VesselError> {
     // SAFETY: fork/clone3 is called on a single-threaded process; the child
     // only runs async-signal-safe setup code and never unwinds.
     let (is_parent, child_pid) = if spec.cgroup_prejoined {
-        let cgroup_path = spec
-            .cgroup_path
-            .as_deref()
-            .expect("cgroup_prejoined requires cgroup_path");
+        let cgroup_path = spec.cgroup_path.as_deref().ok_or_else(|| {
+            VesselError::RuntimeSetup("cgroup_prejoined requires cgroup_path".into())
+        })?;
         // SAFETY: cgroup_path is a valid directory created by Cgroup::create.
         let cgroup_fd = std::fs::File::open(cgroup_path).map_err(|error| {
             VesselError::RuntimeSetup(format!("cannot open cgroup directory: {error}"))
         })?;
-        let pid = clone3_into_cgroup(cgroup_fd.as_raw_fd())
-            .map_err(|error| VesselError::RuntimeSetup(format!("clone3 failed: {error}")))?;
-        if pid == 0 {
-            (false, Pid::from_raw(0))
-        } else {
-            (true, Pid::from_raw(pid))
+        match clone3_into_cgroup(cgroup_fd.as_raw_fd()) {
+            Ok(0) => (false, Pid::from_raw(0)),
+            Ok(pid) => (true, Pid::from_raw(pid)),
+            // WSL2 and some seccomp profiles deny clone3 even for an
+            // unprivileged process. Fall back to fork and let the child join
+            // the cgroup after setup, which is the pre-clone3 path.
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::EPERM)
+                        | Some(libc::EACCES)
+                        | Some(libc::EINVAL)
+                        | Some(libc::ENOSYS)
+                ) =>
+            {
+                child_spec.cgroup_prejoined = false;
+                match unsafe { fork() }
+                    .map_err(|error| VesselError::RuntimeSetup(format!("fork failed: {error}")))?
+                {
+                    ForkResult::Parent { child } => (true, child),
+                    ForkResult::Child => (false, Pid::from_raw(0)),
+                }
+            }
+            Err(error) => {
+                return Err(VesselError::RuntimeSetup(format!("clone3 failed: {error}")));
+            }
         }
     } else {
         match unsafe { fork() }

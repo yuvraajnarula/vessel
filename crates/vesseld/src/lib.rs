@@ -118,6 +118,52 @@ impl DaemonState {
         self.last_activity.store(now_secs(), Ordering::Relaxed);
     }
 
+    /// Removes sandbox containers whose `vessel.sandbox.expires_at` label has
+    /// passed. This is best-effort: a failure is logged and retried on the
+    /// next tick so a broken container cannot stop cleanup of the others.
+    fn reap_sandboxes(&self) {
+        let engine = daemon_engine();
+        let now = now_secs();
+        let containers = match engine.store().list() {
+            Ok(containers) => containers,
+            Err(error) => {
+                tracing::warn!(%error, "cannot list containers for sandbox cleanup");
+                return;
+            }
+        };
+        for container in containers {
+            if container
+                .config
+                .labels
+                .get("vessel.sandbox")
+                .map(String::as_str)
+                != Some("true")
+            {
+                continue;
+            }
+            let Some(expires_at) = container
+                .config
+                .labels
+                .get("vessel.sandbox.expires_at")
+                .and_then(|value| value.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            if expires_at > now {
+                continue;
+            }
+            if let Err(error) = engine.remove(&container.id, true) {
+                tracing::warn!(
+                    id = %container.id,
+                    %error,
+                    "cannot remove expired sandbox container"
+                );
+            } else {
+                tracing::info!(id = %container.id, "removed expired sandbox container");
+            }
+        }
+    }
+
     /// Removes shim processes that already exited so the daemon does not keep
     /// zombies around.
     fn reap_shims(&self) {
@@ -211,6 +257,7 @@ pub async fn run(config: Config) -> Result<()> {
                 tick.as_mut()
                     .reset(tokio::time::Instant::now() + IDLE_TICK);
                 state.reap_shims();
+                state.reap_sandboxes();
                 if state.shutdown.load(Ordering::Relaxed) || should_exit(&state) {
                     break;
                 }
@@ -1337,10 +1384,14 @@ async fn stream_events(
 
 async fn create_container(
     state: &Arc<DaemonState>,
-    options: RunOptions,
+    mut options: RunOptions,
 ) -> Result<Container, VesselError> {
     let id = id::full_id()?;
     let rootless = ROOTLESS.load(Ordering::Relaxed);
+    // The daemon owns the store mode. Never let a client select the rootful
+    // store from a rootless daemon (or vice versa), which would mix records
+    // and paths across privilege boundaries.
+    options.rootless = Some(rootless);
     paths::ensure_data_root_for(rootless)?;
     let request_path = paths::shim_request_path_for(&id, rootless);
     if let Some(parent) = request_path.parent() {

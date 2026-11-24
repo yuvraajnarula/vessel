@@ -18,10 +18,9 @@ use std::sync::Mutex;
 
 use libc::{
     bind, c_uint, recv, send, sockaddr_nl, socket, AF_NETLINK, AF_UNSPEC, IFA_ADDRESS, IFA_LOCAL,
-    IFLA_IFNAME, IFLA_INFO_DATA, IFLA_INFO_KIND, IFLA_LINKINFO, IFLA_OPERSTATE, IF_OPER_UP,
-    NETLINK_ROUTE, NLMSG_DONE, NLMSG_ERROR, NLM_F_ACK, NLM_F_CREATE, NLM_F_DUMP, NLM_F_EXCL,
-    NLM_F_REQUEST, RTA_OIF, RTM_DELLINK, RTM_GETLINK, RTM_GETROUTE, RTM_NEWADDR, RTM_NEWLINK,
-    RTM_NEWROUTE, SOCK_RAW,
+    IFLA_IFNAME, IFLA_INFO_DATA, IFLA_INFO_KIND, IFLA_LINKINFO, NETLINK_ROUTE, NLMSG_DONE,
+    NLMSG_ERROR, NLM_F_ACK, NLM_F_CREATE, NLM_F_DUMP, NLM_F_EXCL, NLM_F_REQUEST, RTA_OIF,
+    RTM_DELLINK, RTM_GETLINK, RTM_GETROUTE, RTM_NEWADDR, RTM_NEWLINK, RTM_NEWROUTE, SOCK_RAW,
 };
 
 use crate::network::{Allocation, NetworkState, VesselError};
@@ -54,14 +53,42 @@ fn build_rtattr(rta_type: u16, payload: &[u8]) -> Vec<u8> {
 }
 
 fn build_ifinfomsg() -> Vec<u8> {
+    build_ifinfomsg_with_flags(0, 0)
+}
+
+/// Builds an `ifinfomsg` with `IFF_UP` in both `ifi_flags` and `ifi_change`.
+/// Setting only `IFLA_OPERSTATE` does not bring an interface up; the kernel
+/// can reject an operstate change with `EINVAL`/`EPERM`.
+fn build_ifinfomsg_up() -> Vec<u8> {
+    build_ifinfomsg_with_flags(libc::IFF_UP as u32, libc::IFF_UP as u32)
+}
+
+fn build_ifinfomsg_with_flags(flags: u32, change: u32) -> Vec<u8> {
     let mut buf = Vec::with_capacity(16);
     buf.push(AF_UNSPEC as u8);
     buf.push(0);
     buf.extend_from_slice(&0u16.to_le_bytes());
     buf.extend_from_slice(&0i32.to_le_bytes());
-    buf.extend_from_slice(&0u32.to_le_bytes());
-    buf.extend_from_slice(&0u32.to_le_bytes());
+    buf.extend_from_slice(&flags.to_le_bytes());
+    buf.extend_from_slice(&change.to_le_bytes());
     buf
+}
+
+/// Extracts a negative errno from an `NLMSG_ERROR` message. An `NLMSG_ERROR`
+/// with errno 0 is a positive acknowledgement, not a failure.
+fn netlink_error(message: &[u8]) -> Option<std::io::Error> {
+    if message.len() >= NLMSG_HDR_SIZE + 4 {
+        let code = i32::from_le_bytes([
+            message[NLMSG_HDR_SIZE],
+            message[NLMSG_HDR_SIZE + 1],
+            message[NLMSG_HDR_SIZE + 2],
+            message[NLMSG_HDR_SIZE + 3],
+        ]);
+        if code < 0 {
+            return Some(std::io::Error::from_raw_os_error(-code));
+        }
+    }
+    None
 }
 
 fn build_ifaddrmsg(family: u8, prefixlen: u8, index: i32) -> Vec<u8> {
@@ -503,9 +530,12 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
                     break;
                 }
                 if nlmsg_type == NLMSG_ERROR as u32 {
-                    return Err(VesselError::Network(
-                        "netlink error creating bridge".to_string(),
-                    ));
+                    if let Some(error) = netlink_error(&buf[offset..offset + nlmsg_len]) {
+                        return Err(VesselError::Network(format!(
+                            "netlink error creating bridge: {error}"
+                        )));
+                    }
+                    break;
                 }
                 offset += nlmsg_len;
             }
@@ -586,9 +616,12 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
                     break;
                 }
                 if nlmsg_type == NLMSG_ERROR as u32 {
-                    return Err(VesselError::Network(
-                        "netlink error adding bridge address".to_string(),
-                    ));
+                    if let Some(error) = netlink_error(&buf[offset..offset + nlmsg_len]) {
+                        return Err(VesselError::Network(format!(
+                            "netlink error adding bridge address: {error}"
+                        )));
+                    }
+                    break;
                 }
                 offset += nlmsg_len;
             }
@@ -596,12 +629,13 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
         }
         drop(socket);
 
-        // Set the bridge up: RTM_NEWLINK with IFLA_IFNAME and IFLA_OPERSTATE
+        // Set the bridge up: RTM_NEWLINK with IFLA_IFNAME and IFF_UP.
         let socket = self.socket.lock().unwrap();
         let seq = socket.seq.fetch_add(1, Ordering::Relaxed);
-        let mut payload = build_ifinfomsg();
+        let mut payload = build_ifinfomsg_up();
         payload.extend_from_slice(&build_rtattr(IFLA_IFNAME, name_bytes));
-        payload.extend_from_slice(&build_rtattr(IFLA_OPERSTATE, &[IF_OPER_UP as u8]));
+        // IFF_UP is set in the ifinfomsg flags; operstate is derived by the
+        // kernel.
         let total_len = NLMSG_HDR_SIZE + payload.len();
         let mut buf = build_nlmsg_hdr(
             total_len,
@@ -663,9 +697,12 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
                     break;
                 }
                 if nlmsg_type == NLMSG_ERROR as u32 {
-                    return Err(VesselError::Network(
-                        "netlink error bringing bridge up".to_string(),
-                    ));
+                    if let Some(error) = netlink_error(&buf[offset..offset + nlmsg_len]) {
+                        return Err(VesselError::Network(format!(
+                            "netlink error bringing bridge up: {error}"
+                        )));
+                    }
+                    break;
                 }
                 offset += nlmsg_len;
             }
@@ -761,9 +798,12 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
                     break;
                 }
                 if nlmsg_type == NLMSG_ERROR as u32 {
-                    return Err(VesselError::Network(
-                        "netlink error creating veth".to_string(),
-                    ));
+                    if let Some(error) = netlink_error(&buf[offset..offset + nlmsg_len]) {
+                        return Err(VesselError::Network(format!(
+                            "netlink error creating veth: {error}"
+                        )));
+                    }
+                    break;
                 }
                 offset += nlmsg_len;
             }
@@ -781,9 +821,10 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
         // 3. Set host_if up via netlink
         let socket = self.socket.lock().unwrap();
         let seq = socket.seq.fetch_add(1, Ordering::Relaxed);
-        let mut payload = build_ifinfomsg();
+        let mut payload = build_ifinfomsg_up();
         payload.extend_from_slice(&build_rtattr(IFLA_IFNAME, host_bytes));
-        payload.extend_from_slice(&build_rtattr(IFLA_OPERSTATE, &[IF_OPER_UP as u8]));
+        // IFF_UP is set in the ifinfomsg flags; operstate is derived by the
+        // kernel.
         let total_len = NLMSG_HDR_SIZE + payload.len();
         let mut buf = build_nlmsg_hdr(
             total_len,
@@ -845,9 +886,12 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
                     break;
                 }
                 if nlmsg_type == NLMSG_ERROR as u32 {
-                    return Err(VesselError::Network(
-                        "netlink error setting host_if up".to_string(),
-                    ));
+                    if let Some(error) = netlink_error(&buf[offset..offset + nlmsg_len]) {
+                        return Err(VesselError::Network(format!(
+                            "netlink error setting host_if up: {error}"
+                        )));
+                    }
+                    break;
                 }
                 offset += nlmsg_len;
             }
@@ -1104,9 +1148,10 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
     fn bring_up_loopback(&self) -> Result<(), VesselError> {
         let socket = self.socket.lock().unwrap();
         let seq = socket.seq.fetch_add(1, Ordering::Relaxed);
-        let mut payload = build_ifinfomsg();
+        let mut payload = build_ifinfomsg_up();
         payload.extend_from_slice(&build_rtattr(IFLA_IFNAME, b"lo\0"));
-        payload.extend_from_slice(&build_rtattr(IFLA_OPERSTATE, &[IF_OPER_UP as u8]));
+        // IFF_UP is set in the ifinfomsg flags; operstate is derived by the
+        // kernel.
         let total_len = NLMSG_HDR_SIZE + payload.len();
         let mut buf = build_nlmsg_hdr(
             total_len,
@@ -1168,9 +1213,12 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
                     break;
                 }
                 if nlmsg_type == NLMSG_ERROR as u32 {
-                    return Err(VesselError::Network(
-                        "netlink error bringing up loopback".to_string(),
-                    ));
+                    if let Some(error) = netlink_error(&buf[offset..offset + nlmsg_len]) {
+                        return Err(VesselError::Network(format!(
+                            "netlink error bringing up loopback: {error}"
+                        )));
+                    }
+                    break;
                 }
                 offset += nlmsg_len;
             }

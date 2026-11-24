@@ -219,7 +219,17 @@ fn check_policy(
     Ok(0)
 }
 
-fn show_audit(
+/// Parses `--since 7d` into seconds for the audit filter.
+pub fn parse_since(value: Option<&str>) -> Result<Option<u64>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let duration = vessel_core::units::parse_duration(value)?;
+    Ok(Some(duration.as_secs()))
+}
+
+/// Prints audit entries. Shared by `vessel audit` and `vessel policy audit`.
+pub fn show_audit(
     limit: usize,
     json_output: bool,
     denials: bool,

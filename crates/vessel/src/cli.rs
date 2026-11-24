@@ -354,8 +354,8 @@ pub enum Commands {
         /// Subcommand: `run`, `start`, `exec`, `stop`.
         #[arg(value_name = "SUBCOMMAND")]
         subcommand: String,
-        /// Container selector (for `start`, `exec`, `stop`).
-        #[arg(value_name = "CONTAINER")]
+        /// Container selector for `start`, `exec`, `stop`.
+        #[arg(long, value_name = "CONTAINER")]
         container: Option<String>,
         /// Project directory to bind-mount read-only into the container (`run` only).
         #[arg(long, value_name = "DIR")]
@@ -369,9 +369,34 @@ pub enum Commands {
         /// Network mode: `none` or `egress`.
         #[arg(long, value_name = "MODE", default_value = "none")]
         net: String,
+        /// Time-to-live for `start` sessions (e.g. `30m`, `2h`).
+        #[arg(long, value_name = "DURATION", default_value = "1h")]
+        ttl: String,
         /// Command and arguments to run (after --, for `run`/`exec`).
-        #[arg(value_name = "CMD")]
+        #[arg(
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            value_name = "CMD"
+        )]
         cmd: Vec<String>,
+    },
+    /// Show recent policy audit entries (alias for `policy audit`).
+    Audit {
+        /// Number of entries to show.
+        #[arg(short = 'n', long, default_value = "10")]
+        limit: usize,
+        /// Output as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Show only denied entries.
+        #[arg(long)]
+        denials: bool,
+        /// Show only entries since this duration ago (for example `7d`, `30m`).
+        #[arg(long, value_name = "DURATION")]
+        since: Option<String>,
+        /// Filter by principal profile (e.g. agent, developer, admin).
+        #[arg(long, value_name = "PROFILE")]
+        profile: Option<String>,
     },
     /// Show one container's configuration and state.
     Inspect { container: String },

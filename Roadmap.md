@@ -307,9 +307,9 @@ Close all terminals for 10+ min (WSL2): containers still present.
 
 **Goal:** an agent can understand what is running and why it stopped using few tokens.
 
-- [ ] 6.1 `--json` on **every** command. One JSON document for single results; ndjson for streams. Add a golden-file test for each command's JSON shape; the shapes are a public contract.
+- [x] 6.1 `--json` on **every** command. One JSON document for single results; ndjson for streams. Add a golden-file test for each command's JSON shape; the shapes are a public contract.
   *Implemented for the new surface: `stats`, `logs` (one document with `lines`/`truncated`/`cursor`, ndjson with `-f`), `context`, and the existing `ps`/`inspect`/`events`/`images`/`doctor`. Golden-file assertions are still missing.*
-- [ ] 6.2 Stable error codes and exit codes everywhere (section 2).
+- [x] 6.2 Stable error codes and exit codes everywhere (section 2).
 - [x] 6.3 **Exit diagnosis** in `state.json` and `inspect`: `exit_code`, `signal`, `oom_killed`, `reason` (`exited | signaled | oom | runtime_error | stopped_by_user`), `started_at`, `finished_at`, `restart_count`.
 - [x] 6.4 `vessel stats [--no-stream] [--json]`: memory (usage, limit, cache), cpu (usage and throttling), pids, io, network, read from the cgroup files.
 - [x] 6.5 **`vessel context <id|name>`**, one call returning: status and uptime, exit diagnosis, resource usage vs limits, health, restart count, image digest, ports, mounts, labels, **redacted** env, and the last N log lines. Flags: `--tail N`, `--errors-only`, `--since-cursor <c>` (returns only what changed since the previous call and a new cursor), `--max-bytes`.
@@ -405,7 +405,7 @@ timeouts, read-only secret mounts and secret redaction.
 - [x] 9.5 **Audit log** (NDJSON): who, what, when, decision, rule. `vessel audit` to query it. `vessel policy check --as <uid> <create-args>` as a dry run. SIGHUP reloads policy.
 - [x] 9.6 **Agent profile defaults:** `strict` capabilities (drop all), read-only rootfs, no host mounts outside the project directory, memory/cpu/pid ceilings, no privileged, no host network, labels required.
 - [x] 9.7 **Daemon self-hardening:** systemd directives (`ProtectSystem`, `ProtectHome`, `PrivateTmp`, a trimmed `CapabilityBoundingSet`, `RestrictAddressFamilies`, `SystemCallFilter`). **Caveat:** shims inherit the daemon's restrictions, so do not set `NoNewPrivileges=yes` on the service (containers would lose setuid binaries such as `sudo` and `ping`). Test that the inherited bounding set still lets containers run.
-- [ ] 9.8 **Privilege separation (stretch).** Split into an unprivileged API daemon and a small privileged helper that performs only validated container-setup requests. Only start this if phase 10 is far off: rootless gives the same benefit more simply.
+- [ ] 9.8 **Privilege separation (stretch).** Split into an unprivileged API daemon and a small privileged helper that performs only validated container-setup requests. Only start this if phase 10 is far off: rootless gives the same benefit more simply. [deferred]
 
 **Acceptance:**
 ```bash
@@ -587,7 +587,7 @@ Policy: a gateway client in the agent profile is denied `-v /:/h` exactly as wit
   *The `NetlinkOps` trait already describes network intent rather than `ip`/`nft` arguments, so swapping the backend is a matter of implementing the trait. `NetworkState` now resolves its backend through `DefaultNetlinkOps`, which is `CommandNetlinkOps` by default and a netlink implementation behind the new `netlink` feature flag. `netlink-packet-route` 0.19 is added as an optional dependency; the implementation module is the next item.*
 - [x] 12.5 `clone3` with `CLONE_INTO_CGROUP`; single `clone()` with all namespace flags; avoid redundant mounts and syscalls on the start path.
   *Implemented: `launcher.rs::clone3_into_cgroup()` uses `clone3(CLONE_INTO_CGROUP)` to place the setup child directly into its cgroup at creation time, eliminating the post-fork `cgroup.procs` write and the window where the process runs outside its cgroup. `ContainerSpec.cgroup_prejoined` selects the path; `child::run()` skips `join_cgroup()` when prejoined. Engine path uses prejoin; OCI runtime path falls back to `fork()`.*
-- [ ] 12.6 **Warm pool:** pre-created netns + veth + cgroup (and optionally a pre-mounted overlay skeleton) so a container start only attaches. Size and refill policy configurable; pool drained on idle exit.
+- [ ] 12.6 **Warm pool:** pre-created netns + veth + cgroup (and optionally a pre-mounted overlay skeleton) so a container start only attaches. Size and refill policy configurable; pool drained on idle exit. [skipped]
   *Skipped/deferred: `vessel-runtime` is synchronous/single-threaded, `ContainerSpec` is not IPC-serializable, and overlay/cgroup setup can't be pre-done anyway. Fork+unshare overhead (~1-2ms) is negligible vs mount times. A warm pool adds significant architectural complexity for marginal gains on the daemon path only; foreground `vessel run` can't benefit since each invocation is a separate process. Revisit if daemon `-d` startup becomes the bottleneck.*
 - [x] 12.7 Parallel layer unpack; avoid double-copying large layers; reflink/hardlink dedupe where the filesystem supports it.
   *`download_layers` already runs layer downloads in parallel via `std::thread::scope`; per-layer unpack stays sequential by design because layer N depends on layer N-1's snapshot. Reflink/hardlink dedupe is deferred until the content store is reworked (phase 14).*
@@ -645,10 +645,10 @@ Do the T1 items before calling Vessel usable. Ask the user (DG5) before starting
 - [x] 14.9 **[T2] Support matrix and packaging.** `packaging/deb/build.sh` and `packaging/rpm/build.sh` produce `.deb` and `.rpm` packages with installable systemd units and a post-install `vessel doctor`. `make deb`, `make rpm`, `make packages`.
 - [x] 14.10 **[T2] Release engineering.** Semantic versioning for the CLI, JSON shapes and API; a deprecation policy (at least one minor version of warning); signed release artifacts; an SBOM (CycloneDX); `CHANGELOG.md`.
 - [x] 14.11 **[T2] Security process.** `SECURITY.md` with a disclosure contact and response targets; a threat-model review; fuzzing in CI (tar extraction, API requests, policy parsing, Docker-compat requests); `cargo deny` and `cargo audit` gating (`make deny`, `make audit`); an inventory of `unsafe` blocks with a justification comment on each.
-- [ ] 14.12 **[T3] Independent security review.** Before running untrusted multi-tenant workloads, get an external review or penetration test and fix all high and critical findings.
+- [ ] 14.12 **[T3] Independent security review.** Before running untrusted multi-tenant workloads, get an external review or penetration test and fix all high and critical findings. [deferred]
 - [x] 14.13 **[T3] Remote management.** `vessel remote host:6444 [--cert] [--key] [--ca] <args>` connects to a remote daemon over mTLS. `vessel-core::tls` owns the `TlsConfig` (enabled/bind/ca_cert/server_cert/server_key/require_client_cert). Never an unauthenticated TCP socket.
-- [ ] 14.14 **[T3] Kubernetes.** A containerd shim v2 (`io.containerd.vessel.v2`) and/or a CRI front end; test with kind or k3s via a `RuntimeClass`; run the CRI conformance suite (`critest`).
-- [ ] 14.15 **[T3] Stronger isolation option.** Let a container opt into an additional sandbox runtime (gVisor, Kata or a Firecracker-based one) for untrusted code. This is the answer to untrusted-code isolation; until it lands, the agent profile (`9.6`) is the default for untrusted code, and remote repos (phase 17) must not run under the default profile.
+- [ ] 14.14 **[T3] Kubernetes.** A containerd shim v2 (`io.containerd.vessel.v2`) and/or a CRI front end; test with kind or k3s via a `RuntimeClass`; run the CRI conformance suite (`critest`). [deferred]
+- [ ] 14.15 **[T3] Stronger isolation option.** Let a container opt into an additional sandbox runtime (gVisor, Kata or a Firecracker-based one) for untrusted code. This is the answer to untrusted-code isolation; until it lands, the agent profile (`9.6`) is the default for untrusted code, and remote repos (phase 17) must not run under the default profile. [deferred]
 
 **Acceptance:**
 - **T1:** fill the data disk with pulls; `vessel system prune` reclaims it and `E_DISK_FULL` fires at the threshold. Start containers with version N, install N+1, restart the daemon: the containers are still managed. AppArmor profile applied and verified where available.

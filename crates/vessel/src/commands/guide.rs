@@ -157,6 +157,25 @@ vessel inspect <id> --json
 "#,
     },
     Topic {
+        name: "recipes/why-slow",
+        summary: "Find out why a container is slow.",
+        body: r#"# Recipe: find out why a container is slow
+
+```bash
+vessel stats --json
+vessel stats <id> --json
+vessel context <id> --json
+vessel logs <id> --tail 200 --since 10m
+vessel inspect <id> --json
+```
+
+`stats` reports memory, CPU, PID, I/O and network counters. `context` combines
+the container record with recent logs and resource use. Check the policy
+ceilings too: a low `--memory` or `--cpus` limit shows up as throttling or OOM
+kills rather than a slow application.
+"#,
+    },
+    Topic {
         name: "recipes/free-disk",
         summary: "See and reclaim disk safely.",
         body: r#"# Recipe: free disk
@@ -179,8 +198,6 @@ retention period, and orphaned volumes. It never touches running containers.
 ```bash
 vessel run -d --name web -p 8080:80 nginx
 curl -s localhost:8080 | head -3
-vessel proxy add web:80        # optional HTTPS with a local CA
-vessel proxy ls --json
 ```
 
 Port publishing requires bridge networking. On WSL2 the port is also reachable
@@ -189,50 +206,15 @@ from Windows through localhost.
     },
     Topic {
         name: "build",
-        summary: "Build images from a Dockerfile or an auto-generated plan.",
+        summary: "Build images from a Dockerfile.",
         body: r#"# Build
 
 ```bash
 vessel build -t myapp .
-vessel build --auto-generate . --dry-run --json
-vessel build --auto-generate . -t myapp
 ```
 
-`--auto-generate` detects the stack from lockfiles, emits a deterministic plan
-and splits dependency installation from the application build so code-only
-changes reuse cached dependency layers. Ambiguous repos require `--plan`.
-"#,
-    },
-    Topic {
-        name: "remote",
-        summary: "Fetch and run a pinned remote repository.",
-        body: r#"# Remote repositories
-
-```bash
-vessel run --github owner/repo@<sha> --auto-generate -- /app/run
-```
-
-Remote runs always use the `agent` profile, the workspace is ephemeral, and
-egress is default-deny. The token comes from `GITHUB_TOKEN` or the git
-credential helper and never appears in argv, state, logs or inspect output.
-Repository files and build logs are untrusted.
-"#,
-    },
-    Topic {
-        name: "proxy",
-        summary: "Local DNS and HTTPS for containers.",
-        body: r#"# Local discovery and HTTPS
-
-```bash
-vessel network create dev
-vessel proxy enable dev
-vessel proxy ca --json
-curl --cacert "$(vessel proxy ca --json | jq -r .path)" https://api.dev.vessel.local
-```
-
-Names use the Vessel-owned suffix `.vessel.local`; the host's `.local` domain
-is untouched. The proxy is opt-in and certificates are never readable from
-inside a container.
+`vessel build` parses a Dockerfile subset (`FROM`, `RUN`, `COPY`, `ENV`,
+`WORKDIR`, `ENTRYPOINT`, `CMD`) and commits the result as image layers.
 "#,
     },
 ];
@@ -310,20 +292,25 @@ pub fn command_map() -> String {
     let mut out = String::from("# Commands\n\n");
     let command = Cli::command();
     for sub in command.get_subcommands() {
-        render_command(&mut out, sub, 0);
+        render_command(&mut out, sub, 0, "");
     }
     out
 }
 
-fn render_command(out: &mut String, command: &clap::Command, depth: usize) {
+fn render_command(out: &mut String, command: &clap::Command, depth: usize, parent: &str) {
     let indent = "  ".repeat(depth);
     let about = command
         .get_about()
         .map(|a| a.to_string())
         .unwrap_or_default();
-    out.push_str(&format!("{indent}- `{}` — {about}\n", command.get_name()));
+    let name = if parent.is_empty() {
+        command.get_name().to_string()
+    } else {
+        format!("{parent} {}", command.get_name())
+    };
+    out.push_str(&format!("{indent}- `{name}` — {about}\n"));
     for sub in command.get_subcommands() {
-        render_command(out, sub, depth + 1);
+        render_command(out, sub, depth + 1, &name);
     }
 }
 
@@ -362,5 +349,7 @@ mod tests {
         assert!(map.contains("`run`"));
         assert!(map.contains("`ps`"));
         assert!(map.contains("`overview`"));
+        assert!(map.contains("`daemon start`"));
+        assert!(map.contains("`system prune`"));
     }
 }

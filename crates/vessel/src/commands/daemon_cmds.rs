@@ -13,27 +13,45 @@ use anyhow::{bail, Result};
 /// Container output is untrusted data; callers should not execute it.
 pub(crate) fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\x1b' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'[' {
-                // CSI sequence: ESC [ ... final byte
-                i += 2;
-                while i < bytes.len() && !bytes[i].is_ascii_alphabetic() {
-                    i += 1;
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    // CSI: ESC [ parameters/intermediates final byte 0x40..=0x7e.
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
                 }
-                if i < bytes.len() {
-                    i += 1; // skip the final byte
+                Some(']') => {
+                    // OSC: ESC ] ... terminated by BEL or ESC \.
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\x07' {
+                            break;
+                        }
+                        if next == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
                 }
-            } else {
-                // Single ESC + char sequence
-                i += 2;
+                Some(_) => {
+                    // Two-character escape sequence.
+                    chars.next();
+                }
+                None => {}
             }
-        } else {
-            out.push(bytes[i] as char);
-            i += 1;
+            continue;
         }
+        // Keep line structure; drop other C0 control characters.
+        if ch.is_control() && ch != '\n' && ch != '\r' && ch != '\t' {
+            continue;
+        }
+        out.push(ch);
     }
     out
 }
@@ -378,4 +396,31 @@ pub fn daemon_stop(json_output: bool) -> Result<i32> {
 
 fn short_id(id: &str) -> &str {
     id.get(..12).unwrap_or(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_ansi;
+
+    #[test]
+    fn strips_csi_and_preserves_unicode() {
+        assert_eq!(strip_ansi("\x1b[31mred\x1b[0m café"), "red café");
+        assert_eq!(strip_ansi("\x1b[?25lhidden\x1b[?25h"), "hidden");
+        assert_eq!(strip_ansi("progress\x1b[2K\r100%"), "progress\r100%");
+    }
+
+    #[test]
+    fn strips_osc_sequences() {
+        assert_eq!(strip_ansi("\x1b]0;title\x07body"), "body");
+        assert_eq!(
+            strip_ansi("\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\"),
+            "link"
+        );
+    }
+
+    #[test]
+    fn strips_other_control_characters() {
+        assert_eq!(strip_ansi("a\x08b\x00c"), "abc");
+        assert_eq!(strip_ansi("line1\nline2\tok"), "line1\nline2\tok");
+    }
 }

@@ -1,3 +1,10 @@
+//! `vessel` command-line interface.
+//!
+//! Dispatches container, image, network, volume, policy, daemon and agent
+//! commands. The CLI is synchronous; daemon-backed operations use a small
+//! blocking HTTP/JSON client over a unix socket. Every command supports
+//! `--json`, and stdout carries data only.
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -452,7 +459,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Commands::Agent { subcommand, target } => {
-            commands::agent::execute(&subcommand, target.as_deref())?;
+            commands::agent::execute(&subcommand, target.as_deref(), json)?;
             Ok(0)
         }
         Commands::Sandbox {
@@ -462,20 +469,19 @@ fn dispatch(cli: Cli) -> Result<i32> {
             image,
             mem,
             net,
+            ttl,
             cmd,
-        } => {
-            commands::sandbox::execute(
-                &subcommand,
-                container.as_deref(),
-                project.as_deref(),
-                &image,
-                &mem,
-                &net,
-                &cmd,
-                json,
-            )?;
-            Ok(0)
-        }
+        } => commands::sandbox::execute(
+            &subcommand,
+            container.as_deref(),
+            project.as_deref(),
+            &image,
+            &mem,
+            &net,
+            &ttl,
+            &cmd,
+            json,
+        ),
         Commands::Inspect { container } => {
             commands::inspect::execute(&container, json)?;
             Ok(0)
@@ -510,6 +516,16 @@ fn dispatch(cli: Cli) -> Result<i32> {
             1
         }),
         Commands::Policy { command } => commands::policy::execute(command, json),
+        Commands::Audit {
+            limit,
+            json: audit_json,
+            denials,
+            since,
+            profile,
+        } => {
+            let since = commands::policy::parse_since(since.as_deref())?;
+            commands::policy::show_audit(limit, audit_json || json, denials, since, profile)
+        }
         Commands::System { command } => match command {
             SystemCommands::Df => {
                 commands::system::df(is_rootless(), json)?;

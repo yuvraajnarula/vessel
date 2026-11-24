@@ -124,7 +124,15 @@ impl Cgroup {
             self.write("memory.swap.max", &format!("{swap}\n"))?;
         }
         if let Some(quota) = limits.cpu_quota {
-            self.write("cpu.max", &format!("{quota} {}\n", limits.cpu_period))?;
+            // Rootless delegations may not expose cpu.max. The controller
+            // setup already logs the degradation; do not fail the run.
+            if self
+                .path
+                .as_ref()
+                .is_some_and(|path| path.join("cpu.max").exists())
+            {
+                self.write("cpu.max", &format!("{quota} {}\n", limits.cpu_period))?;
+            }
         }
         if let Some(pids) = limits.pids_max {
             self.write("pids.max", &format!("{pids}\n"))?;
@@ -212,13 +220,25 @@ fn ensure_controllers(
     };
 
     let root = if rootless {
-        // For rootless, the user's cgroup is the effective root
-        parent.parent().unwrap_or(Path::new("/sys/fs/cgroup"))
+        // The delegated service cgroup is the effective root for a rootless
+        // user. Do not try to write to its parent (`user-<uid>.slice`): that
+        // slice belongs to systemd, not to the user.
+        parent
     } else {
         Path::new("/sys/fs/cgroup")
     };
 
     for controller in ["memory", "pids", "cpu"] {
+        // A rootless delegation commonly exposes only memory and pids. The
+        // cpu controller cannot be enabled from inside the user slice, so an
+        // unprivileged `--cpus` request degrades to no CPU quota instead of
+        // failing the whole container.
+        if rootless && controller == "cpu" {
+            if needed(controller) {
+                tracing::debug!("cpu controller is unavailable in rootless mode");
+            }
+            continue;
+        }
         if let Err(error) = enable_controller(root, parent, controller) {
             if needed(controller) {
                 return Err(VesselError::Cgroup(format!(
