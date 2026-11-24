@@ -325,7 +325,17 @@ fn logs_schema() -> Value {
     schema["type"] = json!("object");
     schema["required"] = json!(["lines", "truncated", "cursor"]);
     schema["properties"] = json!({
-        "lines": { "type": "array", "items": { "type": "object" } },
+        "lines": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["line", "untrusted"],
+                "properties": {
+                    "line": { "type": "string" },
+                    "untrusted": { "type": "boolean" }
+                }
+            }
+        },
         "truncated": { "type": "boolean" },
         "cursor": { "type": ["integer", "null"] }
     });

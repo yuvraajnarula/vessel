@@ -8,6 +8,35 @@ use std::io::{BufRead, Write};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
+
+/// Strips ANSI escape sequences and terminal control codes from `s`.
+/// Container output is untrusted data; callers should not execute it.
+pub(crate) fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\x1b' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+                // CSI sequence: ESC [ ... final byte
+                i += 2;
+                while i < bytes.len() && !bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1; // skip the final byte
+                }
+            } else {
+                // Single ESC + char sequence
+                i += 2;
+            }
+        } else {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    out
+}
 use serde_json::{json, Value};
 
 use vessel_engine::RunOptions;
@@ -118,6 +147,7 @@ pub fn logs(
     since_cursor: Option<u64>,
     label_filter: Option<&str>,
     timestamps: bool,
+    raw: bool,
     json_output: bool,
 ) -> Result<()> {
     let mut path = format!("/v1/containers/{selector}/logs");
@@ -158,7 +188,21 @@ pub fn logs(
     }
 
     if json_output && !follow {
-        let value = Client::new().request("GET", &path, None)?;
+        let mut value = Client::new().request("GET", &path, None)?;
+        // Container output is untrusted: strip ANSI by default, mark lines.
+        if let Some(logs) = value.get_mut("logs").and_then(|v| v.as_array_mut()) {
+            for entry in logs {
+                if let Some(line) = entry.get("line").and_then(|v| v.as_str()) {
+                    let stripped = if raw {
+                        line.to_string()
+                    } else {
+                        strip_ansi(line)
+                    };
+                    entry["line"] = json!(stripped);
+                    entry["untrusted"] = json!(true);
+                }
+            }
+        }
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
@@ -170,13 +214,14 @@ pub fn logs(
         for line in reader.lines() {
             let line = line?;
             if !line.trim().is_empty() {
+                let line = if raw { line } else { strip_ansi(&line) };
                 writeln!(out, "{line}")?;
                 out.flush()?;
             }
         }
         return Ok(());
     }
-    crate::commands::observe::stream_log_text(reader, timestamps, follow)
+    crate::commands::observe::stream_log_text(reader, timestamps, follow, raw)
 }
 
 /// Percent-encodes a query value; the daemon decodes `%XX` and `+`.

@@ -287,6 +287,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
             since_cursor,
             filter,
             timestamps,
+            raw,
         } => {
             commands::daemon_cmds::logs(
                 &container,
@@ -300,6 +301,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
                 since_cursor,
                 commands::filter::label(&filter)?.as_deref(),
                 timestamps,
+                raw,
                 json,
             )?;
             Ok(0)
@@ -317,6 +319,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
             since_cursor,
             errors_only,
             max_bytes,
+            raw,
         } => {
             commands::observe::context(
                 &container,
@@ -325,6 +328,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
                 errors_only,
                 max_bytes,
                 json,
+                raw,
             )?;
             Ok(0)
         }

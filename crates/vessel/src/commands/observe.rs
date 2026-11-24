@@ -4,7 +4,7 @@ use std::io::{BufRead, Write};
 use std::time::Duration;
 
 use anyhow::Result;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::client::Client;
 
@@ -73,6 +73,7 @@ pub fn context(
     errors_only: bool,
     max_bytes: u64,
     json_output: bool,
+    raw: bool,
 ) -> Result<()> {
     let mut path = format!("/v1/containers/{container}/context?tail={tail}&max_bytes={max_bytes}");
     if let Some(cursor) = since_cursor {
@@ -81,8 +82,24 @@ pub fn context(
     if errors_only {
         path.push_str("&errors_only=1");
     }
-    let value = Client::new().request("GET", &path, None)?;
+    let mut value = Client::new().request("GET", &path, None)?;
     if json_output {
+        // Container output is untrusted: strip ANSI by default, mark lines.
+        if let Some(logs) = value.get_mut("logs").and_then(|v| v.as_object_mut()) {
+            if let Some(lines) = logs.get_mut("lines").and_then(|v| v.as_array_mut()) {
+                for line in lines {
+                    if let Some(text) = line.get("text").and_then(|v| v.as_str()) {
+                        let stripped = if raw {
+                            text.to_string()
+                        } else {
+                            crate::commands::daemon_cmds::strip_ansi(text)
+                        };
+                        line["text"] = json!(stripped);
+                        line["untrusted"] = json!(true);
+                    }
+                }
+            }
+        }
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
@@ -182,7 +199,14 @@ pub fn context(
         .cloned()
         .unwrap_or_default()
     {
-        let text = line.get("text").and_then(Value::as_str).unwrap_or("");
+        let mut text = line
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if !raw {
+            text = crate::commands::daemon_cmds::strip_ansi(&text);
+        }
         let count = line.get("count").and_then(Value::as_u64).unwrap_or(1);
         let stream = line
             .get("stream")
@@ -198,7 +222,12 @@ pub fn context(
 }
 
 /// Reads a `logs` stream for text rendering; `follow` controls flushing.
-pub fn stream_log_text(reader: impl BufRead, timestamps: bool, follow: bool) -> Result<()> {
+pub fn stream_log_text(
+    reader: impl BufRead,
+    timestamps: bool,
+    follow: bool,
+    raw: bool,
+) -> Result<()> {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     for line in reader.lines() {
@@ -207,11 +236,14 @@ pub fn stream_log_text(reader: impl BufRead, timestamps: bool, follow: bool) -> 
             continue;
         }
         let value: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-        let text = value
+        let mut text = value
             .get("text")
             .and_then(Value::as_str)
             .unwrap_or(&line)
             .to_string();
+        if !raw {
+            text = crate::commands::daemon_cmds::strip_ansi(&text);
+        }
         let count = value.get("count").and_then(Value::as_u64).unwrap_or(1);
         let suffix = if count > 1 {
             format!(" (x{count})")

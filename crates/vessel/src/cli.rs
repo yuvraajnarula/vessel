@@ -528,6 +528,11 @@ pub enum Commands {
         /// Prefix each line with its timestamp.
         #[arg(short = 't', long = "timestamps")]
         timestamps: bool,
+
+        /// Keep ANSI escape sequences and terminal control codes (default:
+        /// stripped from container output).
+        #[arg(long)]
+        raw: bool,
     },
     /// Show live resource usage from the container cgroup.
     Stats {
@@ -556,6 +561,10 @@ pub enum Commands {
         /// Cap the log payload size (oldest lines are dropped first).
         #[arg(long = "max-bytes", default_value_t = 65536)]
         max_bytes: u64,
+
+        /// Keep ANSI escape sequences (default: stripped from container output).
+        #[arg(long)]
+        raw: bool,
     },
     /// Show lifecycle events, oldest first.
     Events {
