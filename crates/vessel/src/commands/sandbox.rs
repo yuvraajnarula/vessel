@@ -4,8 +4,9 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+use crate::client::Client;
 use anyhow::{bail, Result};
-use serde_json::json;
+use serde_json::{json, Value};
 
 const STDOUT_TAIL_BYTES: usize = 64 * 1024;
 const STDERR_TAIL_BYTES: usize = 64 * 1024;
@@ -13,6 +14,7 @@ const STDERR_TAIL_BYTES: usize = 64 * 1024;
 /// Executes a sandbox subcommand.
 pub fn execute(
     subcommand: &str,
+    container: Option<&str>,
     project: Option<&str>,
     image: &str,
     mem: &str,
@@ -22,9 +24,9 @@ pub fn execute(
 ) -> Result<i32> {
     match subcommand {
         "run" => sandbox_run(project, image, mem, net, cmd, json_output),
-        "start" => bail!("`vessel sandbox start` is not yet implemented"),
-        "exec" => bail!("`vessel sandbox exec` is not yet implemented"),
-        "stop" => bail!("`vessel sandbox stop` is not yet implemented"),
+        "start" => sandbox_start(image, mem, net, json_output),
+        "exec" => sandbox_exec(container, cmd, json_output),
+        "stop" => sandbox_stop(container, json_output),
         other => {
             bail!("unknown sandbox subcommand {other:?}; use `run`, `start`, `exec` or `stop`")
         }
@@ -141,6 +143,83 @@ fn sandbox_run(
     }
 
     Ok(exit_code)
+}
+
+/// Starts a detached sandbox container via the daemon and returns its id.
+fn sandbox_start(image: &str, mem: &str, net: &str, json_output: bool) -> Result<i32> {
+    let client = Client::new();
+    let body = json!({
+        "image": image,
+        "detach": true,
+        "memory": mem,
+        "cpus": 1,
+        "pids_limit": 64,
+        "read_only_rootfs": true,
+        "no_new_privs": true,
+        "cap_drop": ["ALL"],
+        "network": net,
+        "log_driver": "json-file",
+    });
+    let value = client.request("POST", "/v1/containers", Some(&body))?;
+    let id = value
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!("{}", short_id(&id));
+    }
+    Ok(0)
+}
+
+/// Execs a command into a running sandbox container via the daemon.
+fn sandbox_exec(container: Option<&str>, cmd: &[String], json_output: bool) -> Result<i32> {
+    let container =
+        container.ok_or_else(|| anyhow::anyhow!("exec requires a container selector"))?;
+    if cmd.is_empty() {
+        bail!("exec requires a command (after --)");
+    }
+    let client = Client::new();
+    let body = json!({
+        "argv": cmd,
+        "tty": false,
+    });
+    let _response = client.request(
+        "POST",
+        &format!("/v1/containers/{container}/exec"),
+        Some(&body),
+    )?;
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&json!({"ok": true}))?);
+    } else {
+        println!("exec started in {container}");
+    }
+    Ok(0)
+}
+
+/// Stops a sandbox container via the daemon.
+fn sandbox_stop(container: Option<&str>, json_output: bool) -> Result<i32> {
+    let container =
+        container.ok_or_else(|| anyhow::anyhow!("stop requires a container selector"))?;
+    let client = Client::new();
+    let _response = client.request(
+        "POST",
+        &format!("/v1/containers/{container}/stop?timeout=10"),
+        None,
+    )?;
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&json!({"ok": true}))?);
+    } else {
+        println!("{container}");
+    }
+    Ok(0)
+}
+
+/// Returns the short form of a container id.
+fn short_id(id: &str) -> &str {
+    &id[..12.min(id.len())]
 }
 
 /// Returns the last `limit` bytes of `data`.

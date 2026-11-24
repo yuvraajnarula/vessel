@@ -457,6 +457,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
         }
         Commands::Sandbox {
             subcommand,
+            container,
             project,
             image,
             mem,
@@ -465,6 +466,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
         } => {
             commands::sandbox::execute(
                 &subcommand,
+                container.as_deref(),
                 project.as_deref(),
                 &image,
                 &mem,

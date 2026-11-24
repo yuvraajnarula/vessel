@@ -354,7 +354,10 @@ pub enum Commands {
         /// Subcommand: `run`, `start`, `exec`, `stop`.
         #[arg(value_name = "SUBCOMMAND")]
         subcommand: String,
-        /// Project directory to bind-mread-only into the container.
+        /// Container selector (for `start`, `exec`, `stop`).
+        #[arg(value_name = "CONTAINER")]
+        container: Option<String>,
+        /// Project directory to bind-mount read-only into the container (`run` only).
         #[arg(long, value_name = "DIR")]
         project: Option<String>,
         /// Image to run (default: alpine).
@@ -366,7 +369,7 @@ pub enum Commands {
         /// Network mode: `none` or `egress`.
         #[arg(long, value_name = "MODE", default_value = "none")]
         net: String,
-        /// Command and arguments to run (after --).
+        /// Command and arguments to run (after --, for `run`/`exec`).
         #[arg(value_name = "CMD")]
         cmd: Vec<String>,
     },
