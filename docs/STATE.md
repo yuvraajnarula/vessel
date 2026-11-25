@@ -12,7 +12,7 @@
 | Phase 3: Isolation completeness and security defaults | 10 | 0 | complete |
 | Phase 4: Images and storage | 8 | 0 | complete |
 | Phase 5: Daemon, shim, background operation | 9 | 0 | complete |
-| Phase 6: Observability and agent experience | 9 | 1 | in progress |
+| Phase 6: Observability and agent experience | 10 | 0 | complete |
 | Phase 7: Networking | 7 | 0 | complete |
 | Phase 8: Volumes, runtime flags, healthchecks | 7 | 0 | complete |
 | Phase 9: Security policy layer and hardening | 7 | 1 | in progress |

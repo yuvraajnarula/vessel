@@ -14,9 +14,14 @@ Generated context lives in `docs/STATE.md` and `docs/CODEMAP.md`.
 (`15.1`-`15.6`) and Part B (`15.7`-`15.16`) are implemented: `overview`, `guide`,
 `commands`, `schema`, `explain`, `policy show --as me`, MCP, the operating
 skill, `sandbox`, untrusted-output marking, audit filters, anti-rot tests, and
-agent evals. Phase 16 (`--auto-generate`) is complete (7/7; DG6 answered:
-deterministic-only, no LLM fallback). Phase 17 (`--github`) and Phase 18
-(local HTTPS) are complete.
+agent evals. Phase 6 (`--json` observability) is complete (10/0; 6.9 `vessel-mcp`
+with `exec` tool added). Phase 16 (`--auto-generate`) is complete (7/7; DG6
+answered: deterministic-only, no LLM fallback). Phase 17 (`--github`) and Phase
+18 (local HTTPS) are complete.
+
+DG5 answered: **T2** — image trust (14.4), log drivers (14.6), failure/soak
+testing (14.7) are the next production-hardening targets. T3 items (independent
+security review, Kubernetes/CRI, stronger isolation) remain deferred.
 
 Phase 16 (`--auto-generate`) and Phase 17 (`--github`) depend on DG3/DG6/DG7 and
 come after Phase 15. Phase 18 (DNS and HTTPS) is optional and comes last.

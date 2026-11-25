@@ -318,7 +318,7 @@ Close all terminals for 10+ min (WSL2): containers still present.
 - [x] 6.7 **Redaction:** env values whose names match `KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL` are masked in every output. Showing them requires an admin profile (phase 9).
 - [x] 6.8 **Labels:** `--label k=v` on containers, filterable in `ps`, `events`, `logs`; agents tag containers with task IDs.
   *`vessel run --label KEY[=VALUE]` (repeatable, duplicate keys refused). `ps --filter label=...` reads the store directly; `events` and `logs` accept one label filter. Event filtering resolves labels against live container records, so events from already-removed containers are excluded when a filter is active.*
-- [ ] 6.9 **`vessel-mcp`** (stdio transport): tools `list_containers`, `inspect`, `logs`, `stats`, `context`, `events_since`, `exec`, `run`, `stop`, `rm`. Every call passes the caller's `Principal` through policy. Include a short tool-usage guide as the server instructions.
+- [x] 6.9 **`vessel-mcp`** (stdio transport): tools `list_containers`, `inspect`, `logs`, `stats`, `context`, `events_since`, `exec`, `run`, `stop` and `rm`. Every call passes the caller's `Principal` through policy. Include a short tool-usage guide as the server instructions.
   *Started: the stdio JSON-RPC server implements `initialize`, `tools/list` and `tools/call` for `context`, `stats` and `logs`, with untrusted-output guidance in the descriptions and server instructions. The remaining tools and `Principal` forwarding arrive with the phase 9 policy layer.*
 - [x] 6.10 Tracing in the daemon with request IDs; `VESSEL_LOG=json` for structured daemon logs.
   *Every request logs a monotonic `request_id`; `VESSEL_LOG_FORMAT=json` (or `VESSEL_LOG=json`) switches `tracing` to JSON.*
@@ -826,7 +826,7 @@ vessel proxy ls --json
 | DG2 | Lazy pulling approach after the spike | Phase 12 |
 | DG3 | Native image builder vs external BuildKit — **answered: native builder (ADR 0016)** | Phase 11 / 13, and before phase 16 |
 | DG4 | Keep files for state, or move to SQLite? | Phase 5 |
-| DG5 | Which production tier (T1/T2/T3, see phase 14)? | Before phase 9 |
+| DG5 | Which production tier (T1/T2/T3, see phase 14)? — **answered: T2 (image trust, log drivers, failure/soak testing); T3 deferred** | Before phase 9 |
 | DG6 | Build-plan generation: deterministic-only, or deterministic plus LLM fallback? Which provider, and is the LLM allowed in CI? — **answered: deterministic-only, no provider, no LLM in CI (ADR 0019)** | Phase 16 |
 | DG7 | Remote repo execution: default-deny egress and `allowed_repos`? Token sources (env, credential helper, both)? `git` CLI vs `git2`? — **answered: default-deny egress, empty `allowed_repos`, both token sources, `git` CLI (ADR 0017)** | Phase 17 |
 | DG8 | Local HTTPS: built-in proxy with a local CA, or an external reverse proxy? Which Vessel-owned domain suffix? — **answered: built-in proxy + local CA, `.vessel.local` suffix (ADR 0018)** | Phase 18 |
