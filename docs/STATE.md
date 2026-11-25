@@ -20,7 +20,7 @@
 | Phase 11: Docker compatibility gateway | 7 | 0 | complete |
 | Phase 12: Performance and efficiency | 8 | 1 | in progress |
 | Phase 13: Ecosystem and extras | 6 | 0 | complete |
-| Phase 14: Production hardening | 9 | 6 | in progress |
+| Phase 14: Production hardening | 10 | 5 | in progress |
 | Phase 15: Agent onboarding and overview | 17 | 0 | complete |
 | Phase 16: Deterministic build planning (`--auto-generate`) | 7 | 0 | complete |
 | Phase 17: Remote repository execution (`--github`) | 7 | 0 | complete |
