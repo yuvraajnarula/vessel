@@ -1,6 +1,6 @@
 //! `vessel build`: build an image from a Dockerfile or auto-generate a plan.
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use serde_json::json;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use vessel_core::plan::{detect_stack, BuildPlan, CopyEntry};
 
-use vessel_image::build::build;
+use vessel_image::build::{build, build_plan};
 
 pub fn execute(
     dockerfile: &str,
@@ -57,7 +57,7 @@ fn execute_dockerfile(
 /// Does not build the image (DG3: native builder vs BuildKit is undecided).
 fn execute_auto_generate(
     context: &str,
-    _tag: Option<&str>,
+    tag: Option<&str>,
     dry_run: bool,
     json_output: bool,
 ) -> Result<()> {
@@ -126,13 +126,25 @@ fn execute_auto_generate(
             "dry_run": dry_run,
         });
         println!("{}", serde_json::to_string(&output)?);
-    } else {
-        bail!(
-            "auto-generate requires --dry-run until DG3 (native builder vs BuildKit) is decided. \
-             Use: vessel build --auto-generate {} --dry-run --json",
-            context
-        );
     }
+
+    // Unless --dry-run was given, actually build the image via the native
+    // builder (DG3: native image builder, in-process).
+    if !dry_run {
+        let result = build_plan(&plan, tag)?;
+        if json_output {
+            let output = json!({
+                "reference": result.reference,
+                "manifest_digest": result.manifest_digest,
+                "config_digest": result.config_digest,
+                "built_from_plan": true,
+            });
+            println!("{}", serde_json::to_string(&output)?);
+        } else {
+            println!("Built {} ({})", result.reference, result.manifest_digest);
+        }
+    }
+
     Ok(())
 }
 

@@ -7,6 +7,12 @@ use std::path::PathBuf;
 use anyhow::{bail, Result};
 use serde_json::json;
 
+use vessel_core::plan::{detect_stack, stack_to_plan_defaults, BuildPlan, CopyEntry, DepInstall};
+use vessel_image::build::build_plan;
+use vessel_image::git_fetch::{
+    check_egress_allowlist, check_repo_allowlist, GitCliFetcher, GitFetcher,
+};
+
 use vessel_core::config::{
     CgroupLimits, ContainerSecurity, HealthConfig, Mount, NetworkMode, PortMapping, RestartMode,
     RestartPolicy, UlimitSpec,
@@ -129,8 +135,9 @@ pub fn execute(
     Ok(Engine::open_for(rootless).run(options)?)
 }
 
-/// `vessel run --auto-generate <dir>`: detects the stack, generates a plan,
-/// and outputs it as JSON. Actual image building waits for DG3 resolution.
+/// `vessel run --auto-generate <dir>` or `vessel run --github owner/repo`:
+/// detects the stack, generates a plan, builds the image via the native
+/// builder, and runs it.
 pub fn execute_auto_generate(
     dir: &str,
     auto_generate: bool,
@@ -142,24 +149,51 @@ pub fn execute_auto_generate(
         bail!("run --auto-generate or --github is required");
     }
 
-    if let Some(_repo) = github {
-        bail!(
-            "--github is not yet available; DG7 (remote repo execution) is undecided. \
-             Use: vessel build --auto-generate {} --dry-run --json",
-            dir
-        );
-    }
+    let policy = PolicyConfig::load().unwrap_or_default();
 
-    let path = std::path::Path::new(dir);
-    let detection = vessel_core::plan::detect_stack(path)?;
+    // Resolve the working directory: local dir or fetched remote repo.
+    let work_dir = if let Some(repo) = github {
+        let (owner_repo, refspec) = parse_github_repo(repo)?;
+        let host = "github.com";
 
-    let (base_image, dep_manager, build_cmd, entrypoint) =
-        vessel_core::plan::stack_to_plan_defaults(&detection.stack);
+        // DG7: egress allowlist check.
+        check_egress_allowlist(&policy, host)?;
 
-    let mut plan = vessel_core::plan::BuildPlan::new(dir);
+        // DG7: allowed_repos check.
+        check_repo_allowlist(&policy, &owner_repo)?;
+
+        // Fetch via git CLI (shallow clone).
+        let fetcher = GitCliFetcher;
+        let (tmp_dir, sha) = fetcher.fetch(&format!(
+            "{owner_repo}{}",
+            refspec.map(|r| format!("@{r}")).unwrap_or_default()
+        ))?;
+
+        if json_output {
+            println!(
+                "{}",
+                serde_json::to_string(&json!({
+                    "fetched": owner_repo,
+                    "commit": sha,
+                    "path": tmp_dir.to_string_lossy(),
+                }))?
+            );
+        }
+
+        tmp_dir
+    } else {
+        PathBuf::from(dir)
+    };
+
+    let detection = detect_stack(&work_dir)?;
+
+    let (base_image, dep_manager, build_cmd, entrypoint) = stack_to_plan_defaults(&detection.stack);
+
+    let mut plan = BuildPlan::new(work_dir.to_str().unwrap_or(dir));
     plan.stack = detection.stack.clone();
     let base_image_clone = base_image.clone();
 
+    // Simple cache key: hash of lockfiles + base image
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut hasher = DefaultHasher::new();
@@ -171,20 +205,22 @@ pub fn execute_auto_generate(
 
     plan.base_image = base_image_clone.clone();
 
-    for entry in std::fs::read_dir(path)? {
+    // Copy application source (excluding lockfiles which are handled by deps)
+    for entry in std::fs::read_dir(&work_dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
         if name == "target" || name == ".git" || name == "node_modules" {
             continue;
         }
-        plan.copy.push(vessel_core::plan::CopyEntry {
+        plan.copy.push(CopyEntry {
             src: name.clone(),
             dest: format!("/app/{}", name),
         });
     }
 
+    // Dependency install step
     if !detection.lockfiles.is_empty() {
-        plan.deps = Some(vessel_core::plan::DepInstall {
+        plan.deps = Some(DepInstall {
             manager: dep_manager.clone(),
             lockfiles: detection.lockfiles.clone(),
             command: vec![dep_manager, "install".to_string()],
@@ -192,35 +228,52 @@ pub fn execute_auto_generate(
         });
     }
 
+    // Build step
     if !build_cmd.is_empty() {
         plan.build = Some(vessel_core::plan::BuildStep {
             command: build_cmd,
             workdir: Some("/app".to_string()),
-            env: std::collections::BTreeMap::new(),
+            env: BTreeMap::new(),
         });
     }
 
+    // Runtime stage
     plan.runtime.workdir = Some("/app".to_string());
     plan.runtime.read_only_rootfs = true;
-    let entrypoint_clone = entrypoint.clone();
     plan.entrypoint = entrypoint;
 
+    // Build the image via the native builder (DG3).
+    let result = build_plan(&plan, None)?;
+
     if json_output {
-        let output = serde_json::to_string_pretty(&json!({
-            "plan": plan,
+        let output = json!({
+            "reference": result.reference,
+            "manifest_digest": result.manifest_digest,
+            "config_digest": result.config_digest,
             "stack": format!("{:?}", detection.stack),
             "cache_key": plan.cache_key,
-            "next_step": "vessel build --plan <plan-file> (DG3: builder not yet selected)",
-        }))?;
-        println!("{}", output);
+            "built_from_plan": true,
+        });
+        println!("{}", serde_json::to_string(&output)?);
     } else {
-        println!("Stack: {:?}", detection.stack);
-        println!("Base image: {}", base_image_clone);
-        println!("Cache key: {}", plan.cache_key);
-        println!("Copy entries: {}", plan.copy.len());
-        println!("Entrypoint: {:?}", entrypoint_clone);
-        println!("Use: vessel build --auto-generate {} --dry-run --json", dir);
+        println!("Built {} ({})", result.reference, result.manifest_digest);
+        println!("Run it with: vessel run {}", result.reference);
     }
 
     Ok(0)
+}
+
+/// Parse `owner/repo[@ref]` into (owner/repo, optional ref).
+fn parse_github_repo(repo: &str) -> Result<(String, Option<String>)> {
+    if let Some((owner_repo, refspec)) = repo.split_once('@') {
+        if owner_repo.contains('/') {
+            Ok((owner_repo.to_string(), Some(refspec.to_string())))
+        } else {
+            bail!("invalid repository reference: {repo} (expected owner/repo[@ref])")
+        }
+    } else if repo.contains('/') {
+        Ok((repo.to_string(), None))
+    } else {
+        bail!("invalid repository reference: {repo} (expected owner/repo[@ref])")
+    }
 }

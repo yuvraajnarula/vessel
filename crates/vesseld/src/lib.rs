@@ -29,6 +29,7 @@ use vessel_core::{events::EventLog, id, paths};
 use vessel_engine::{Engine, PolicyDecision, PolicyEngine, RunOptions};
 
 pub mod http;
+pub mod proxy;
 
 static REQUEST_SEQ: AtomicU64 = AtomicU64::new(1);
 static ROOTLESS: AtomicBool = AtomicBool::new(false);
@@ -238,6 +239,27 @@ pub async fn run(config: Config) -> Result<()> {
     if let Err(error) = engine.reconcile_networks() {
         tracing::warn!(%error, "network reconciliation failed");
     }
+
+    // Start the DG8 HTTPS reverse proxy as a background task.
+    let proxy_listen_port: u16 = std::env::var("VESSEL_PROXY_PORT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(proxy::PROXY_DEFAULT_PORT);
+    let proxy_addr = format!("0.0.0.0:{proxy_listen_port}")
+        .parse::<std::net::SocketAddr>()
+        .unwrap();
+    let mut proxy = proxy::Proxy::new(config.rootless);
+    if let Err(error) = proxy.init_tls().await {
+        tracing::warn!(%error, "proxy TLS initialization failed; proxy will not serve HTTPS");
+    } else {
+        let proxy_listener = proxy.run(proxy_addr);
+        tokio::spawn(async move {
+            if let Err(error) = proxy_listener.await {
+                tracing::warn!(%error, "proxy listener exited");
+            }
+        });
+    }
+
     tracing::info!(socket = %config.socket.display(), "vesseld listening");
 
     let mut signals = signal_stream()?;

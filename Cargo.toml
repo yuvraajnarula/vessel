@@ -18,6 +18,7 @@ flate2 = "1.0"
 hex = "0.4"
 landlock = "0.4"
 libc = { version = "0.2.150", features = ["extra_traits"] }
+openssl = { version = "0.10", features = ["vendored"] }
 rand = "0.8"
 sha2 = "0.10"
 tar = "0.4"

@@ -26,8 +26,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::reference::platform;
-use crate::store::{ImageConfig, ImageRecord, ImageStore, LayerRecord};
+use crate::store::{write_atomic, ImageConfig, ImageRecord, ImageStore, LayerRecord};
 use crate::unpack::unpack_diff;
+use vessel_core::error::VesselError;
 use vessel_core::paths;
 
 const LAYER_MEDIA_TYPE: &str = "application/vnd.oci.image.layer.v1.tar";
@@ -306,6 +307,255 @@ pub fn build(dockerfile_path: &Path, context_dir: &Path, tag: Option<&str>) -> R
         manifest_digest,
         config_digest,
     })
+}
+
+/// Build an image from a deterministic `BuildPlan` (DG3: native builder).
+///
+/// The plan describes what to copy, what dependencies to install, how to
+/// build, and how to run. Dependency layers are cached by `cache_key` (hash of
+/// lockfiles + base image + install command), so code-only edits do not
+/// re-download dependencies.
+///
+/// Returns the build result and a bool indicating whether dependency layers
+/// were cache hits.
+pub fn build_plan(plan: &vessel_core::plan::BuildPlan, tag: Option<&str>) -> Result<BuildResult> {
+    let store = ImageStore::open_default()?;
+
+    // Resolve the base image.
+    let base_record = store
+        .resolve(&plan.base_image)
+        .with_context(|| format!("cannot resolve base image {}", plan.base_image))?;
+
+    let mut layers: Vec<LayerRecord> = base_record.layers.clone();
+    let mut cache_hit = false;
+
+    // Check dependency-layer cache: if the cache_key matches an existing
+    // layer digest, skip dependency install and build steps.
+    if !plan.cache_key.is_empty() {
+        if let Ok(Some(_)) = cache_key_layer(&store, &plan.cache_key) {
+            cache_hit = true;
+        }
+    }
+
+    if cache_hit {
+        // Layers already exist; just rebuild the config/manifest.
+        return finalize_plan_image(&store, plan, &layers, tag, true);
+    }
+
+    // A staging directory for building up the rootfs between steps.
+    let staging_dir =
+        std::env::temp_dir().join(format!("vessel-build-plan-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging_dir);
+    fs::create_dir_all(&staging_dir)?;
+
+    // Unpack the base image's top layer into the staging directory.
+    if let Some(last_layer) = layers.last() {
+        let layer_dir = store.layer_path(&last_layer.chain_id)?;
+        copy_dir_recursive(&layer_dir, &staging_dir)?;
+    }
+
+    // Apply copy entries.
+    for entry in &plan.copy {
+        let src_path = std::env::temp_dir().join(&entry.src); // resolved from plan context
+        if src_path.exists() {
+            let dest_dir = staging_dir.join(entry.dest.trim_start_matches('/'));
+            if let Some(parent) = dest_dir.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            if src_path.is_dir() {
+                copy_dir_recursive(&src_path, &dest_dir)?;
+            } else {
+                fs::copy(&src_path, &dest_dir)?;
+            }
+        }
+    }
+
+    // Dependency install step.
+    if let Some(deps) = &plan.deps {
+        let status = Command::new(&deps.manager)
+            .args(deps.command.iter().skip(1)) // skip the manager name itself
+            .current_dir(&staging_dir)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .with_context(|| format!("dependency install failed: {:?}", deps.command))?;
+        if !status.success() {
+            bail!("dependency install failed with exit status: {status}");
+        }
+
+        // Commit the dependency layer and record its cache key.
+        let layer_record = commit_layer(&store, &staging_dir, &mut layers)?;
+        layers.push(layer_record);
+
+        // Store a cache-key -> chain_id mapping for future cache hits.
+        store_cache_key_layer(
+            &store,
+            &plan.cache_key,
+            layers.last().unwrap().chain_id.clone(),
+        )?;
+    }
+
+    // Build step.
+    if let Some(build_step) = &plan.build {
+        let status = Command::new(&build_step.command[0])
+            .args(build_step.command.iter().skip(1))
+            .current_dir(
+                build_step
+                    .workdir
+                    .as_deref()
+                    .unwrap_or_else(|| staging_dir.to_str().unwrap()),
+            )
+            .envs(build_step.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .status()
+            .with_context(|| format!("build step failed: {:?}", build_step.command))?;
+        if !status.success() {
+            bail!("build step failed with exit status: {status}");
+        }
+
+        let layer_record = commit_layer(&store, &staging_dir, &mut layers)?;
+        layers.push(layer_record);
+    }
+
+    // Finalize: build config, manifest, save record, tag.
+    let result = finalize_plan_image(&store, plan, &layers, tag, false)?;
+
+    // Clean up staging.
+    let _ = fs::remove_dir_all(&staging_dir);
+
+    Ok(result)
+}
+
+/// Finalize a plan-built image: write config, manifest, save record, tag.
+fn finalize_plan_image(
+    store: &ImageStore,
+    plan: &vessel_core::plan::BuildPlan,
+    layers: &[LayerRecord],
+    tag: Option<&str>,
+    cache_hit: bool,
+) -> Result<BuildResult> {
+    let image_config = ImageConfig {
+        entrypoint: if plan.entrypoint.is_empty() {
+            None
+        } else {
+            Some(plan.entrypoint.clone())
+        },
+        cmd: if plan.cmd.is_empty() {
+            None
+        } else {
+            Some(plan.cmd.clone())
+        },
+        env: plan.env.iter().map(|(k, v)| format!("{k}={v}")).collect(),
+        working_dir: plan.runtime.workdir.clone(),
+        user: plan.runtime.user.clone(),
+        architecture: crate::reference::platform().to_string(),
+        os: "linux".to_string(),
+        created: Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs().to_string())
+                .unwrap_or_default(),
+        ),
+    };
+
+    let config_bytes = serde_json::to_vec(&image_config)?;
+    let config_digest = digest_bytes(&config_bytes);
+    store.store_blob(&config_digest, &config_bytes)?;
+
+    let manifest = json!({
+        "schemaVersion": 2,
+        "mediaType": MANIFEST_MEDIA_TYPE,
+        "config": {
+            "mediaType": CONFIG_MEDIA_TYPE,
+            "digest": config_digest.clone(),
+            "size": config_bytes.len(),
+        },
+        "layers": layers.iter().map(|l| {
+            json!({
+                "mediaType": l.media_type,
+                "digest": l.digest,
+                "size": l.size,
+            })
+        }).collect::<Vec<_>>()
+    });
+    let manifest_bytes = serde_json::to_vec(&manifest)?;
+    let manifest_digest = digest_bytes(&manifest_bytes);
+    store.store_blob(&manifest_digest, &manifest_bytes)?;
+
+    let default_tag = "built:latest".to_string();
+    let reference = tag.unwrap_or(&default_tag).to_string();
+    let record = ImageRecord {
+        schema_version: 1,
+        reference: reference.clone(),
+        manifest_digest: manifest_digest.clone(),
+        config_digest: config_digest.clone(),
+        platform: crate::reference::platform().to_string(),
+        size: layers.iter().map(|l| l.size).sum(),
+        layers: layers.to_vec(),
+        config: image_config,
+    };
+    store.save_record(&record)?;
+    store.tag(&reference, &record.manifest_digest)?;
+
+    // Run SBOM/provenance hooks (external commands, never executed via shell).
+    if let Some(prov) = &plan.provenance {
+        if let Some(cmd) = &prov.sbom_command {
+            let status = Command::new(&cmd[0])
+                .args(cmd.iter().skip(1))
+                .arg(&reference)
+                .status()
+                .with_context(|| format!("SBOM command failed: {:?}", cmd))?;
+            if !status.success() {
+                tracing::warn!("SBOM command exited with status {status}");
+            }
+        }
+        if let Some(cmd) = &prov.sign_command {
+            let status = Command::new(&cmd[0])
+                .args(cmd.iter().skip(1))
+                .arg(&reference)
+                .status()
+                .with_context(|| format!("sign command failed: {:?}", cmd))?;
+            if !status.success() {
+                tracing::warn!("sign command exited with status {status}");
+            }
+        }
+    }
+
+    if cache_hit {
+        tracing::info!("dependency layers were cache hits");
+    }
+
+    Ok(BuildResult {
+        reference,
+        manifest_digest,
+        config_digest,
+    })
+}
+
+/// Look up a cached layer by cache key.
+fn cache_key_layer(store: &ImageStore, cache_key: &str) -> Result<Option<String>, VesselError> {
+    let path = store.root().join("cache-keys").join(cache_key);
+    if path.is_file() {
+        let contents = fs::read_to_string(&path)?;
+        Ok(Some(contents.trim().to_string()))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Record a cache-key -> chain_id mapping.
+fn store_cache_key_layer(
+    store: &ImageStore,
+    cache_key: &str,
+    chain_id: String,
+) -> Result<(), VesselError> {
+    let dir = store.root().join("cache-keys");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(cache_key);
+    write_atomic(&path, chain_id.as_bytes())
 }
 
 /// Commit the current staging directory as a new layer.

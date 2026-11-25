@@ -27,3 +27,4 @@ pub use plan::{
     BuildPlan, CopyEntry, DepInstall, ProvenanceHooks, RuntimeStage, Stack, PLAN_IR_VERSION,
 };
 pub use policy::{AuditEntry, PolicyConfig, Principal, Profile};
+pub use tls::{ProxyRoute, ProxyState};

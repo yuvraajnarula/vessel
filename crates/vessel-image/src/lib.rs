@@ -9,7 +9,7 @@
 pub mod archive;
 pub mod build;
 pub mod config;
-pub mod error;
+pub mod git_fetch;
 pub mod pull;
 pub mod reference;
 pub mod registry;
