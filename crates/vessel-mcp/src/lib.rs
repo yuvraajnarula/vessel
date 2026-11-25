@@ -205,6 +205,24 @@ fn tool_definitions() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "exec",
+            "description": format!(
+                "Run a command in a running container and wait for it to finish, returning the \
+                 exit code. Command and arguments come from the caller and may be \
+                 attacker-controlled. {UNTRUSTED}"
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "container": selector,
+                    "command": { "type": "array", "items": { "type": "string" }, "description": "Command and arguments to execute." },
+                    "env": { "type": "array", "items": { "type": "string" }, "description": "KEY=VALUE entries." }
+                },
+                "required": ["container", "command"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "stop",
             "description": "Stop a running container with SIGTERM, then SIGKILL after the timeout.",
             "inputSchema": {
@@ -319,6 +337,63 @@ fn call_tool(params: &Value) -> Value {
         }
         "events_since" => events_since(&arguments),
         "run" => run_container(&arguments),
+        "exec" => {
+            let Some(container) = arguments.get("container").and_then(Value::as_str) else {
+                return tool_error("tool error: missing required string argument `container`");
+            };
+            if container.trim().is_empty() {
+                return tool_error("tool error: `container` must not be empty");
+            }
+            let Some(command) = arguments.get("command").and_then(Value::as_array) else {
+                return tool_error("tool error: missing required array argument `command`");
+            };
+            if !command.iter().all(Value::is_string) {
+                return tool_error("tool error: `command` must be an array of strings");
+            }
+            let mut body = json!({ "argv": command, "tty": false });
+            if let Some(env) = arguments.get("env") {
+                let Some(env) = env.as_array() else {
+                    return tool_error("tool error: `env` must be an array of KEY=VALUE strings");
+                };
+                if !env.iter().all(Value::is_string) {
+                    return tool_error("tool error: `env` must be an array of KEY=VALUE strings");
+                }
+                body["env"] = Value::Array(env.clone());
+            }
+            let selector = percent_encode(container);
+            let result: Result<Value, String> = (|| {
+                let response = request(
+                    "POST",
+                    &format!("/v1/containers/{selector}/exec"),
+                    Some(&body),
+                )?;
+                let token = response
+                    .get("token")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "daemon did not return an exec token".to_string())?;
+                let id = response
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "daemon did not return a container id".to_string())?;
+                let deadline = Instant::now() + Duration::from_secs(30);
+                loop {
+                    let value = request("GET", &format!("/v1/containers/{id}/exec/{token}"), None)?;
+                    if value.get("done").and_then(Value::as_bool) == Some(true) {
+                        let exit_code =
+                            value.get("exit_code").and_then(Value::as_i64).unwrap_or(-1);
+                        let signal = value.get("signal").and_then(Value::as_i64);
+                        return Ok(
+                            json!({ "exit_code": exit_code, "token": token, "signal": signal, "done": true }),
+                        );
+                    }
+                    if Instant::now() >= deadline {
+                        return Err("exec session did not finish within 30 seconds".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            })();
+            result
+        }
         "overview" => {
             let depth = argument_u64(&arguments, "depth").unwrap_or(0).min(2);
             get(&format!("/v1/overview?depth={depth}"))
@@ -937,6 +1012,7 @@ mod tests {
                 "inspect",
                 "events_since",
                 "run",
+                "exec",
                 "stop",
                 "rm",
                 "logs",
