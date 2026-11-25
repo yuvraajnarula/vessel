@@ -79,6 +79,12 @@ else
     fail "doctor human output is malformed"
 fi
 
+# State commands must work against an empty, isolated store. This keeps the
+# unprivileged suite from reading or writing the developer's real containers.
+e2e_root=$(mktemp -d)
+trap 'rm -rf "$e2e_root"' EXIT
+export VESSEL_ROOT="$e2e_root"
+
 set +e
 error_json=$("$bin" --json run ../../etc 2>/dev/null)
 traversal_rc=$?
@@ -98,12 +104,6 @@ if [[ $missing_rc -eq 125 ]] && jq -e '.error.code == "E_IMAGE_NOT_FOUND"' >/dev
 else
     fail "missing image: rc=$missing_rc output=$missing_json"
 fi
-
-# State commands must work against an empty, isolated store. This keeps the
-# unprivileged suite from reading or writing the developer's real containers.
-e2e_root=$(mktemp -d)
-trap 'rm -rf "$e2e_root"' EXIT
-export VESSEL_ROOT="$e2e_root"
 
 set +e
 empty_ps=$("$bin" --json ps -a 2>/dev/null)
