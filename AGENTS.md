@@ -14,9 +14,9 @@ Generated context lives in `docs/STATE.md` and `docs/CODEMAP.md`.
 (`15.1`-`15.6`) and Part B (`15.7`-`15.16`) are implemented: `overview`, `guide`,
 `commands`, `schema`, `explain`, `policy show --as me`, MCP, the operating
 skill, `sandbox`, untrusted-output marking, audit filters, anti-rot tests, and
-agent evals. Phase 17 (`--github`) and Phase 18 (local HTTPS) are complete.
-Phase 16 (`--auto-generate`) is in progress; 16.4 (LLM fallback) is gated on
-DG6 which is still open. Phases 0-14 are complete except deferred items below.
+agent evals. Phase 16 (`--auto-generate`) is complete (7/7; DG6 answered:
+deterministic-only, no LLM fallback). Phase 17 (`--github`) and Phase 18
+(local HTTPS) are complete.
 
 Phase 16 (`--auto-generate`) and Phase 17 (`--github`) depend on DG3/DG6/DG7 and
 come after Phase 15. Phase 18 (DNS and HTTPS) is optional and comes last.

@@ -22,7 +22,7 @@
 | Phase 13: Ecosystem and extras | 6 | 0 | complete |
 | Phase 14: Production hardening | 9 | 6 | in progress |
 | Phase 15: Agent onboarding and overview | 17 | 0 | complete |
-| Phase 16: Deterministic build planning (`--auto-generate`) | 6 | 1 | in progress |
+| Phase 16: Deterministic build planning (`--auto-generate`) | 7 | 0 | complete |
 | Phase 17: Remote repository execution (`--github`) | 7 | 0 | complete |
 | Phase 18: Local service discovery and HTTPS | 5 | 0 | complete |
 
@@ -64,4 +64,5 @@
 - [0016: Native image builder for deterministic build plans (DG3)](adr/0016-native-image-builder-dg3.md)
 - [0017: Remote repository execution egress and repo policy (DG7)](adr/0017-remote-repo-egress-policy-dg7.md)
 - [0018: Local HTTPS reverse proxy with local CA (DG8)](adr/0018-local-https-proxy-dg8.md)
+- [0019: Deterministic-only build-plan generation (DG6)](adr/0019-deterministic-build-plan-dg6.md)
 - [Architecture decision records](adr/README.md)
