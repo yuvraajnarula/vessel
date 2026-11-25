@@ -4,20 +4,14 @@ Vessel is a Docker-class container engine written in Rust. It runs as a
 background service, is lighter than Docker, and is designed to be observed and
 controlled by both people and AI agents.
 
-The project is built one roadmap phase at a time. **Phase 14 (production
-hardening) is complete** — GC and disk accounting, state versioning, metrics
-and health, image trust, log drivers, feature gaps, packaging, security
-process, and remote management with mTLS. **Phase 13 (ecosystem and extras)
-is complete** — checkpoint/restore, local web dashboard, WebASM, native image
-builder, and image signing. **Phase 12 (performance and efficiency) is
-complete** — netlink seam, clone3/CLONE_INTO_CGROUP, parallel layer
-downloads, and hybrid lazy pulling. **Phase 11 (Docker compatibility
-gateway) is complete**, so `DOCKER_HOST=unix://.../docker.sock
-docker run hello-world` works. **Phase 10 (rootless) is complete**: per-user
-daemon and data root, auto-detected from the effective uid, with
-slirp4netns host-side bridge networking and cgroup delegation. **Phase 9
-(security policy) is complete.** Phases 5-8 (daemon, shim, observability,
-networking, volumes) are complete.
+The project is built one roadmap phase at a time. **Phases 0–18 are complete** —
+GC and disk accounting, state versioning, metrics and health, image trust, log
+drivers, feature gaps, packaging, security process, remote management with mTLS,
+agent onboarding (`overview`, `guide`, `schema`, `explain`, `policy show`, MCP,
+`sandbox`, untrusted-output marking, audit filters, agent evals), deterministic
+build plans (`--auto-generate`), remote-repository execution (`--github`), and
+local service discovery with HTTPS (`.vessel.local`, built-in reverse proxy,
+local CA).
 
 ## Status
 
@@ -38,6 +32,10 @@ networking, volumes) are complete.
 | 12 | Complete | Netlink seam, clone3/CLONE_INTO_CGROUP, parallel layer downloads, hybrid lazy pulling |
 | 13 | Complete | Checkpoint/restore, dashboard, WebAssembly, native image builder, image signing |
 | 14 | Complete | GC/disk accounting, state versioning, metrics/health, image trust, log drivers, feature gaps, packaging, security process, remote mTLS |
+| 15 | Complete | Agent onboarding: overview, guide, schema, explain, policy show, MCP, sandbox, untrusted-output marking, audit filters, agent evals |
+| 16 | Complete | Deterministic build plans: `--auto-generate`, `--plan`, `--dry-run`, Plan IR, stack detection, dependency-layer caching, SBOM/provenance hooks |
+| 17 | Complete | Remote repo execution: `--github`, shallow fetch, egress allowlist, GITHUB_TOKEN + credential helper, agent-profile isolation, audit |
+| 18 | Complete | Local DNS `.vessel.local`, built-in HTTPS reverse proxy with local CA, proxy/DNS CLI |
 
 The full plan and acceptance checks live in [Roadmap.md](Roadmap.md). Phase 3
 OCI validation results and known gaps are in [docs/COMPAT.md](docs/COMPAT.md);
@@ -141,10 +139,29 @@ vessel ps --filter label=task=42
 vessel events --filter label=task=42
 vessel logs tagged --filter label=task=42
 
-# MCP stdio server for agents (tools: context, stats, logs)
+# MCP stdio server for agents (tools: context, stats, logs, exec, run, stop, rm)
 vessel-mcp
 # Register it with an MCP client:
 #   {"mcpServers":{"vessel":{"command":"vessel-mcp"}}}
+
+# Image signing and trust
+vessel trust key add docker.io --key-file cosign.pub
+vessel trust key ls --json
+vessel pull --json alpine@sha256:...
+vessel push myimage --sign
+
+# Deterministic build plans
+vessel build --auto-generate ./myapp --dry-run --json
+vessel build --auto-generate ./myapp --tag myapp:latest
+vessel run --auto-generate ./myapp -- alpine echo hello
+
+# Remote repository execution
+vessel run --github owner/repo@commit -- alpine echo hello
+
+# Local HTTPS proxy
+vessel network proxy ca --json
+vessel proxy add web:8080
+vessel proxy ls --json
 
 # Health check and host capabilities
 vessel doctor
