@@ -1,12 +1,19 @@
-//! `vessel network`: user-defined bridge networks (roadmap 7.5).
+//! `vessel network`: user-defined bridge networks, DNS, and proxy (roadmap 7.5).
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use serde_json::json;
 
-use crate::cli::NetworkCommands;
+use crate::cli::{NetworkCommands, ProxyCommands};
 use vessel_runtime::network::{self, BridgeNetwork};
 
-pub fn execute(command: NetworkCommands, json_output: bool) -> Result<i32> {
+pub fn execute(
+    command: NetworkCommands,
+    proxy: Option<ProxyCommands>,
+    json_output: bool,
+) -> Result<i32> {
+    if let Some(proxy_cmd) = proxy {
+        return execute_proxy(proxy_cmd, json_output);
+    }
     match command {
         NetworkCommands::Create {
             name,
@@ -34,10 +41,10 @@ pub fn execute(command: NetworkCommands, json_output: bool) -> Result<i32> {
             if json_output {
                 println!("{}", serde_json::to_string_pretty(&networks)?);
             } else {
-                for network in networks {
+                for net in networks {
                     println!(
                         "{}\t{}\t{}\t{} container(s)",
-                        network.name, network.bridge, network.subnet, network.containers
+                        net.name, net.bridge, net.subnet, net.containers
                     );
                 }
             }
@@ -71,6 +78,55 @@ pub fn execute(command: NetworkCommands, json_output: bool) -> Result<i32> {
                     );
                 }
             }
+        }
+        NetworkCommands::Dns { name } => {
+            bail!(
+                "vessel network dns is not yet implemented; DG8 (local HTTPS approach) is undecided. \
+                 Target: {}",
+                name
+            );
+        }
+        NetworkCommands::Proxy { command } => {
+            return execute_proxy(command, json_output);
+        }
+    }
+    Ok(0)
+}
+
+pub fn execute_proxy(cmd: ProxyCommands, json_output: bool) -> Result<i32> {
+    match cmd {
+        ProxyCommands::Ls => {
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&json!([]))?);
+            } else {
+                println!("No proxy routes configured.");
+            }
+        }
+        ProxyCommands::Ca => {
+            bail!(
+                "vessel network proxy ca is not yet implemented; DG8 (local HTTPS approach) is undecided."
+            );
+        }
+        ProxyCommands::Enable { name } => {
+            bail!(
+                "vessel network proxy enable is not yet implemented; DG8 (local HTTPS approach) is undecided. \
+                 Target network: {}",
+                name
+            );
+        }
+        ProxyCommands::Add { target } => {
+            bail!(
+                "vessel network proxy add is not yet implemented; DG8 (local HTTPS approach) is undecided. \
+                 Target: {}",
+                target
+            );
+        }
+        ProxyCommands::Rm { target } => {
+            bail!(
+                "vessel network proxy rm is not yet implemented; DG8 (local HTTPS approach) is undecided. \
+                 Target: {}",
+                target
+            );
         }
     }
     Ok(0)

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{bail, Result};
+use serde_json::json;
 
 use vessel_core::config::{
     CgroupLimits, ContainerSecurity, HealthConfig, Mount, NetworkMode, PortMapping, RestartMode,
@@ -126,4 +127,100 @@ pub fn execute(
         bail!("--restart requires --detach; a foreground run has no supervisor");
     }
     Ok(Engine::open_for(rootless).run(options)?)
+}
+
+/// `vessel run --auto-generate <dir>`: detects the stack, generates a plan,
+/// and outputs it as JSON. Actual image building waits for DG3 resolution.
+pub fn execute_auto_generate(
+    dir: &str,
+    auto_generate: bool,
+    github: Option<&str>,
+    _name: Option<String>,
+    json_output: bool,
+) -> Result<i32> {
+    if !auto_generate && github.is_none() {
+        bail!("run --auto-generate or --github is required");
+    }
+
+    if let Some(_repo) = github {
+        bail!(
+            "--github is not yet available; DG7 (remote repo execution) is undecided. \
+             Use: vessel build --auto-generate {} --dry-run --json",
+            dir
+        );
+    }
+
+    let path = std::path::Path::new(dir);
+    let detection = vessel_core::plan::detect_stack(path)?;
+
+    let (base_image, dep_manager, build_cmd, entrypoint) =
+        vessel_core::plan::stack_to_plan_defaults(&detection.stack);
+
+    let mut plan = vessel_core::plan::BuildPlan::new(dir);
+    plan.stack = detection.stack.clone();
+    let base_image_clone = base_image.clone();
+
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    base_image_clone.hash(&mut hasher);
+    for lf in &detection.lockfiles {
+        lf.hash(&mut hasher);
+    }
+    plan.cache_key = format!("{:x}", hasher.finish());
+
+    plan.base_image = base_image_clone.clone();
+
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == "target" || name == ".git" || name == "node_modules" {
+            continue;
+        }
+        plan.copy.push(vessel_core::plan::CopyEntry {
+            src: name.clone(),
+            dest: format!("/app/{}", name),
+        });
+    }
+
+    if !detection.lockfiles.is_empty() {
+        plan.deps = Some(vessel_core::plan::DepInstall {
+            manager: dep_manager.clone(),
+            lockfiles: detection.lockfiles.clone(),
+            command: vec![dep_manager, "install".to_string()],
+            cache_key: plan.cache_key.clone(),
+        });
+    }
+
+    if !build_cmd.is_empty() {
+        plan.build = Some(vessel_core::plan::BuildStep {
+            command: build_cmd,
+            workdir: Some("/app".to_string()),
+            env: std::collections::BTreeMap::new(),
+        });
+    }
+
+    plan.runtime.workdir = Some("/app".to_string());
+    plan.runtime.read_only_rootfs = true;
+    let entrypoint_clone = entrypoint.clone();
+    plan.entrypoint = entrypoint;
+
+    if json_output {
+        let output = serde_json::to_string_pretty(&json!({
+            "plan": plan,
+            "stack": format!("{:?}", detection.stack),
+            "cache_key": plan.cache_key,
+            "next_step": "vessel build --plan <plan-file> (DG3: builder not yet selected)",
+        }))?;
+        println!("{}", output);
+    } else {
+        println!("Stack: {:?}", detection.stack);
+        println!("Base image: {}", base_image_clone);
+        println!("Cache key: {}", plan.cache_key);
+        println!("Copy entries: {}", plan.copy.len());
+        println!("Entrypoint: {:?}", entrypoint_clone);
+        println!("Use: vessel build --auto-generate {} --dry-run --json", dir);
+    }
+
+    Ok(0)
 }

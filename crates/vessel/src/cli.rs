@@ -29,6 +29,16 @@ pub enum Commands {
     Run {
         image: String,
 
+        /// Auto-generate a build plan from a local directory and run it.
+        /// The `image` argument is then the directory path.
+        #[arg(long, conflicts_with = "detach")]
+        auto_generate: bool,
+
+        /// Fetch a remote repository (`owner/repo[@ref]`), build a plan, and run it.
+        /// Requires `--auto-generate` unless a `vessel.plan.json` is present.
+        #[arg(long, value_name = "OWNER/REPO[@REF]")]
+        github: Option<String>,
+
         /// Assign a unique, human-readable name.
         #[arg(long)]
         name: Option<String>,
@@ -263,7 +273,7 @@ pub enum Commands {
         #[arg(long)]
         lazy: bool,
     },
-    /// Build an image from a Dockerfile.
+    /// Build an image from a Dockerfile or auto-generate a plan.
     Build {
         /// Path to the Dockerfile (defaults to ./Dockerfile).
         #[arg(default_value = "Dockerfile")]
@@ -276,6 +286,19 @@ pub enum Commands {
         /// Tag to apply to the built image (e.g., myapp:latest).
         #[arg(short = 't', long)]
         tag: Option<String>,
+
+        /// Auto-generate a build plan from the directory instead of using a
+        /// Dockerfile. Implies --dry-run when combined with --plan only.
+        #[arg(long)]
+        auto_generate: bool,
+
+        /// Use a pre-written plan file (JSON) instead of auto-detection.
+        #[arg(long, value_name = "FILE")]
+        plan: Option<String>,
+
+        /// Print the plan without building.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Log in to a container registry. Prompts for username and password and
     /// stores them in the vessel config file (`$HOME/.config/vessel/config.json`).
@@ -788,6 +811,40 @@ pub enum NetworkCommands {
     Inspect {
         /// Network name.
         name: String,
+    },
+    /// Local DNS: resolve `<container>.<network>.vessel.local` to a container IP.
+    /// Depends on DG8 (local HTTPS approach). **Not yet implemented.**
+    Dns {
+        /// Hostname to resolve (e.g. `myapp.default.vessel.local`).
+        name: String,
+    },
+    /// Reverse proxy for automatic HTTPS (DG8). **Not yet implemented.**
+    Proxy {
+        #[command(subcommand)]
+        command: ProxyCommands,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ProxyCommands {
+    /// List active proxy routes.
+    Ls,
+    /// Show the local CA certificate.
+    Ca,
+    /// Enable the reverse proxy for a network.
+    Enable {
+        /// Network name.
+        name: String,
+    },
+    /// Add a proxy route for a container port.
+    Add {
+        /// Container and port: `<container>:<port>`.
+        target: String,
+    },
+    /// Remove a proxy route.
+    Rm {
+        /// Container and port: `<container>:<port>`.
+        target: String,
     },
 }
 

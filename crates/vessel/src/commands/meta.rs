@@ -173,9 +173,10 @@ pub fn schema(command: &str, _json: bool) -> Result<()> {
         "system" => system_df_schema(),
         "audit" => audit_schema(),
         "commands" => commands_schema(),
+        "build-plan" => build_plan_schema(),
         other => bail!(
             "no JSON Schema for {other:?}; available: overview, ps, inspect, stats, events, \
-             logs, context, images, doctor, system, audit, commands"
+             logs, context, images, doctor, system, audit, commands, build-plan"
         ),
     };
     println!("{}", serde_json::to_string_pretty(&schema)?);
@@ -354,6 +355,75 @@ fn context_schema() -> Value {
     schema
 }
 
+fn build_plan_schema() -> Value {
+    let mut schema = base("vessel build --auto-generate --json");
+    schema["type"] = json!("object");
+    schema["required"] = json!(["version", "stack", "base_image", "cache_key", "runtime"]);
+    schema["properties"] = json!({
+        "version": { "type": "integer" },
+        "created_at": { "type": "integer" },
+        "source_dir": { "type": "string" },
+        "stack": {
+            "type": "string",
+            "enum": ["rust", "node", "python", "go", "java", "polyglot", "unknown"]
+        },
+        "base_image": { "type": "string" },
+        "copy": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["src", "dest"],
+                "properties": {
+                    "src": { "type": "string" },
+                    "dest": { "type": "string" }
+                }
+            }
+        },
+        "deps": {
+            "type": "object",
+            "properties": {
+                "manager": { "type": "string" },
+                "lockfiles": { "type": "array", "items": { "type": "string" } },
+                "command": { "type": "array", "items": { "type": "string" } },
+                "cache_key": { "type": "string" }
+            }
+        },
+        "build": {
+            "type": "object",
+            "properties": {
+                "command": { "type": "array", "items": { "type": "string" } },
+                "workdir": { "type": "string" },
+                "env": { "type": "object" }
+            }
+        },
+        "runtime": {
+            "type": "object",
+            "required": ["read_only_rootfs"],
+            "properties": {
+                "workdir": { "type": "string" },
+                "user": { "type": "string" },
+                "expose": { "type": "array", "items": { "type": "integer" } },
+                "health_check": { "type": "array", "items": { "type": "string" } },
+                "read_only_rootfs": { "type": "boolean" },
+                "memory": { "type": "string" }
+            }
+        },
+        "cache_key": { "type": "string" },
+        "entrypoint": { "type": "array", "items": { "type": "string" } },
+        "cmd": { "type": "array", "items": { "type": "string" } },
+        "env": { "type": "object" },
+        "labels": { "type": "object" },
+        "provenance": {
+            "type": "object",
+            "properties": {
+                "sbom_command": { "type": "array", "items": { "type": "string" } },
+                "sign_command": { "type": "array", "items": { "type": "string" } }
+            }
+        }
+    });
+    schema
+}
+
 fn images_schema() -> Value {
     let mut schema = base("vessel images --json");
     schema["type"] = json!("array");
@@ -515,6 +585,7 @@ mod tests {
             ("system", system_df_schema()),
             ("audit", audit_schema()),
             ("commands", commands_schema()),
+            ("build-plan", build_plan_schema()),
         ] {
             assert_eq!(
                 schema["$schema"], "https://json-schema.org/draft/2020-12/schema",

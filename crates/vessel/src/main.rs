@@ -30,7 +30,7 @@ mod client;
 mod commands;
 mod dashboard;
 
-use cli::{Cli, Commands, DaemonCommands, ImageCommands, SystemCommands};
+use cli::{Cli, Commands, DaemonCommands, ImageCommands, NetworkCommands, SystemCommands};
 use commands::is_rootless;
 
 fn main() -> ExitCode {
@@ -68,6 +68,8 @@ fn dispatch(cli: Cli) -> Result<i32> {
     match cli.command {
         Commands::Run {
             image,
+            auto_generate,
+            github,
             name,
             hostname,
             no_init,
@@ -118,6 +120,15 @@ fn dispatch(cli: Cli) -> Result<i32> {
             stop_signal,
             stop_timeout,
         } => {
+            if auto_generate || github.is_some() {
+                return commands::run::execute_auto_generate(
+                    &image,
+                    auto_generate,
+                    github.as_deref(),
+                    name,
+                    json,
+                );
+            }
             let limits = parse_limits(
                 memory.as_deref(),
                 memory_swap.as_deref(),
@@ -400,7 +411,10 @@ fn dispatch(cli: Cli) -> Result<i32> {
             DaemonCommands::Stop => commands::daemon_cmds::daemon_stop(json),
             DaemonCommands::Status => commands::daemon_cmds::daemon_status(json),
         },
-        Commands::Network { command } => commands::network::execute(command, json),
+        Commands::Network { command } => match command {
+            NetworkCommands::Proxy { command } => commands::network::execute_proxy(command, json),
+            _ => commands::network::execute(command, None, json),
+        },
         Commands::Volume { command } => commands::volume::execute(command, json),
         Commands::Secret { command } => commands::secret::execute(command, json),
         Commands::Pull {
@@ -416,8 +430,19 @@ fn dispatch(cli: Cli) -> Result<i32> {
             dockerfile,
             context,
             tag,
+            auto_generate,
+            plan,
+            dry_run,
         } => {
-            commands::build::execute(&dockerfile, &context, tag.as_deref(), json)?;
+            commands::build::execute(
+                &dockerfile,
+                &context,
+                tag.as_deref(),
+                auto_generate,
+                plan.as_deref(),
+                dry_run,
+                json,
+            )?;
             Ok(0)
         }
         Commands::Login { server } => {

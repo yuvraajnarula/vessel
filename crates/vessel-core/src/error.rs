@@ -2,6 +2,7 @@ use thiserror::Error;
 
 /// Stable error codes from roadmap section 2.
 pub const E_IMAGE_NOT_FOUND: &str = "E_IMAGE_NOT_FOUND";
+pub const E_AMBIGUOUS_STACK: &str = "E_AMBIGUOUS_STACK";
 pub const E_IMAGE_PULL_FAILED: &str = "E_IMAGE_PULL_FAILED";
 pub const E_REGISTRY_AUTH: &str = "E_REGISTRY_AUTH";
 pub const E_CONTAINER_NOT_FOUND: &str = "E_CONTAINER_NOT_FOUND";
@@ -28,6 +29,10 @@ pub const E_INTERNAL: &str = "E_INTERNAL";
 pub enum VesselError {
     #[error("image not found: {0}")]
     ImageNotFound(String),
+
+    /// Multiple build stacks detected in the same directory; use --plan to disambiguate.
+    #[error("ambiguous build stack: {0}")]
+    AmbiguousStack(String),
 
     #[error("image pull failed: {0}")]
     ImagePullFailed(String),
@@ -100,6 +105,7 @@ impl VesselError {
     pub fn code(&self) -> &'static str {
         match self {
             VesselError::ImageNotFound(_) => E_IMAGE_NOT_FOUND,
+            VesselError::AmbiguousStack(_) => E_AMBIGUOUS_STACK,
             VesselError::ImagePullFailed(_) => E_IMAGE_PULL_FAILED,
             VesselError::RegistryAuth(_) => E_REGISTRY_AUTH,
             VesselError::ContainerNotFound(_) => E_CONTAINER_NOT_FOUND,
@@ -136,6 +142,7 @@ impl VesselError {
 pub fn code_from_wire(code: &str) -> &'static str {
     match code {
         E_IMAGE_NOT_FOUND => E_IMAGE_NOT_FOUND,
+        E_AMBIGUOUS_STACK => E_AMBIGUOUS_STACK,
         E_IMAGE_PULL_FAILED => E_IMAGE_PULL_FAILED,
         E_REGISTRY_AUTH => E_REGISTRY_AUTH,
         E_CONTAINER_NOT_FOUND => E_CONTAINER_NOT_FOUND,
