@@ -932,10 +932,7 @@ impl LogViewOptions {
                 return false;
             }
         }
-        if self.errors_only && !looks_like_error(entry) {
-            return false;
-        }
-        true
+        !(self.errors_only && !looks_like_error(entry))
     }
 }
 
