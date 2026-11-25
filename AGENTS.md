@@ -10,16 +10,16 @@ Generated context lives in `docs/STATE.md` and `docs/CODEMAP.md`.
 
 ## Current phase
 
-**Phase 15 (agent onboarding and overview) is in progress.** Part A
-(`15.1`-`15.6`) and most of Part B are implemented: `overview`, `guide`,
+**Phase 15 (agent onboarding and overview) is complete.** Part A
+(`15.1`-`15.6`) and Part B (`15.7`-`15.16`) are implemented: `overview`, `guide`,
 `commands`, `schema`, `explain`, `policy show --as me`, MCP, the operating
-skill, `sandbox`, untrusted-output marking, audit filters and `agent report`.
-Remaining work is the generated docs/context targets, anti-rot coverage and the
-agent evaluation harness. Read `Roadmap.md` for the exact acceptance checks.
+skill, `sandbox`, untrusted-output marking, audit filters, anti-rot tests, and
+agent evals. Phase 17 (`--github`) and Phase 18 (local HTTPS) are complete.
+Phase 16 (`--auto-generate`) is in progress; 16.4 (LLM fallback) is gated on
+DG6 which is still open. Phases 0-14 are complete except deferred items below.
 
-Phases 0-14 are complete except the deferred items below. Phase 16
-(`--auto-generate`) and Phase 17 (`--github`) depend on DG3/DG6/DG7 and come
-after Phase 15. Phase 18 (DNS and HTTPS) is optional and comes last.
+Phase 16 (`--auto-generate`) and Phase 17 (`--github`) depend on DG3/DG6/DG7 and
+come after Phase 15. Phase 18 (DNS and HTTPS) is optional and comes last.
 
 Deferred platform work: `14.3` AppArmor/SELinux profiles and `14.14`/`14.15`
 Kubernetes and stronger isolation need a regular distro VM. Warm pool `12.6` is

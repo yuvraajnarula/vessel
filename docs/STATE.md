@@ -21,10 +21,10 @@
 | Phase 12: Performance and efficiency | 8 | 1 | in progress |
 | Phase 13: Ecosystem and extras | 6 | 0 | complete |
 | Phase 14: Production hardening | 9 | 6 | in progress |
-| Phase 15: Agent onboarding and overview | 5 | 12 | in progress |
-| Phase 16: Deterministic build planning (`--auto-generate`) | 0 | 7 | not started |
-| Phase 17: Remote repository execution (`--github`) | 0 | 7 | not started |
-| Phase 18: Local service discovery and HTTPS | 0 | 5 | not started |
+| Phase 15: Agent onboarding and overview | 17 | 0 | complete |
+| Phase 16: Deterministic build planning (`--auto-generate`) | 6 | 1 | in progress |
+| Phase 17: Remote repository execution (`--github`) | 7 | 0 | complete |
+| Phase 18: Local service discovery and HTTPS | 5 | 0 | complete |
 
 ## Known shortcuts and tech debt
 
@@ -61,4 +61,7 @@
 - [ADR 0013: Use Docker Compose through the compatibility gateway](adr/0013-compose-via-docker-gateway.md)
 - [0014: Rootless single-ID bootstrap before cgroup delegation](adr/0014-rootless-single-id-bootstrap.md)
 - [0015: Rootless cgroups and host-side usermode networking](adr/0015-rootless-cgroups-and-usermode-networking.md)
+- [0016: Native image builder for deterministic build plans (DG3)](adr/0016-native-image-builder-dg3.md)
+- [0017: Remote repository execution egress and repo policy (DG7)](adr/0017-remote-repo-egress-policy-dg7.md)
+- [0018: Local HTTPS reverse proxy with local CA (DG8)](adr/0018-local-https-proxy-dg8.md)
 - [Architecture decision records](adr/README.md)
