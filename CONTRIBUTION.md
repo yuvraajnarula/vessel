@@ -10,7 +10,7 @@ contribute code, documentation, or decisions.
 ## First steps
 
 ```bash
-git clone https://github.com/Kilo-Org/vessel.git
+git clone https://github.com/yuvraajnarula/vessel.git
 cd vessel
 cargo build           # debug build
 cargo test            # unit tests only
