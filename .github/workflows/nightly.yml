@@ -1,0 +1,94 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      run_soak:
+        description: "Run nightly-soak job on manual dispatch"
+        type: boolean
+        default: false
+      soak_seconds:
+        description: "Soak duration in seconds (default 86400 = 24h)"
+        type: string
+        default: "86400"
+      run_fuzz:
+        description: "Run fuzz job on manual dispatch"
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  workflow-lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rhysd/actionlint@v1.7.4
+
+  lint-and-test:
+    needs: workflow-lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Unit tests
+        run: cargo test --workspace
+      - name: Unprivileged e2e
+        run: bash tests/e2e/run.sh
+
+  nightly-soak:
+    needs: workflow-lint
+    if: >
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_soak)
+    # Privileged suite: needs root, cgroup v2 and the test image at
+    # $VESSEL_TEST_ROOT/images/alpine/rootfs. Use a dedicated runner.
+    runs-on: [self-hosted, linux, vessel-root]
+    timeout-minutes: 1500
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build
+      - name: Fault injection
+        run: make test-fault
+      - name: Churn soak
+        run: make soak SOAK_SECONDS=${{ inputs.soak_seconds || '86400' }}
+
+  fuzz:
+    needs: workflow-lint
+    if: >
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_fuzz)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+      - name: Build fuzz targets
+        run: cargo fuzz build --fuzz-dir fuzz
+      - name: Run unpack fuzz target (hostile layers)
+        run: cargo fuzz run unpack --fuzz-dir fuzz -- -max_total_time=60 -max_len=4096
