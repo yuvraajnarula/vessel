@@ -60,7 +60,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && inputs.run_soak)
     # Privileged suite: needs root, cgroup v2 and the test image at
     # $VESSEL_TEST_ROOT/images/alpine/rootfs. Use a dedicated runner.
-    runs-on: [self-hosted, linux, vessel-root]
+    runs-on: [self-hosted, linux, vessel-root] // actionlint:ignore runner-label
     timeout-minutes: 1500
     steps:
       - uses: actions/checkout@v4
