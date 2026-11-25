@@ -417,6 +417,7 @@ fn dispatch(cli: Cli) -> Result<i32> {
         },
         Commands::Volume { command } => commands::volume::execute(command, json),
         Commands::Secret { command } => commands::secret::execute(command, json),
+        Commands::Trust { command } => commands::trust::execute(command, json),
         Commands::Pull {
             image,
             platform,

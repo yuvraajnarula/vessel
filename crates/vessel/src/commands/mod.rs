@@ -27,6 +27,7 @@ pub mod run;
 pub mod sandbox;
 pub mod secret;
 pub mod system;
+pub mod trust;
 pub mod volume;
 
 /// Returns true when the current effective user is not root, meaning Vessel

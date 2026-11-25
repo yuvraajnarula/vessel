@@ -727,6 +727,11 @@ pub enum Commands {
         #[command(subcommand)]
         command: SecretCommands,
     },
+    /// Manage trusted image-signing keys per registry.
+    Trust {
+        #[command(subcommand)]
+        command: TrustCommands,
+    },
     /// Check whether this host can run Vessel containers.
     Doctor {
         /// Produce a redacted support bundle (tar.gz) at the given path.
@@ -784,6 +789,26 @@ pub enum SecretCommands {
         /// Secret names.
         #[arg(required = true)]
         names: Vec<String>,
+    },
+}
+
+/// Manage trusted image-signing keys per registry.
+#[derive(Subcommand)]
+pub enum TrustCommands {
+    /// Add a trusted ed25519 public key for a registry.
+    Add {
+        /// Registry hostname (e.g. docker.io, ghcr.io).
+        registry: String,
+        /// Path to a PEM-encoded ed25519 public key file.
+        #[arg(long, value_name = "FILE")]
+        key_file: std::path::PathBuf,
+    },
+    /// List trusted keys per registry.
+    Ls,
+    /// Remove trusted keys for a registry.
+    Rm {
+        /// Registry hostname.
+        registry: String,
     },
 }
 

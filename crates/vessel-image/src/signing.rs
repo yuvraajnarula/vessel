@@ -217,3 +217,63 @@ pub fn verify_signature(
         "no trusted key verified the image signature".into(),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_keypair() -> (SigningKey, String) {
+        let signing_key = SigningKey::generate().unwrap();
+        let pem = signing_key.public_key_pem();
+        (signing_key, pem)
+    }
+
+    fn write_signed_manifest(dir: &std::path::Path, digest: &str, key: &SigningKey) {
+        let sig = key.sign(digest.as_bytes());
+        let path = signature_path(dir, digest);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let bytes = serialize_signature(&sig).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+    }
+
+    #[test]
+    fn verify_signature_matching_key_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, pem) = make_keypair();
+        write_signed_manifest(dir.path(), "sha256:abcd", &key);
+        assert!(verify_signature(dir.path(), "sha256:abcd", &[pem]).is_ok());
+    }
+
+    #[test]
+    fn verify_signature_no_signature_file_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, pem) = make_keypair();
+        let error = verify_signature(dir.path(), "sha256:abcd", &[pem]).unwrap_err();
+        assert_eq!(error.code(), "E_REGISTRY_AUTH");
+        assert!(error.to_string().contains("no signature found"));
+    }
+
+    #[test]
+    fn verify_signature_no_trusted_keys_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, _) = make_keypair();
+        write_signed_manifest(dir.path(), "sha256:abcd", &key);
+        let error = verify_signature(dir.path(), "sha256:abcd", &[]).unwrap_err();
+        assert_eq!(error.code(), "E_REGISTRY_AUTH");
+        assert!(error.to_string().contains("no trusted keys"));
+    }
+
+    #[test]
+    fn verify_signature_wrong_key_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key, _) = make_keypair();
+        let wrong_pem = "not a valid PEM key at all";
+        write_signed_manifest(dir.path(), "sha256:abcd", &key);
+        let error =
+            verify_signature(dir.path(), "sha256:abcd", &[wrong_pem.to_string()]).unwrap_err();
+        assert_eq!(error.code(), "E_REGISTRY_AUTH");
+        assert!(error.to_string().contains("no trusted key verified"));
+    }
+}
