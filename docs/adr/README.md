@@ -25,3 +25,4 @@ Keep entries short. Number monotonically.
 | [0018](0018-local-https-proxy-dg8.md) | Local HTTPS reverse proxy with local CA (DG8) | Accepted |
 | [0019](0019-deterministic-build-plan-dg6.md) | Deterministic-only build-plan generation (DG6) | Accepted |
 | [0020](0020-t3-stage-gate-funnel.md) | T3 work goes through a stage-gate funnel | Accepted |
+| [0021](0021-runtime-handler-prototype.md) | Prototype a default-off runtime-handler seam | Accepted for prototype |

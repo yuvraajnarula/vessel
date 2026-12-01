@@ -816,7 +816,7 @@ vessel proxy ls --json
 through the stage-gate funnel in `docs/T3-FUNNEL.md` (ADR 0020). Do not start
 14.12/14.14/14.15 until 19.1 is green.
 
-- [ ] 19.1 **CI evidence gate.** Run the privileged, anti-rot, agent-eval,
+- [x] 19.1 **CI evidence gate.** Run the privileged, anti-rot, agent-eval,
   supply-chain and benchmark suites automatically. Add `make ci` (unprivileged)
   and `make ci-root` (privileged) so local and CI use the same commands. Every
   checked roadmap item must map to a test target or CI job. Extend golden shape
@@ -832,7 +832,10 @@ through the stage-gate funnel in `docs/T3-FUNNEL.md` (ADR 0020). Do not start
   shapes, `make test-golden` for the remaining unprivileged `--json` commands,
   fuzz targets for policy, Docker create requests, OCI config conversion and
   build-plan JSON, and `make test-netlink` in a private network namespace for
-  the opt-in raw-netlink backend.*
+  the opt-in raw-netlink backend. Verified 2026-12-01: `make ci` passed in
+  GitHub Actions run [46649717363](https://github.com/yuvraajnarula/vessel/actions/runs/46649717363);
+  `make ci-root` and all 17 root smoke tests passed in the user's privileged
+  run.*
 - [ ] 19.2 **Runtime-handler seam.** Add an `IsolationBackend`/`RuntimeHandler`
   abstraction in `vessel-engine` and `vessel-shim`. The native backend keeps the
   current `vessel-runtime` path unchanged; an external handler generates an OCI
@@ -841,6 +844,9 @@ through the stage-gate funnel in `docs/T3-FUNNEL.md` (ADR 0020). Do not start
   Acceptance: the native suites are unchanged; a fake handler completes
   create/start/exec/kill/delete and survives daemon restart; state
   reconciliation has one documented owner.
+  *G0 approved 2026-12-01 in ADR 0021. The initial synchronous handler
+  contract and OCI command adapter are in progress; bundle generation,
+  engine/shim dispatch, and daemon-restart integration remain unimplemented.*
 - [ ] 19.3 **gVisor backend.** Wire `runsc` through the seam, add
   `--isolation gvisor`, `allowed_isolation` policy, agent-profile enforcement
   and a `vessel doctor` handler report. Acceptance: the same image runs under

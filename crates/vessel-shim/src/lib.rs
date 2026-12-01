@@ -33,6 +33,10 @@ use vessel_core::events::EventLog;
 use vessel_core::paths;
 use vessel_core::VesselError;
 use vessel_engine::{Engine, Prepared, RunOptions, Running};
+pub use vessel_engine::{
+    HandlerExec, HandlerExecProcess, HandlerExecStdio, HandlerState, OciRuntimeHandler,
+    RuntimeHandler,
+};
 
 mod io;
 mod session;

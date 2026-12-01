@@ -25,7 +25,7 @@
 | Phase 16: Deterministic build planning (`--auto-generate`) | 7 | 0 | complete |
 | Phase 17: Remote repository execution (`--github`) | 7 | 0 | complete |
 | Phase 18: Local service discovery and HTTPS | 5 | 0 | complete |
-| Phase 19: T3 readiness and execution funnel | 0 | 8 | not started |
+| Phase 19: T3 readiness and execution funnel | 1 | 7 | in progress |
 
 ## Known shortcuts and tech debt
 
@@ -67,4 +67,5 @@
 - [0018: Local HTTPS reverse proxy with local CA (DG8)](adr/0018-local-https-proxy-dg8.md)
 - [0019: Deterministic-only build-plan generation (DG6)](adr/0019-deterministic-build-plan-dg6.md)
 - [0020: T3 work goes through a stage-gate funnel](adr/0020-t3-stage-gate-funnel.md)
+- [0021: Prototype a default-off runtime-handler seam](adr/0021-runtime-handler-prototype.md)
 - [Architecture decision records](adr/README.md)
