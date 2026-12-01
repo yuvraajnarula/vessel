@@ -1846,6 +1846,15 @@ fn exec_payload(
                 command.env(key, value);
             }
         }
+        let is_root_user = spec.user.as_ref().is_none_or(|user| user.uid == 0);
+        let has_home = spec.env.iter().any(|entry| entry.starts_with("HOME="));
+        let has_hostname = spec.env.iter().any(|entry| entry.starts_with("HOSTNAME="));
+        if spec.default_env && !has_hostname {
+            command.env("HOSTNAME", &spec.hostname);
+        }
+        if spec.default_env && is_root_user && !has_home {
+            command.env("HOME", "/root");
+        }
     }
     command.current_dir(&spec.cwd);
 

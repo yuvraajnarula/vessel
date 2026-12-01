@@ -57,7 +57,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install test dependencies
-        run: sudo apt-get update && sudo apt-get install -y jq python3-jsonschema
+        run: sudo apt-get update && sudo apt-get install -y busybox-static jq python3-jsonschema
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:

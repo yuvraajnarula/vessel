@@ -211,7 +211,7 @@ pub async fn run(config: Config) -> Result<()> {
     } else {
         paths::ensure_data_root()?;
     }
-    paths::ensure_runtime_dir()?;
+    paths::ensure_runtime_dir_for(config.rootless)?;
     if let Some(parent) = config.socket.parent() {
         fs::create_dir_all(parent)?;
     }

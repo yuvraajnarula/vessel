@@ -4,7 +4,7 @@
 //! The root suite must use the isolated state root from `VESSEL_ROOT`; never
 //! read or write `/var/lib/vessel` from a test.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::sleep;
@@ -22,6 +22,12 @@ fn test_root() -> PathBuf {
         std::env::var("VESSEL_ROOT")
             .expect("make test-root must set VESSEL_ROOT to an isolated directory"),
     )
+}
+
+fn cgroup_root() -> PathBuf {
+    std::env::var_os("VESSEL_CGROUP_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/sys/fs/cgroup/vessel-test"))
 }
 
 fn require_alpine() {
@@ -343,7 +349,7 @@ fn wait_for_ps_status(name: &str, wanted: &str) -> Value {
 }
 
 fn cgroup_dir(id: &str) -> PathBuf {
-    Path::new("/sys/fs/cgroup/vessel").join(id)
+    cgroup_root().join(id)
 }
 
 fn wait_for_cgroup_gone(id: &str) {
@@ -465,7 +471,7 @@ fn cgroup_limits_are_applied_and_cleaned_up() {
     assert_eq!(read_cgroup(&id, "pids.max"), "8");
     assert_eq!(read_cgroup(&id, "memory.oom.group"), "1");
     assert_eq!(
-        std::fs::read_to_string("/sys/fs/cgroup/vessel/cgroup.procs")
+        std::fs::read_to_string(cgroup_root().join("cgroup.procs"))
             .expect("read parent cgroup.procs")
             .trim(),
         "",

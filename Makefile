@@ -1,6 +1,9 @@
 .PHONY: all build release test test-unit test-e2e test-meta test-golden test-agent-evals test-root test-netlink test-daemon test-persist test-images test-compat test-fault soak install-user lint fmt fmt-check clippy doctor baseline clean deny audit bundle agent-context next-task codemap state docs-check ci ci-root
 
 CARGO ?= cargo
+RUSTUP_HOME ?= $(HOME)/.rustup
+CARGO_HOME ?= $(HOME)/.cargo
+ROOT_CARGO_ENV = RUSTUP_HOME="$(RUSTUP_HOME)" CARGO_HOME="$(CARGO_HOME)"
 VESSEL_TEST_ROOT ?= /var/lib/vessel-test
 VESSEL_CGROUP_ROOT ?= /sys/fs/cgroup/vessel-test
 VESSEL_OCI_BIN ?= $(CURDIR)/target/debug/vessel-oci
@@ -60,7 +63,7 @@ test-agent-evals: build build-vessel-mcp
 # Root-only tests. They never touch the developer's real Vessel state.
 # This is the only target allowed to need root (AGENTS.md).
 test-root: build
-	sudo -E env VESSEL_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) PATH="$(PATH)" $(CARGO) test -- --ignored --test-threads=1
+	sudo -E env $(ROOT_CARGO_ENV) VESSEL_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) PATH="$(PATH)" $(CARGO) test -- --ignored --test-threads=1
 	sudo -E env VESSEL_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) PATH="$(PATH)" VESSEL_BIN=$(CURDIR)/target/debug/vessel bash tests/security/run.sh
 	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) VESSEL_OCI_BIN=$(VESSEL_OCI_BIN) PATH="$(PATH)" bash tests/oci/run.sh
 	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) VESSEL_BIN=$(CURDIR)/target/debug/vessel VESSELD_BIN=$(VESSELD_BIN) VESSEL_SHIM_BIN=$(VESSEL_SHIM_BIN) PATH="$(PATH)" bash tests/daemon/run.sh
@@ -70,7 +73,7 @@ test-root: build
 # namespace. `sudo unshare -n` is required so the test can create a bridge
 # without touching the host's interfaces or routes.
 test-netlink: build
-	sudo -E unshare -n env VESSEL_NETNS_ISOLATED=1 PATH="$(PATH)" $(CARGO) test -p vessel-runtime --features netlink --test netlink -- --ignored --test-threads=1
+	sudo -E unshare -n env $(ROOT_CARGO_ENV) VESSEL_NETNS_ISOLATED=1 PATH="$(PATH)" $(CARGO) test -p vessel-runtime --features netlink --test netlink -- --ignored --test-threads=1
 
 # Phase 5 daemon/shim checks only (root, isolated data root).
 test-daemon: build

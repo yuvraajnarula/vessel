@@ -120,7 +120,8 @@ pub struct ContainerSpec {
     pub command: Vec<String>,
     /// Explicit environment entries (`KEY=VALUE`), already sanitised.
     pub env: Vec<String>,
-    /// Add Vessel's default PATH/HOME/HOSTNAME when `env` is empty. OCI
+    /// Add Vessel's default PATH/HOME/HOSTNAME when `env` is empty. With an
+    /// explicit environment, default missing HOSTNAME and root HOME. OCI
     /// containers honour their config exactly and set this to false.
     pub default_env: bool,
     pub cwd: PathBuf,

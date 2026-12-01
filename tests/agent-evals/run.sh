@@ -94,8 +94,29 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Runtime scenarios need user namespaces and a usable cgroup. Hosted unprivileged
+# CI runners may prohibit both; only skip runtime-backed checks for those
+# explicit capability errors, and keep unexpected failures visible.
+# ---------------------------------------------------------------------------
+set +e
+runtime_probe=$("$bin" --json sandbox run --net none --mem 2g -- true 2>/dev/null)
+runtime_probe_rc=$?
+set -e
+runtime_available=1
+if [[ $runtime_probe_rc -eq 0 ]] \
+    && jq -e '.exit_code == 0 and .oom_killed == false and .untrusted == true' >/dev/null 2>&1 <<<"$runtime_probe"; then
+    pass "runtime preflight: sandbox container can run"
+elif jq -e '(.stderr_tail // "") | test("E_NAMESPACE|E_CGROUP")' >/dev/null 2>&1 <<<"$runtime_probe"; then
+    runtime_available=0
+    printf 'SKIP - runtime-backed agent scenarios: host denies namespace or cgroup setup\n'
+else
+    fail "runtime preflight: rc=$runtime_probe_rc output=$runtime_probe"
+fi
+
+# ---------------------------------------------------------------------------
 # Scenario 3: "a container keeps restarting; find the cause"
 # ---------------------------------------------------------------------------
+if [[ $runtime_available -eq 1 ]]; then
 set +e
 context=$("$bin" context no-such-container --json 2>/dev/null)
 rc=$?
@@ -104,6 +125,9 @@ if [[ $rc -eq 125 ]] && jq -e '.error.code == "E_CONTAINER_NOT_FOUND"' >/dev/nul
     pass "scenario 3: context of missing container returns E_CONTAINER_NOT_FOUND"
 else
     fail "scenario 3: missing container context: rc=$rc output=$context"
+fi
+else
+    printf 'SKIP - scenario 3: container context requires the unavailable runtime daemon\n'
 fi
 
 set +e
@@ -142,6 +166,7 @@ fi
 # ---------------------------------------------------------------------------
 # Scenario 5: "run this test suite in a sandbox with no network and 2 GB of memory"
 # ---------------------------------------------------------------------------
+if [[ $runtime_available -eq 1 ]]; then
 set +e
 sandbox=$("$bin" sandbox run --net none --mem 2g -- true 2>/dev/null)
 rc=$?
@@ -213,12 +238,29 @@ rc=$?
 set -e
 ttl_id=$(jq -r '.id // empty' <<<"$ttl_json" 2>/dev/null || true)
 if [[ $rc -eq 0 && -n "$ttl_id" ]]; then
-    sleep 7
-    set +e
-    still_there=$("$bin" ps -a --json 2>/dev/null | jq --arg id "$ttl_id" '[.[] | select(.id == $id)] | length')
-    rc=$?
-    set -e
-    if [[ $rc -eq 0 && "$still_there" == "0" ]]; then
+    still_there=1
+    poll_failed=0
+    for attempt in $(seq 1 15); do
+        set +e
+        ps_json=$("$bin" ps -a --json 2>/dev/null)
+        rc=$?
+        if [[ $rc -eq 0 ]]; then
+            still_there=$(jq --arg id "$ttl_id" '[.[] | select(.id == $id)] | length' <<<"$ps_json" 2>/dev/null)
+            rc=$?
+        fi
+        set -e
+        if [[ $rc -ne 0 ]]; then
+            poll_failed=1
+            break
+        fi
+        if [[ "$still_there" == "0" ]]; then
+            break
+        fi
+        sleep 1
+    done
+    if [[ $poll_failed -eq 1 ]]; then
+        fail "scenario 5: failed to poll sandbox state (rc=$rc)"
+    elif [[ "$still_there" == "0" ]]; then
         pass "scenario 5: expired sandbox is reaped by the daemon"
     else
         fail "scenario 5: expired sandbox still present (count=$still_there)"
@@ -239,6 +281,9 @@ if [[ $rc -eq 0 ]] \
     pass "scenario 5: injection text is returned as untrusted data with ANSI stripped"
 else
     fail "scenario 5: injection handling: rc=$rc output=$injection"
+fi
+else
+    printf 'SKIP - scenario 5: sandbox lifecycle and untrusted-output checks require runtime namespaces\n'
 fi
 
 # ---------------------------------------------------------------------------
@@ -329,6 +374,7 @@ else
     fail "scenario 7: mcp tools/list: rc=$rc output=$mcp_tools"
 fi
 
+if [[ $runtime_available -eq 1 ]]; then
 set +e
 mcp_overview=$(
     printf '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"overview","arguments":{}}}\n' \
@@ -340,6 +386,9 @@ if [[ $rc -eq 0 ]] && jq -e '.result.content[0].text' >/dev/null 2>&1 <<<"$mcp_o
     pass "scenario 7: vessel-mcp overview tool returns content"
 else
     fail "scenario 7: mcp overview tool: rc=$rc output=$mcp_overview"
+fi
+else
+    printf 'SKIP - scenario 7: MCP overview requires the unavailable runtime daemon\n'
 fi
 
 # ---------------------------------------------------------------------------
