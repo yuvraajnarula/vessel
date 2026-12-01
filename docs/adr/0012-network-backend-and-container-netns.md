@@ -26,8 +26,10 @@ PID reuse could select a different process's namespace.
 
 - A netlink backend can replace the command adapter without changing bridge
   lifecycle callers; fake implementations can test those callers unprivileged.
-- `ip`/`nft` and `nsenter` remain runtime dependencies for now. Phase 12.4 is
-  still responsible for implementing and validating the netlink backend.
+- `ip`/`nft` and `nsenter` remain runtime dependencies. The opt-in raw-netlink
+  backend is validated for bridge, address and loopback operations by
+  `make test-netlink` in a private network namespace; it stays opt-in until the
+  full veth/NAT suite runs against it.
 - Rootful `container:<id>` shares the target's network namespace. The target
   must be running when the namespace descriptor is acquired.
 - Rootless container-network mode fails explicitly rather than relying on a

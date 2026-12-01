@@ -3,9 +3,9 @@
 # `make deny` runs `cargo deny check`. Add entries here only after review.
 
 [advisories]
-# The advisory database is fetched from crates.io automatically.
-db-urls = ["https://rustsec.org/advisories"]
-yanked-dependencies = "deny"
+# The RustSec advisory database is cloned automatically on each run.
+db-urls = ["https://github.com/RustSec/advisory-db"]
+yanked = "deny"
 
 [sources]
 # Allow all sources; the workspace pins versions and the supply chain is
@@ -22,17 +22,22 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
-    "Unicode-DFS-2016",
     "Unicode-3.0",
     "Zlib",
     "0BSD",
     "Unlicense",
+    "CDLA-Permissive-2.0",
 ]
 
 [bans]
+# Duplicate transitive versions are denied except for the reviewed entries
+# below. Add a skip only with a reason; a new duplicate fails CI.
 multiple-versions = "deny"
-wildcards = "deny"
-
-[output]
-# `cargo deny check` prints findings as text by default.
-format = "text"
+skip = [
+    { crate = "getrandom@0.2", reason = "rand 0.8 and ring still use getrandom 0.2" },
+    { crate = "syn@2", reason = "older proc-macro crates still use syn 2; syn 3 is the primary version" },
+    { crate = "windows-sys@0.52", reason = "transitive from older dependencies" },
+]
+# Workspace crates use versionless path dependencies by design. They are not
+# published from this repository.
+wildcards = "allow"

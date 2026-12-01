@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 
@@ -472,10 +472,7 @@ fn do_remove(engine: &Engine, id: &str, force: bool) -> Result<(), vessel_core::
 }
 
 fn collect_stats(container: &vessel_core::config::Container, rootless: bool) -> serde_json::Value {
-    let dir = match rootless {
-        true => vessel_core::paths::rootless_cgroup_root().join(&container.id),
-        false => PathBuf::from(vessel_core::paths::CGROUP_ROOT).join(&container.id),
-    };
+    let dir = vessel_core::paths::cgroup_root_for(rootless).join(&container.id);
     let memory_usage = cgroup_number(dir.as_path(), "memory.current");
     let memory_limit = cgroup_number(dir.as_path(), "memory.max");
     let usage_usec = cgroup_keyed(dir.as_path(), "cpu.stat", "usage_usec");

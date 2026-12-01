@@ -385,8 +385,8 @@ fn write_error(fd: RawFd, message: &str) {
 }
 
 /// Moves an exec process into the container cgroup.
-pub fn join_exec_cgroup(container_id: &str, pid: i32) -> std::io::Result<()> {
-    let path = std::path::PathBuf::from(vessel_core::paths::CGROUP_ROOT)
+pub fn join_exec_cgroup(container_id: &str, pid: i32, rootless: bool) -> std::io::Result<()> {
+    let path = vessel_core::paths::cgroup_root_for(rootless)
         .join(container_id)
         .join("cgroup.procs");
     std::fs::write(path, format!("{pid}\n"))

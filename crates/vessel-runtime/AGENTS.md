@@ -20,8 +20,9 @@ Post-fork container setup. Synchronous and single-threaded; no tokio.
 - `src/spec.rs` — `ContainerSpec`, `cgroup_prejoined` field
 - `src/cgroup.rs` — cgroup v2 operations, `Cgroup::from_existing()`, `apply()`
 - `src/mounts.rs` — bind mounts, tmpfs, overlay
-- `src/network.rs` — netlink call sites, `default_netlink_ops()` helper
-- `src/network/netlink.rs` — `NetlinkOpsImpl` netlink backend
+- `src/network.rs` — `NetlinkOps` call sites, `default_netlink_ops()` helper
+- `src/network/netlink.rs` — opt-in raw-netlink backend (`netlink` feature)
+- `tests/netlink.rs` — isolated-netns smoke test for the raw backend
 - `src/security.rs` — capabilities, seccomp, AppArmor/SELinux probes
 
 ## Build and test

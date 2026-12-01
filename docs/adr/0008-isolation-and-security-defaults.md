@@ -57,6 +57,7 @@ ordinary images working.
   `tests/security/run.sh`; the existing root suite still passes.
 - `--privileged` remains a deliberate escape hatch until the policy layer
   exists; it is not silent.
-- `ip` is a host subprocess until phase 12 replaces it with netlink.
+- `ip` remains a host subprocess; the raw-netlink replacement is opt-in and
+  tested in an isolated network namespace (`make test-netlink`).
 - Rootless is out of scope here; phase 10 revisits user namespaces and cgroup
   delegation.

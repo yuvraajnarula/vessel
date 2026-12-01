@@ -63,6 +63,9 @@ if [[ $rc -ne 0 && $out == *E_DISK_FULL* ]]; then
 else
     fail "disk pressure rc=$rc out=$out"
 fi
+# The fault env vars are inherited by the daemon the CLI auto-starts. Stop it
+# so the next scenario starts a daemon with only its own fault injection.
+"$bin" daemon stop >/dev/null 2>&1 || true
 
 # 2. Injected write failure follows the same error path.
 out=$(VESSEL_FAULT_WRITE_FAIL=1 "$bin" run -d --json --name faultwrite alpine true 2>&1)
@@ -72,6 +75,7 @@ if [[ $rc -ne 0 && $out == *E_DISK_FULL* ]]; then
 else
     fail "write-fault rc=$rc out=$out"
 fi
+"$bin" daemon stop >/dev/null 2>&1 || true
 
 # 3. Slow state writes must not corrupt or hang the create path.
 start=$(date +%s)
@@ -83,6 +87,7 @@ if [[ $rc -eq 0 && $elapsed -lt 15 ]]; then
 else
     fail "slow disk rc=$rc elapsed=${elapsed}s"
 fi
+"$bin" daemon stop >/dev/null 2>&1 || true
 
 # 4. Kill the daemon while containers are running.
 "$bin" daemon start >/dev/null 2>&1

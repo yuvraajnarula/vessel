@@ -82,11 +82,18 @@ pub fn execute(
             }
         }
         NetworkCommands::Dns { name } => {
-            bail!(
-                "vessel network dns is not yet implemented; DG8 (local HTTPS approach) is undecided. \
-                 Target: {}",
-                name
-            );
+            let address = network::resolve_dns(&name)?;
+            if json_output {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "hostname": name,
+                        "address": address,
+                    }))?
+                );
+            } else {
+                println!("{address}");
+            }
         }
         NetworkCommands::Proxy { command } => {
             return execute_proxy(command, json_output);

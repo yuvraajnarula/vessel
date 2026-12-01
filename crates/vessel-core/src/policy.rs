@@ -269,50 +269,45 @@ impl PolicyConfig {
         }
     }
 
+    /// Parses `policy.toml` content and fills in any missing built-in profiles.
+    ///
+    /// Kept separate from [`Self::load`] so fuzz targets and tests can exercise
+    /// the parser without touching `/etc/vessel/policy.toml`.
+    pub fn parse(content: &str) -> Result<Self, crate::error::VesselError> {
+        let mut config: PolicyConfig = toml::from_str(content).map_err(|e| {
+            crate::error::VesselError::InvalidArgument(format!("invalid policy.toml: {e}"))
+        })?;
+        config.ensure_builtin_profiles();
+        Ok(config)
+    }
+
     /// Loads policy from the default location (/etc/vessel/policy.toml).
     pub fn load() -> Result<Self, crate::error::VesselError> {
         let path = std::path::Path::new("/etc/vessel/policy.toml");
         if !path.exists() {
-            // Return default config with built-in profiles
             let mut config = PolicyConfig::default();
-            config
-                .profiles
-                .insert("admin".to_string(), Profile::admin());
-            config
-                .profiles
-                .insert("developer".to_string(), Profile::developer());
-            config
-                .profiles
-                .insert("agent".to_string(), Profile::agent());
-            config
-                .profiles
-                .insert("readonly".to_string(), Profile::readonly());
+            config.ensure_builtin_profiles();
             return Ok(config);
         }
         let content = std::fs::read_to_string(path).map_err(|e| {
             crate::error::VesselError::Filesystem(format!("cannot read policy file: {e}"))
         })?;
-        let mut config: PolicyConfig = toml::from_str(&content).map_err(|e| {
-            crate::error::VesselError::InvalidArgument(format!("invalid policy.toml: {e}"))
-        })?;
-        // Ensure built-in profiles exist
-        config
-            .profiles
+        Self::parse(&content)
+    }
+
+    fn ensure_builtin_profiles(&mut self) {
+        self.profiles
             .entry("admin".to_string())
             .or_insert_with(Profile::admin);
-        config
-            .profiles
+        self.profiles
             .entry("developer".to_string())
             .or_insert_with(Profile::developer);
-        config
-            .profiles
+        self.profiles
             .entry("agent".to_string())
             .or_insert_with(Profile::agent);
-        config
-            .profiles
+        self.profiles
             .entry("readonly".to_string())
             .or_insert_with(Profile::readonly);
-        Ok(config)
     }
 }
 

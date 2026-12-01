@@ -120,8 +120,10 @@ use a zero-assertion TAP plan; their process exit status is the check.
   creates fresh PID, mount, IPC, UTS, network and cgroup namespaces. This makes
   `linux_ns_path` (5 assertions), `linux_ns_itype` and `linux_ns_nopath` fail by
   design.
-- **User namespaces and UID/GID mappings.** `linux_uid_mappings` is refused;
-  user namespaces and rootless operation are phase 10 work (ADR 0005).
+- **User namespaces and UID/GID mappings.** `linux_uid_mappings` is still
+  refused by `vessel-oci`. Rootless operation is implemented on the native
+  runtime path (phase 10; ADR 0005, ADR 0014, ADR 0015), but it is not exposed
+  through the OCI runtime interface.
 - **AppArmor.** `linux_process_apparmor_profile` is refused; there is no
   AppArmor profile plumbing yet. SELinux labels are refused for the same reason.
 - **Terminal/console.** `terminal: true` is refused. `--console-socket` is

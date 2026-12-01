@@ -20,3 +20,8 @@ Keep entries short. Number monotonically.
 | [0013](0013-compose-via-docker-gateway.md) | Use Docker Compose through the compatibility gateway | Accepted |
 | [0014](0014-rootless-single-id-bootstrap.md) | Rootless single-ID bootstrap before cgroup delegation | Accepted |
 | [0015](0015-rootless-cgroups-and-usermode-networking.md) | Rootless cgroups and host-side usermode networking | Accepted |
+| [0016](0016-native-image-builder-dg3.md) | Native image builder for deterministic build plans (DG3) | Accepted |
+| [0017](0017-remote-repo-egress-policy-dg7.md) | Remote repository execution egress and repo policy (DG7) | Accepted |
+| [0018](0018-local-https-proxy-dg8.md) | Local HTTPS reverse proxy with local CA (DG8) | Accepted |
+| [0019](0019-deterministic-build-plan-dg6.md) | Deterministic-only build-plan generation (DG6) | Accepted |
+| [0020](0020-t3-stage-gate-funnel.md) | T3 work goes through a stage-gate funnel | Accepted |

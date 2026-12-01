@@ -33,8 +33,8 @@ use tracing_subscriber::EnvFilter;
 pub mod http;
 use crate::http::{read_request, send_error, Request, Response};
 use vessel_core::config::{
-    CgroupLimits, Container, ContainerSecurity, HealthConfig, Mount, NetworkMode, PortMapping,
-    PortProtocol, RestartPolicy, SeccompPolicy,
+    CgroupLimits, Container, ContainerSecurity, ContainerState, HealthConfig, Mount, NetworkMode,
+    PortMapping, PortProtocol, RestartPolicy, SeccompPolicy,
 };
 use vessel_core::error::VesselError;
 use vessel_core::name::validate_container_name;
@@ -465,18 +465,9 @@ async fn route(
             let container = engine.inspect(id)?;
             if container.state.status == vessel_core::config::ContainerStatus::Running {
                 engine.signal(id, nix::sys::signal::Signal::SIGTERM)?;
-                let deadline = Instant::now() + Duration::from_secs(timeout);
-                loop {
-                    if engine.inspect(id)?.state.status
-                        != vessel_core::config::ContainerStatus::Running
-                    {
-                        break;
-                    }
-                    if Instant::now() >= deadline {
-                        let _ = engine.signal(id, nix::sys::signal::Signal::SIGKILL);
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                if !wait_until_stopped(engine, id, Duration::from_secs(timeout)).await {
+                    let _ = engine.signal(id, nix::sys::signal::Signal::SIGKILL);
+                    let _ = wait_until_stopped(engine, id, Duration::from_secs(5)).await;
                 }
             }
             Response::json(204, &json!({})).write(stream).await?;
@@ -498,26 +489,14 @@ async fn route(
         }
         ("POST", ["containers", id, "restart"]) => {
             // Docker restarts a running container: stop it (SIGTERM, then
-            // SIGKILL after a short grace) and bring it back up.
+            // SIGKILL after a short grace) and bring it back up. Wait for the
+            // shim to publish the exit before asking the engine to restart.
             if let Ok(container) = engine.inspect(id) {
                 if container.state.status == vessel_core::config::ContainerStatus::Running {
                     let _ = engine.signal(id, nix::sys::signal::Signal::SIGTERM);
-                    let deadline = Instant::now() + Duration::from_secs(10);
-                    loop {
-                        match engine.inspect(id) {
-                            Ok(c)
-                                if c.state.status
-                                    != vessel_core::config::ContainerStatus::Running =>
-                            {
-                                break;
-                            }
-                            Ok(_) | Err(_) => {}
-                        }
-                        if Instant::now() >= deadline {
-                            let _ = engine.signal(id, nix::sys::signal::Signal::SIGKILL);
-                            break;
-                        }
-                        std::thread::sleep(Duration::from_millis(100));
+                    if !wait_until_stopped(engine, id, Duration::from_secs(10)).await {
+                        let _ = engine.signal(id, nix::sys::signal::Signal::SIGKILL);
+                        let _ = wait_until_stopped(engine, id, Duration::from_secs(5)).await;
                     }
                 }
             }
@@ -530,18 +509,9 @@ async fn route(
                 .get("t")
                 .and_then(|v| v.parse::<u64>().ok())
                 .unwrap_or(30);
-            let deadline = Instant::now() + Duration::from_secs(timeout);
-            // Docker's /wait polls until the container exists and exits.
-            let state = loop {
-                match engine.wait_container(id) {
-                    Ok(state) => break state,
-                    Err(VesselError::ContainerNotFound(_)) if Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(100));
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                }
-            };
+            // Docker's /wait polls until the container exists and exits. The
+            // timeout returns the current state instead of blocking forever.
+            let state = wait_for_exit(engine, id, Duration::from_secs(timeout)).await?;
             Response::json(
                 200,
                 &json!({
@@ -1654,6 +1624,55 @@ fn daemon_engine() -> Result<Engine, VesselError> {
     Ok(Engine::open_for(rootless()))
 }
 
+/// Waits until the shim publishes a non-running state. Returns `false` when the
+/// timeout expires; callers decide whether to escalate or fail.
+async fn wait_until_stopped(engine: &Engine, id: &str, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match engine.inspect(id) {
+            Ok(container)
+                if container.state.status != vessel_core::config::ContainerStatus::Running =>
+            {
+                return true;
+            }
+            Ok(_) | Err(_) => {}
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Waits until the container leaves the running state. On timeout, returns the
+/// last observed state so `/wait` can answer instead of hanging forever.
+async fn wait_for_exit(
+    engine: &Engine,
+    id: &str,
+    timeout: Duration,
+) -> Result<ContainerState, VesselError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match engine.inspect(id) {
+            Ok(container) => {
+                if !matches!(
+                    container.state.status,
+                    vessel_core::config::ContainerStatus::Running
+                        | vessel_core::config::ContainerStatus::Created
+                ) {
+                    return Ok(container.state);
+                }
+                if Instant::now() >= deadline {
+                    return Ok(container.state);
+                }
+            }
+            Err(VesselError::ContainerNotFound(_)) if Instant::now() < deadline => {}
+            Err(error) => return Err(error),
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Creates a daemon-backed container: writes a shim request and lets the
 /// per-container supervisor perform setup, exactly like `vesseld` does. This
 /// is required for logs, exec and attach, which live in the shim.
@@ -2339,7 +2358,11 @@ fn docker_volume(info: &vessel_engine::volume::VolumeInfo) -> Value {
 
 /// Parse a Docker `POST /containers/create` request body into vessel
 /// `RunOptions`, translating Docker's `HostConfig` and top-level config.
-fn parse_create_body(
+/// Parses a Docker `POST /containers/create` body into engine options.
+///
+/// Public so the compat request parser can be fuzzed without starting a
+/// gateway; it performs no I/O and only validates user input.
+pub fn parse_create_body(
     body: &[u8],
     name: Option<&str>,
     principal: Option<&Principal>,

@@ -1,0 +1,11 @@
+{
+  "fields": {
+    "running": {
+      "type": "boolean"
+    },
+    "socket": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

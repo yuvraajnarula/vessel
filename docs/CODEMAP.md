@@ -22,7 +22,7 @@ _No crate-level documentation yet._
 
 ## vessel-oci
 
-_No crate-level documentation yet._
+Library surface for the OCI runtime.
 
 ## vessel-shim
 

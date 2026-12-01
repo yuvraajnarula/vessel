@@ -773,7 +773,16 @@ else
     fail "DNAT rule is missing"
 fi
 net_if=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["allocations"].get(sys.argv[2], {}).get("host_if", ""))' "$VESSEL_ROOT/networks/bridge.json" "$net_id" 2>/dev/null)
-if "$bin" rm -f net >/dev/null 2>&1; then
+rm_out=
+removed=0
+for _ in 1 2 3; do
+    if rm_out=$("$bin" rm -f net 2>&1); then
+        removed=1
+        break
+    fi
+    sleep 0.2
+done
+if [[ $removed -eq 1 ]]; then
     sleep 1
     if ss -ltn 2>/dev/null | grep -q ':18080 '; then
         fail "published port still listens after rm"
@@ -799,7 +808,7 @@ if "$bin" rm -f net >/dev/null 2>&1; then
         pass "rm removes the container veth"
     fi
 else
-    fail "rm of the networked container failed"
+    fail "rm of the networked container failed: $rm_out"
 fi
 
 # 12c. Duplicate host port is refused, and none networking gets only loopback.

@@ -1,0 +1,49 @@
+{
+  "fields": {
+    "error_codes": {
+      "items": [
+        {
+          "fields": {
+            "cause": {
+              "type": "string"
+            },
+            "code": {
+              "type": "string"
+            },
+            "example": {
+              "type": "string"
+            },
+            "fix": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "type": "array"
+    },
+    "topics": {
+      "items": [
+        {
+          "fields": {
+            "body": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "topic": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "type": "array"
+    }
+  },
+  "type": "object"
+}

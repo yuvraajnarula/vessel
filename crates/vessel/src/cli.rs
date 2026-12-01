@@ -838,12 +838,12 @@ pub enum NetworkCommands {
         name: String,
     },
     /// Local DNS: resolve `<container>.<network>.vessel.local` to a container IP.
-    /// Depends on DG8 (local HTTPS approach). **Not yet implemented.**
+    /// Reads persisted network state; no DNS server is started.
     Dns {
         /// Hostname to resolve (e.g. `myapp.default.vessel.local`).
         name: String,
     },
-    /// Reverse proxy for automatic HTTPS (DG8). **Not yet implemented.**
+    /// Reverse proxy for automatic HTTPS (DG8).
     Proxy {
         #[command(subcommand)]
         command: ProxyCommands,

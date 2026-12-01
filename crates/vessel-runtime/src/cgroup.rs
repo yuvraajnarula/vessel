@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use vessel_core::config::CgroupLimits;
 use vessel_core::error::VesselError;
-use vessel_core::paths::{cgroup_root_for, CGROUP_ROOT};
+use vessel_core::paths::cgroup_root_for;
 
 const REMOVE_ATTEMPTS: usize = 100;
 const REMOVE_DELAY: Duration = Duration::from_millis(20);
@@ -195,7 +195,7 @@ pub fn remove_by_id(id: &str) -> Result<(), VesselError> {
             "invalid container id {id:?}"
         )));
     }
-    remove_path(&PathBuf::from(CGROUP_ROOT).join(id))
+    remove_path(&cgroup_root_for(false).join(id))
 }
 
 /// Enables the controllers a container needs at the Vessel parent.

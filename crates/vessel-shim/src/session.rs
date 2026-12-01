@@ -296,7 +296,7 @@ impl Sessions {
             };
             match exec::spawn_exec(&spec) {
                 Ok(child) => {
-                    let _ = exec::join_exec_cgroup(id, child.pid.as_raw());
+                    let _ = exec::join_exec_cgroup(id, child.pid.as_raw(), self.rootless);
                     set_nonblocking_stream(&stream).map_err(VesselError::Io)?;
                     self.execs[index].master = Some(master);
                     self.execs[index].client = Some(stream);
@@ -322,7 +322,7 @@ impl Sessions {
             };
             match exec::spawn_exec(&spec) {
                 Ok(child) => {
-                    let _ = exec::join_exec_cgroup(id, child.pid.as_raw());
+                    let _ = exec::join_exec_cgroup(id, child.pid.as_raw(), self.rootless);
                     self.execs[index].pid = Some(child.pid.as_raw());
                     // The child owns the socket now.
                     drop(stream);

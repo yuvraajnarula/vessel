@@ -18,6 +18,13 @@ cargo fmt --check     # formatting
 cargo clippy --all-targets -- -D warnings  # lint
 ```
 
+Install the supply-chain tools once for the full gate:
+
+```bash
+cargo install cargo-deny cargo-audit --locked
+make ci               # lint, tests, dependency policy and advisories
+```
+
 The full set of make targets:
 
 | Target | What it does |
@@ -25,10 +32,15 @@ The full set of make targets:
 | `make build` | debug build |
 | `make release` | release build |
 | `make lint` | `cargo fmt --check` + `cargo clippy -D warnings` |
-| `make test` | unit tests + unprivileged e2e |
+| `make test` | unit tests + unprivileged e2e, meta and agent evals |
+| `make ci` | canonical unprivileged gate: lint, test, `cargo deny`, `cargo audit` |
+| `make ci-root` | privileged gate: security, OCI, daemon, fault and compat suites |
 | `make test-agent-evals` | unprivileged agent scenarios |
 | `make test-root` | root-only security, OCI and daemon checks (isolated `VESSEL_ROOT`) |
 | `make test-images` | root-only image/overlay checks (network) |
+| `make test-compat` | Docker-compatibility gateway checks (root, isolated) |
+| `make deny` / `make audit` | dependency policy and advisory checks |
+| `make targets` | Phase 12 benchmark targets (root) |
 | `make codemap docs-check` | regenerate `docs/CODEMAP.md` and `docs/STATE.md` |
 | `make agent-context` | compact briefing for the next session |
 
@@ -59,6 +71,7 @@ only when its acceptance check passes**. Record architecture decisions in
 | 16 | Deterministic build plans: `--auto-generate` |
 | 17 | Remote repo execution: `--github` |
 | 18 | Local service discovery with HTTPS |
+| 19 | T3 readiness: CI evidence, isolation backends, Kubernetes, review funnel |
 
 ### Decisions marked DG
 
@@ -155,12 +168,18 @@ Agent-facing output must label such content as untrusted.
 
 - `make release` builds the release binary.
 - Version bumps follow the phase roadmap; there is no fixed release cadence yet.
-- Root-only test targets (`make test-root`, `make test-images`) run in CI on
-  isolated roots and never touch developer state.
+- The unprivileged gate (`make ci`) runs on every push and pull request. The
+  privileged gate (`make ci-root`) and the image suite run nightly on the
+  isolated self-hosted runner; they never touch developer state.
+- T3 work (independent review, Kubernetes, stronger isolation) follows the
+  stage-gate funnel in `docs/T3-FUNNEL.md` (ADR 0020). Do not start it before
+  Phase 19.1 is green.
 
 ## References
 
 - `Roadmap.md` — the phase plan and acceptance checks.
+- `docs/T3-FUNNEL.md` — stage gates and sequencing for the deferred T3 items.
+- `docs/ARCHITECTURE.md` — process model, trust boundaries and extension points.
 - `docs/STATE.md` — generated phase progress, deferred work and ADR index.
 - `docs/CODEMAP.md` — generated crate map, key files and dependency graph.
 - `AGENTS.md` — repository invariants and key files (loaded by agents every

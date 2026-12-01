@@ -115,17 +115,22 @@ code=$(req DELETE "/v1.24/images/alpine:local")
 [[ "$code" == "200" || "$code" == "204" ]] || fail "image remove returned $code"
 pass "DELETE /images/alpine:local -> $code"
 
-# Restart + wait on a daemon container.
-code=$(req POST "/v1.24/containers/create" '{"Image":"alpine","Cmd":["sleep","1"]}')
-[[ "$code" == "201" ]] || fail "sleep container create returned $code"
+# Restart + wait on a daemon container. The rootfs only guarantees /bin/sh,
+# so use a shell loop instead of an external sleep binary.
+code=$(req POST "/v1.24/containers/create" '{"Image":"alpine","Cmd":["/bin/sh","-c","while :; do :; done"]}')
+[[ "$code" == "201" ]] || fail "restart container create returned $code"
 CID2=$(grep -o '"Id":"[^"]*"' "$WORK/out" | head -1 | cut -d'"' -f4)
 code=$(req POST "/v1.24/containers/$CID2/start")
-[[ "$code" == "204" || "$code" == "200" ]] || fail "sleep container start returned $code"
+[[ "$code" == "204" || "$code" == "200" ]] || fail "restart container start returned $code"
 pass "POST /containers/$CID2/start -> $code"
 
 code=$(req POST "/v1.24/containers/$CID2/restart")
-[[ "$code" == "200" || "$code" == "204" ]] || fail "container restart returned $code"
+[[ "$code" == "200" || "$code" == "204" ]] || fail "container restart returned $code: $(cat "$WORK/out")"
 pass "POST /containers/$CID2/restart -> $code"
+
+code=$(req POST "/v1.24/containers/$CID2/stop?t=1")
+[[ "$code" == "204" || "$code" == "200" ]] || fail "container stop returned $code: $(cat "$WORK/out")"
+pass "POST /containers/$CID2/stop -> $code"
 
 code=$(req POST "/v1.24/containers/$CID2/wait?t=10")
 [[ "$code" == "200" ]] || fail "container wait returned $code"

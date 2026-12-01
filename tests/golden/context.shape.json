@@ -94,6 +94,9 @@
                 },
                 "time": {
                   "type": "number"
+                },
+                "untrusted": {
+                  "type": "boolean"
                 }
               },
               "type": "object"

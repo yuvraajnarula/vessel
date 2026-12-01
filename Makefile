@@ -1,4 +1,4 @@
-.PHONY: all build release test test-unit test-e2e test-meta test-agent-evals test-root test-daemon test-persist test-images test-compat test-fault soak install-user lint fmt fmt-check clippy doctor baseline clean deny audit bundle agent-context next-task codemap state docs-check
+.PHONY: all build release test test-unit test-e2e test-meta test-golden test-agent-evals test-root test-netlink test-daemon test-persist test-images test-compat test-fault soak install-user lint fmt fmt-check clippy doctor baseline clean deny audit bundle agent-context next-task codemap state docs-check ci ci-root
 
 CARGO ?= cargo
 VESSEL_TEST_ROOT ?= /var/lib/vessel-test
@@ -28,7 +28,15 @@ release-shim:
 	@ls -la target/shim/vessel-shim target/shim/vessel-oci
 
 # Default suite: everything that does not need root.
-test: test-unit test-e2e test-meta test-agent-evals
+test: test-unit test-e2e test-meta test-golden test-agent-evals
+
+# Phase 19.1: canonical unprivileged CI gate. Keep CI and local runs identical.
+ci: lint test deny audit
+	@echo "ci: all unprivileged gates passed"
+
+# Phase 19.1: privileged CI gate. Run on the isolated self-hosted runner.
+ci-root: test-root test-netlink test-compat
+	@echo "ci-root: privileged gates passed"
 
 test-unit: build
 	$(CARGO) test
@@ -41,6 +49,11 @@ test-e2e: build
 test-meta: build build-vessel-mcp
 	bash tests/meta/run.sh
 
+# Phase 19.1: unprivileged golden JSON shapes for commands that need neither
+# root nor a live daemon. Container shapes are asserted by tests/daemon/run.sh.
+test-golden: build
+	bash tests/golden/run.sh
+
 test-agent-evals: build build-vessel-mcp
 	bash tests/agent-evals/run.sh
 
@@ -52,6 +65,12 @@ test-root: build
 	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) VESSEL_OCI_BIN=$(VESSEL_OCI_BIN) PATH="$(PATH)" bash tests/oci/run.sh
 	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) VESSEL_BIN=$(CURDIR)/target/debug/vessel VESSELD_BIN=$(VESSELD_BIN) VESSEL_SHIM_BIN=$(VESSEL_SHIM_BIN) PATH="$(PATH)" bash tests/daemon/run.sh
 	sudo -E env VESSEL_TEST_ROOT=$(VESSEL_TEST_ROOT) VESSEL_CGROUP_ROOT=$(VESSEL_CGROUP_ROOT) VESSEL_BIN=$(CURDIR)/target/debug/vessel VESSELD_BIN=$(VESSELD_BIN) VESSEL_SHIM_BIN=$(VESSEL_SHIM_BIN) PATH="$(PATH)" bash tests/fault/run.sh
+
+# Phase 19.1: validate the opt-in raw-netlink backend inside a private network
+# namespace. `sudo unshare -n` is required so the test can create a bridge
+# without touching the host's interfaces or routes.
+test-netlink: build
+	sudo -E unshare -n env VESSEL_NETNS_ISOLATED=1 PATH="$(PATH)" $(CARGO) test -p vessel-runtime --features netlink --test netlink -- --ignored --test-threads=1
 
 # Phase 5 daemon/shim checks only (root, isolated data root).
 test-daemon: build

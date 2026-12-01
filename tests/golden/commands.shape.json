@@ -1,0 +1,5955 @@
+{
+  "fields": {
+    "commands": {
+      "items": [
+        {
+          "fields": {
+            "about": {
+              "type": "null"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "null"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "subcommands": {
+              "items": [
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "null"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "null"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "subcommands": {
+              "items": [
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "null"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "subcommands": {
+              "items": [
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "subcommands": {
+              "items": [
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "null"
+                            },
+                            "long": {
+                              "type": "null"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "null"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "string"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "null"
+                            },
+                            "long": {
+                              "type": "null"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "string"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "null"
+                            },
+                            "long": {
+                              "type": "null"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "null"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "string"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "string"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "subcommands": {
+              "items": [
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "subcommands": {
+                      "items": [
+                        {
+                          "fields": {
+                            "about": {
+                              "type": "string"
+                            },
+                            "args": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "examples": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            },
+                            "mutates_state": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "permission": {
+                              "type": "string"
+                            },
+                            "usage": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "fields": {
+                            "about": {
+                              "type": "string"
+                            },
+                            "args": {
+                              "items": [
+                                {
+                                  "fields": {
+                                    "default": {
+                                      "type": "null"
+                                    },
+                                    "help": {
+                                      "type": "string"
+                                    },
+                                    "long": {
+                                      "type": "null"
+                                    },
+                                    "multiple": {
+                                      "type": "boolean"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "possible_values": {
+                                      "items": [],
+                                      "type": "array"
+                                    },
+                                    "required": {
+                                      "type": "boolean"
+                                    },
+                                    "short": {
+                                      "type": "null"
+                                    },
+                                    "takes_value": {
+                                      "type": "boolean"
+                                    },
+                                    "value_name": {
+                                      "items": [
+                                        {
+                                          "type": "string"
+                                        }
+                                      ],
+                                      "type": "array"
+                                    }
+                                  },
+                                  "type": "object"
+                                }
+                              ],
+                              "type": "array"
+                            },
+                            "examples": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            },
+                            "mutates_state": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "permission": {
+                              "type": "string"
+                            },
+                            "usage": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "null"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "string"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "null"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "subcommands": {
+              "items": [
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "subcommands": {
+              "items": [
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "null"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "string"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "string"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "about": {
+                      "type": "string"
+                    },
+                    "args": {
+                      "items": [
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "fields": {
+                            "default": {
+                              "type": "null"
+                            },
+                            "help": {
+                              "type": "string"
+                            },
+                            "long": {
+                              "type": "string"
+                            },
+                            "multiple": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "possible_values": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "short": {
+                              "type": "null"
+                            },
+                            "takes_value": {
+                              "type": "boolean"
+                            },
+                            "value_name": {
+                              "items": [
+                                {
+                                  "type": "string"
+                                }
+                              ],
+                              "type": "array"
+                            }
+                          },
+                          "type": "object"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "examples": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "mutates_state": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "permission": {
+                      "type": "string"
+                    },
+                    "usage": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "null"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "string"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "null"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "null"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "fields": {
+            "about": {
+              "type": "string"
+            },
+            "args": {
+              "items": [
+                {
+                  "fields": {
+                    "default": {
+                      "type": "string"
+                    },
+                    "help": {
+                      "type": "string"
+                    },
+                    "long": {
+                      "type": "string"
+                    },
+                    "multiple": {
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "possible_values": {
+                      "items": [],
+                      "type": "array"
+                    },
+                    "required": {
+                      "type": "boolean"
+                    },
+                    "short": {
+                      "type": "null"
+                    },
+                    "takes_value": {
+                      "type": "boolean"
+                    },
+                    "value_name": {
+                      "items": [
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                }
+              ],
+              "type": "array"
+            },
+            "examples": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "mutates_state": {
+              "type": "boolean"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permission": {
+              "type": "string"
+            },
+            "usage": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "type": "array"
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

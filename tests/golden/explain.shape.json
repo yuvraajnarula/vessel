@@ -1,0 +1,20 @@
+{
+  "fields": {
+    "cause": {
+      "type": "string"
+    },
+    "code": {
+      "type": "string"
+    },
+    "example": {
+      "type": "string"
+    },
+    "fix": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

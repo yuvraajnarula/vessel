@@ -9,8 +9,19 @@
           "fields": {},
           "type": "object"
         },
+        "hint": {
+          "type": "string"
+        },
         "message": {
           "type": "string"
+        },
+        "next_steps": {
+          "items": [
+            {
+              "type": "string"
+            }
+          ],
+          "type": "array"
         }
       },
       "type": "object"

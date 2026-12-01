@@ -308,7 +308,7 @@ Close all terminals for 10+ min (WSL2): containers still present.
 **Goal:** an agent can understand what is running and why it stopped using few tokens.
 
 - [x] 6.1 `--json` on **every** command. One JSON document for single results; ndjson for streams. Add a golden-file test for each command's JSON shape; the shapes are a public contract.
-  *Implemented for the new surface: `stats`, `logs` (one document with `lines`/`truncated`/`cursor`, ndjson with `-f`), `context`, and the existing `ps`/`inspect`/`events`/`images`/`doctor`. Golden-file assertions are still missing.*
+  *Implemented for the new surface: `stats`, `logs` (one document with `lines`/`truncated`/`cursor`, ndjson with `-f`), `context`, and the existing `ps`/`inspect`/`events`/`images`/`doctor`. Golden-file shape assertions exist for `ps`, `inspect`, `stats`, `images`, `context`, `logs`, `events` and the error shape; the remaining commands are tracked by Phase 19.1.*
 - [x] 6.2 Stable error codes and exit codes everywhere (section 2).
 - [x] 6.3 **Exit diagnosis** in `state.json` and `inspect`: `exit_code`, `signal`, `oom_killed`, `reason` (`exited | signaled | oom | runtime_error | stopped_by_user`), `started_at`, `finished_at`, `restart_count`.
 - [x] 6.4 `vessel stats [--no-stream] [--json]`: memory (usage, limit, cache), cpu (usage and throttling), pids, io, network, read from the cgroup files.
@@ -578,13 +578,13 @@ Policy: a gateway client in the agent profile is denied `-v /:/h` exactly as wit
 **Goal:** make "more efficient than Docker" a measured fact, not a hope. Targets must come from the phase 0 baseline and a comparison run, not from guesses.
 
 - [x] 12.1 **Benchmark harness** (`hyperfine` plus scripts) comparing Vessel, runc, crun and youki (install the ones available): create→start→exit→delete of a trivial container, p50/p95 over 100+ runs; daemon idle RSS; shim RSS; release binary sizes; pull time for a few images. Publish results in `docs/benchmarks.md`; re-run in CI to catch regressions.
-  *`scripts/bench-baseline.sh` times `vessel run alpine /bin/true` end to end (median/mean/p95/min/max + binary sizes) and writes to `docs/benchmarks.md`. CI comparison against runc/crun/youki is pending (they are not installed on this host).*
+  *`scripts/bench-baseline.sh` times `vessel run alpine /bin/true` end to end (median/mean/p95/min/max + binary sizes) and writes to `docs/benchmarks.md`. The runc/crun/youki comparison and the CI regression job are tracked by Phase 19.1; those runtimes are not installed on this host.*
 - [x] 12.2 Set explicit targets after the first run (e.g. "shim RSS under N MB", "start p50 under N ms") and track them.
   *`scripts/bench-targets.sh` checks median < 25 ms, p95 < 60 ms, release binary < 3.5 MiB, shim binary < 3.5 MiB. `make targets` runs it.*
 - [x] 12.3 Static musl release profile: `lto`, `codegen-units=1`, `panic="abort"` (shim/runtime), `strip`, `opt-level` tuned for size on the shim; measure the effect of each.
   *The `shim` profile in `Cargo.toml` is size-optimized for `vessel-shim`, `vessel-runtime` and `vessel-oci`: `lto=true`, `codegen-units=1`, `panic="abort"`, `strip=true`, `opt-level="z"`. `make release-shim` builds it into `target/shim/`. Measured: `vessel-shim` 6.46 MiB -> 2.72 MiB (-58%), `vessel-oci` 5.37 MiB -> 2.42 MiB (-55%).*
 - [x] 12.4 Replace `ip`/`nft` subprocesses with netlink (the trait from 7.6).
-  *The `NetlinkOps` trait already describes network intent rather than `ip`/`nft` arguments, so swapping the backend is a matter of implementing the trait. `NetworkState` now resolves its backend through `DefaultNetlinkOps`, which is `CommandNetlinkOps` by default and a netlink implementation behind the new `netlink` feature flag. `netlink-packet-route` 0.19 is added as an optional dependency; the implementation module is the next item.*
+  *The `NetlinkOps` trait already describes network intent rather than `ip`/`nft` arguments. `NetworkState` resolves its backend through `DefaultNetlinkOps`: `CommandNetlinkOps` remains the supported default, and the raw-netlink backend is behind the opt-in `netlink` feature. `make test-netlink` validates its bridge, address and loopback paths inside a private network namespace; veth/NAT coverage still runs through the command backend, so netlink stays opt-in.*
 - [x] 12.5 `clone3` with `CLONE_INTO_CGROUP`; single `clone()` with all namespace flags; avoid redundant mounts and syscalls on the start path.
   *Implemented: `launcher.rs::clone3_into_cgroup()` uses `clone3(CLONE_INTO_CGROUP)` to place the setup child directly into its cgroup at creation time, eliminating the post-fork `cgroup.procs` write and the window where the process runs outside its cgroup. `ContainerSpec.cgroup_prejoined` selects the path; `child::run()` skips `join_cgroup()` when prejoined. Engine path uses prejoin; OCI runtime path falls back to `fork()`.*
 - [ ] 12.6 **Warm pool:** pre-created netns + veth + cgroup (and optionally a pre-mounted overlay skeleton) so a container start only attaches. Size and refill policy configurable; pool drained on idle exit. [skipped]
@@ -649,6 +649,11 @@ Do the T1 items before calling Vessel usable. Ask the user (DG5) before starting
 - [x] 14.13 **[T3] Remote management.** `vessel remote host:6444 [--cert] [--key] [--ca] <args>` connects to a remote daemon over mTLS. `vessel-core::tls` owns the `TlsConfig` (enabled/bind/ca_cert/server_cert/server_key/require_client_cert). Never an unauthenticated TCP socket.
 - [ ] 14.14 **[T3] Kubernetes.** A containerd shim v2 (`io.containerd.vessel.v2`) and/or a CRI front end; test with kind or k3s via a `RuntimeClass`; run the CRI conformance suite (`critest`). [deferred]
 - [ ] 14.15 **[T3] Stronger isolation option.** Let a container opt into an additional sandbox runtime (gVisor, Kata or a Firecracker-based one) for untrusted code. This is the answer to untrusted-code isolation; until it lands, the agent profile (`9.6`) is the default for untrusted code, and remote repos (phase 17) must not run under the default profile. [deferred]
+
+These three T3 items are sequenced by the stage-gate funnel in
+`docs/T3-FUNNEL.md` (ADR 0020). Their implementation is broken down in Phase
+19; keep the 14.12/14.14/14.15 boxes unchecked until the corresponding gates
+pass.
 
 **Acceptance:**
 - **T1:** fill the data disk with pulls; `vessel system prune` reclaims it and `E_DISK_FULL` fires at the threshold. Start containers with version N, install N+1, restart the daemon: the containers are still managed. AppArmor profile applied and verified where available.
@@ -785,7 +790,7 @@ vessel run --github owner/repo@<sha> --auto-generate --dry-run --json
 
 **Goal:** multiple local containers get clean hostnames and automatic HTTPS without an external reverse proxy. **Depends on phase 7. Optional; defer behind DG8 if not needed.** Do not take over the host's `.local` domain; use a Vessel-owned suffix.
 
-- [x] 18.1 **Local DNS.** Resolve `<container>.<network>.vessel.local` to the container IP through the daemon resolver (`7.5`). Keep `.local` untouched for the host.
+- [x] 18.1 **Local DNS.** Resolve `<container>.<network>.vessel.local` to the container IP through the state-backed resolver (`vessel network dns`) and generated `/etc/hosts` aliases. Keep `.local` untouched for the host. *No DNS server is started; the resolver reads persisted network state.*
 - [x] 18.2 **Automatic HTTPS.** A built-in reverse proxy terminates TLS for published ports, with a local CA and per-network certificates. Certificates live under the data root, never in the image. HTTP/1.1 first; HTTP/2 and WebSocket upgrade are stretch.
 - [x] 18.3 **CLI.** `vessel network dns`, `vessel proxy ls`, `vessel proxy ca`, `vessel proxy enable <network>`, `vessel proxy add <container>:<port>`. `--json` for all.
 - [x] 18.4 **Policy and isolation.** Proxy is opt-in; default-deny for agent/untrusted profiles; certificates are never readable from inside a container.
@@ -805,14 +810,91 @@ vessel proxy ls --json
 
 ---
 
+## Phase 19: T3 readiness and execution funnel
+
+**Goal:** make the evidence base complete, then deliver the deferred T3 items
+through the stage-gate funnel in `docs/T3-FUNNEL.md` (ADR 0020). Do not start
+14.12/14.14/14.15 until 19.1 is green.
+
+- [ ] 19.1 **CI evidence gate.** Run the privileged, anti-rot, agent-eval,
+  supply-chain and benchmark suites automatically. Add `make ci` (unprivileged)
+  and `make ci-root` (privileged) so local and CI use the same commands. Every
+  checked roadmap item must map to a test target or CI job. Extend golden shape
+  assertions to the remaining `--json` commands and add fuzz targets for policy,
+  Docker-compat requests, OCI config conversion and build-plan JSON.
+  Acceptance: `make ci` passes locally; CI runs it on every PR; the nightly
+  runner runs `make ci-root`; a deliberately stale generated doc, golden shape
+  or benchmark target fails the job.
+  *Implemented: `make ci`/`make ci-root`, per-PR unprivileged CI, nightly
+  root/image/benchmark jobs, actionlint config, the `cargo deny`/`cargo audit`
+  fixes (url 2.5.9, ed25519-dalek/curve25519-dalek 5.1, license allowlist,
+  duplicate-version policy), green root daemon/fault suites including the JSON
+  shapes, `make test-golden` for the remaining unprivileged `--json` commands,
+  fuzz targets for policy, Docker create requests, OCI config conversion and
+  build-plan JSON, and `make test-netlink` in a private network namespace for
+  the opt-in raw-netlink backend.*
+- [ ] 19.2 **Runtime-handler seam.** Add an `IsolationBackend`/`RuntimeHandler`
+  abstraction in `vessel-engine` and `vessel-shim`. The native backend keeps the
+  current `vessel-runtime` path unchanged; an external handler generates an OCI
+  bundle and delegates lifecycle operations to a configured runtime binary. The
+  shim stays the owner of stdio, logs, exec, attach, restart and state.
+  Acceptance: the native suites are unchanged; a fake handler completes
+  create/start/exec/kill/delete and survives daemon restart; state
+  reconciliation has one documented owner.
+- [ ] 19.3 **gVisor backend.** Wire `runsc` through the seam, add
+  `--isolation gvisor`, `allowed_isolation` policy, agent-profile enforcement
+  and a `vessel doctor` handler report. Acceptance: the same image runs under
+  `runsc`; logs, exec, attach, PTY and restart work; the security negative suite
+  passes; the agent profile refuses `--isolation native`; overhead is measured.
+- [ ] 19.4 **Kata backend.** Wire `kata-runtime` (optionally Firecracker-backed)
+  through the same seam, with a KVM check in `vessel doctor`. Acceptance: the
+  same checks as 19.3 on a KVM-capable host; a missing `/dev/kvm` fails with a
+  clear error rather than falling back to native.
+- [ ] 19.5 **Kubernetes spike and ADR.** Decide the pod namespace-joining model
+  (shared network/IPC/UTS through a sandbox, policy-gated and ownership-checked),
+  then prototype a containerd shim v2 that delegates to `vessel-oci` or the
+  runtime-handler seam. Test `RuntimeClass` `vessel` and `vessel-gvisor` with
+  k3s or kind and run `critest`. Do not build a CRI server.
+  Acceptance: a two-container pod shares the sandbox network; namespace joining
+  is denied for normal CLI users; `critest` passes or deltas are documented.
+- [ ] 19.6 **Review kit and design review.** Produce
+  `docs/security-review-kit.md` from the checklist in `docs/T3-FUNNEL.md` and
+  book the lightweight design review of 19.2-19.5 before implementation.
+  Acceptance: the kit is complete, the design review is booked, and its findings
+  are tracked with owners.
+- [ ] 19.7 **Full external review and remediation.** Run the independent review
+  or penetration test after G3, fix every high and critical finding, retest, and
+  publish a summary. This is the gate for 14.12.
+  Acceptance: no open high or critical findings; remediation evidence is linked
+  from the roadmap.
+- [ ] 19.8 **T3 release gate.** Add support-matrix entries, opt-in defaults,
+  rollback runbooks and performance numbers for the shipped isolation backends
+  and Kubernetes path. Acceptance: the definition of done in
+  `docs/T3-FUNNEL.md` is satisfied for each shipped T3 item, and 14.12/14.14/
+  14.15 are checked only then.
+
+**Acceptance:**
+```bash
+make ci
+make ci-root
+vessel run --isolation native --rm alpine true
+vessel run --isolation gvisor --rm alpine true
+vessel run --isolation kata --rm alpine true
+vessel doctor --json | jq -e '.isolation'
+# k3s/kind: RuntimeClass vessel and vessel-gvisor, then critest
+# external review report: no open high or critical findings
+```
+
+---
+
 ## Cross-cutting requirements
 
-- **Testing pyramid:** unit tests; root-required integration tests (`make test-root`); CLI e2e (bats); security negative tests (`tests/security/`); API golden tests (`--json` and Docker-compat shapes); fuzzing for tar extraction and API request parsing.
+- **Testing pyramid:** unit tests; root-required integration tests (`make test-root`); CLI e2e (bash); security negative tests (`tests/security/`); API golden tests (`--json` and Docker-compat shapes); fuzzing for tar extraction, with parser fuzz targets tracked by 19.1.
 - **CI:** GitHub Actions on a runner with sudo and cgroup v2 for the privileged suite; `fmt`, `clippy -D warnings`, `cargo deny` (licences and advisories), benchmark job from phase 12.
 - **Crate and dependency policy:** every new crate needs an ADR and a reason that survives review. Already accepted: `clap`, `nix`, `oci-spec`, `serde`, `serde_json`, `ureq`, `seccompiler`, `landlock`, and `tokio` only in `vesseld`, `vessel-compat` and `vessel-mcp`. Rejected for now: `cgroups-rs` (ADR 0007 chose the cgroupfs driver), `youki/libcontainer` (ADR 0009 keeps Vessel's own runtime), and `octocrab` (async-only; the CLI is synchronous). For GitHub REST, prefer the existing `ureq` client. `git2` is conditional: prefer the `git` CLI, and isolate any library behind a trait with an ADR.
 - **Out of scope:** a Windows or macOS host VM, and host-9p/virtiofs inner-loop tuning. Vessel targets Linux and WSL2; Docker Desktop's VM footprint does not apply because Vessel has no desktop app.
 - **Gap coverage:** privileged daemon -> 5, 9, 10; untrusted code -> 3, 9.6, 14.15; rootless -> 10; secrets -> 6.7, 8.7; manual Dockerfiles -> 16; remote repos -> 17; opaque errors -> 6.3, 6.5, 15.9, 16.6; non-reproducible builds -> 16.3, 16.5; bloated images -> 16.3; scanning/SBOM/signing -> 14.4, 14.10, 16.7; cold start -> 12; local discovery/HTTPS -> 18; orchestration -> 8.6, 11, 14.14; Docker Desktop VM footprint and macOS/Windows inner-loop -> out of scope.
-- **Docs:** `README.md`, `docs/ARCHITECTURE.md`, `docs/adr/`, `docs/SECURITY.md` (threat model: what policy and rootless do and do not protect against), `docs/COMPAT.md` (supported Docker API endpoints).
+- **Docs:** `Readme.md`, `docs/ARCHITECTURE.md`, `docs/adr/`, `docs/threat-model.md` (what policy and rootless do and do not protect against), `SECURITY.md`, `docs/COMPAT.md` (supported Docker API endpoints).
 - **Compatibility promises:** `--json` shapes, error codes and the build-plan schema are versioned; breaking them requires a changelog entry and an API version bump.
 - **Definition of done for any task:** code, tests (including a negative test for anything security-related), docs/ADR updated, acceptance commands pasted, checkbox ticked.
 
@@ -822,10 +904,10 @@ vessel proxy ls --json
 
 | Gate | Question | Needed by |
 |---|---|---|
-| DG1 | Rootful-first as planned, or rootless-first? (Kernel supports user namespaces here.) | End of phase 1 |
-| DG2 | Lazy pulling approach after the spike | Phase 12 |
+| DG1 | Rootful-first as planned, or rootless-first? — **answered: rootful-first, rootless designed in (ADR 0005)** | End of phase 1 |
+| DG2 | Lazy pulling approach after the spike — **answered: hybrid `--lazy` (12.8)** | Phase 12 |
 | DG3 | Native image builder vs external BuildKit — **answered: native builder (ADR 0016)** | Phase 11 / 13, and before phase 16 |
-| DG4 | Keep files for state, or move to SQLite? | Phase 5 |
+| DG4 | Keep files for state, or move to SQLite? — **answered: JSON files, no database (ADR 0007)** | Phase 5 |
 | DG5 | Which production tier (T1/T2/T3, see phase 14)? — **answered: T2 (image trust, log drivers, failure/soak testing); T3 deferred** | Before phase 9 |
 | DG6 | Build-plan generation: deterministic-only, or deterministic plus LLM fallback? Which provider, and is the LLM allowed in CI? — **answered: deterministic-only, no provider, no LLM in CI (ADR 0019)** | Phase 16 |
 | DG7 | Remote repo execution: default-deny egress and `allowed_repos`? Token sources (env, credential helper, both)? `git` CLI vs `git2`? — **answered: default-deny egress, empty `allowed_repos`, both token sources, `git` CLI (ADR 0017)** | Phase 17 |

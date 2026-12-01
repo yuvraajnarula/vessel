@@ -1,0 +1,18 @@
+{
+  "fields": {
+    "denials_only": {
+      "type": "boolean"
+    },
+    "entries": {
+      "items": [],
+      "type": "array"
+    },
+    "profile": {
+      "type": "null"
+    },
+    "since_seconds": {
+      "type": "null"
+    }
+  },
+  "type": "object"
+}

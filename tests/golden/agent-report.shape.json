@@ -1,0 +1,28 @@
+{
+  "fields": {
+    "by_operation": {
+      "fields": {},
+      "type": "object"
+    },
+    "by_profile": {
+      "fields": {},
+      "type": "object"
+    },
+    "by_rule": {
+      "fields": {},
+      "type": "object"
+    },
+    "error_codes": {
+      "fields": {},
+      "type": "object"
+    },
+    "retries": {
+      "items": [],
+      "type": "array"
+    },
+    "total_denials": {
+      "type": "number"
+    }
+  },
+  "type": "object"
+}

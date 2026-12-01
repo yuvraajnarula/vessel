@@ -1,0 +1,17 @@
+{
+  "fields": {
+    "containers": {
+      "type": "number"
+    },
+    "images": {
+      "type": "number"
+    },
+    "total": {
+      "type": "number"
+    },
+    "volumes": {
+      "type": "number"
+    }
+  },
+  "type": "object"
+}

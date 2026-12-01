@@ -1,0 +1,447 @@
+{
+  "fields": {
+    "current_user": {
+      "fields": {
+        "gid": {
+          "type": "number"
+        },
+        "uid": {
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "effective_profile": {
+      "fields": {
+        "allow_host_network": {
+          "type": "boolean"
+        },
+        "allow_privileged": {
+          "type": "boolean"
+        },
+        "allowed_bind_mounts": {
+          "items": [
+            {
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        },
+        "allowed_devices": {
+          "items": [],
+          "type": "array"
+        },
+        "allowed_egress": {
+          "items": [
+            {
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        },
+        "allowed_images": {
+          "items": [
+            {
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        },
+        "allowed_registries": {
+          "items": [
+            {
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        },
+        "allowed_repos": {
+          "items": [],
+          "type": "array"
+        },
+        "cap_add_allowlist": {
+          "items": [
+            {
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        },
+        "max_containers": {
+          "type": "null"
+        },
+        "max_memory": {
+          "type": "null"
+        },
+        "max_pids": {
+          "type": "null"
+        },
+        "require_no_new_privs": {
+          "type": "boolean"
+        },
+        "require_read_only_rootfs": {
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "gateway_uid": {
+      "type": "null"
+    },
+    "inspected_user": {
+      "fields": {
+        "gid": {
+          "type": "number"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "uid": {
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "profiles": {
+      "fields": {
+        "admin": {
+          "fields": {
+            "allow_host_network": {
+              "type": "boolean"
+            },
+            "allow_privileged": {
+              "type": "boolean"
+            },
+            "allowed_bind_mounts": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "allowed_devices": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "allowed_egress": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "allowed_images": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "allowed_registries": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "allowed_repos": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "cap_add_allowlist": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "max_containers": {
+              "type": "null"
+            },
+            "max_memory": {
+              "type": "null"
+            },
+            "max_pids": {
+              "type": "null"
+            },
+            "require_no_new_privs": {
+              "type": "boolean"
+            },
+            "require_read_only_rootfs": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "agent": {
+          "fields": {
+            "allow_host_network": {
+              "type": "boolean"
+            },
+            "allow_privileged": {
+              "type": "boolean"
+            },
+            "allowed_bind_mounts": {
+              "items": [],
+              "type": "array"
+            },
+            "allowed_devices": {
+              "items": [],
+              "type": "array"
+            },
+            "allowed_egress": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "allowed_images": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "allowed_registries": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "allowed_repos": {
+              "items": [],
+              "type": "array"
+            },
+            "cap_add_allowlist": {
+              "items": [],
+              "type": "array"
+            },
+            "max_containers": {
+              "type": "number"
+            },
+            "max_cpus": {
+              "type": "string"
+            },
+            "max_memory": {
+              "type": "number"
+            },
+            "max_pids": {
+              "type": "number"
+            },
+            "require_no_new_privs": {
+              "type": "boolean"
+            },
+            "require_read_only_rootfs": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "developer": {
+          "fields": {
+            "allow_host_network": {
+              "type": "boolean"
+            },
+            "allow_privileged": {
+              "type": "boolean"
+            },
+            "allowed_bind_mounts": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "allowed_devices": {
+              "items": [],
+              "type": "array"
+            },
+            "allowed_egress": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "allowed_images": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "allowed_registries": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "allowed_repos": {
+              "items": [],
+              "type": "array"
+            },
+            "cap_add_allowlist": {
+              "items": [
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "max_containers": {
+              "type": "null"
+            },
+            "max_memory": {
+              "type": "null"
+            },
+            "max_pids": {
+              "type": "null"
+            },
+            "require_no_new_privs": {
+              "type": "boolean"
+            },
+            "require_read_only_rootfs": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "readonly": {
+          "fields": {
+            "allow_host_network": {
+              "type": "boolean"
+            },
+            "allow_privileged": {
+              "type": "boolean"
+            },
+            "allowed_bind_mounts": {
+              "items": [],
+              "type": "array"
+            },
+            "allowed_devices": {
+              "items": [],
+              "type": "array"
+            },
+            "allowed_egress": {
+              "items": [],
+              "type": "array"
+            },
+            "allowed_images": {
+              "items": [],
+              "type": "array"
+            },
+            "allowed_registries": {
+              "items": [],
+              "type": "array"
+            },
+            "allowed_repos": {
+              "items": [],
+              "type": "array"
+            },
+            "cap_add_allowlist": {
+              "items": [],
+              "type": "array"
+            },
+            "max_containers": {
+              "type": "number"
+            },
+            "max_cpus": {
+              "type": "string"
+            },
+            "max_memory": {
+              "type": "number"
+            },
+            "max_pids": {
+              "type": "number"
+            },
+            "require_no_new_privs": {
+              "type": "boolean"
+            },
+            "require_read_only_rootfs": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "require_digest_pinned": {
+      "type": "boolean"
+    },
+    "require_signed_images": {
+      "type": "boolean"
+    },
+    "you_may": {
+      "fields": {
+        "bind_mounts_under": {
+          "items": [
+            {
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        },
+        "host_network": {
+          "type": "boolean"
+        },
+        "max_containers": {
+          "type": "null"
+        },
+        "max_cpus": {
+          "type": "null"
+        },
+        "max_memory_bytes": {
+          "type": "null"
+        },
+        "max_pids": {
+          "type": "null"
+        },
+        "privileged": {
+          "type": "boolean"
+        },
+        "pull_from": {
+          "items": [
+            {
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        },
+        "run_images": {
+          "items": [
+            {
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "type": "object"
+}

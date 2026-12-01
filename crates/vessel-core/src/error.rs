@@ -156,6 +156,7 @@ pub fn code_from_wire(code: &str) -> &'static str {
         E_POLICY_DENIED => E_POLICY_DENIED,
         E_INVALID_ARGUMENT => E_INVALID_ARGUMENT,
         E_DAEMON_UNAVAILABLE => E_DAEMON_UNAVAILABLE,
+        E_DISK_FULL => E_DISK_FULL,
         _ => E_INTERNAL,
     }
 }
@@ -176,6 +177,8 @@ mod tests {
             VesselError::InvalidArgument("x".into()).code(),
             "E_INVALID_ARGUMENT"
         );
+        assert_eq!(VesselError::DiskFull("x".into()).code(), "E_DISK_FULL");
+        assert_eq!(code_from_wire("E_DISK_FULL"), "E_DISK_FULL");
     }
 
     #[test]

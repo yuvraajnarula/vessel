@@ -1,0 +1,29 @@
+{
+  "fields": {
+    "mcpServers": {
+      "fields": {
+        "vessel": {
+          "fields": {
+            "command": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "env": {
+              "fields": {
+                "VESSEL_SOCKET": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "type": "object"
+}

@@ -8,10 +8,13 @@
 //! veth into another netns from the host requires the target netns ID which
 //! is not directly available from a PID.
 //!
-//! Behind the `netlink` feature flag. Not yet validated on this host
-//! (requires root).
+//! Behind the `netlink` feature flag. The bridge, address and loopback paths
+//! are validated by `tests/netlink.rs` inside a private network namespace;
+//! keep the command backend as the default until the full root network suite
+//! runs against this backend.
 
 #![allow(clippy::undocumented_unsafe_blocks)]
+use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -31,6 +34,21 @@ const RTA_HDR_SIZE: usize = 4;
 
 fn rta_align(len: usize) -> usize {
     (len + 3) & !3
+}
+
+fn interface_index(name: &str) -> Result<i32, VesselError> {
+    let name = CString::new(name).map_err(|_| {
+        VesselError::Network(format!("interface name {name:?} contains a NUL byte"))
+    })?;
+    // `if_nametoindex` only reads the kernel's interface table.
+    let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+    if index == 0 {
+        return Err(VesselError::Network(format!(
+            "interface {} does not exist",
+            name.to_string_lossy()
+        )));
+    }
+    Ok(index as i32)
 }
 
 fn build_nlmsg_hdr(len: usize, msg_type: c_uint, flags: c_uint, seq: c_uint) -> [u8; 16] {
@@ -368,8 +386,8 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
         let total_len = NLMSG_HDR_SIZE + payload.len();
         let mut buf = build_nlmsg_hdr(
             total_len,
-            RTM_NEWLINK as c_uint,
-            (NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL) as c_uint,
+            RTM_GETLINK as c_uint,
+            (NLM_F_REQUEST | NLM_F_ACK) as c_uint,
             seq,
         )
         .to_vec();
@@ -420,6 +438,9 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
                 let nlmsg_type = u16::from_le_bytes([hdr[4], hdr[5]]) as c_uint;
                 let nlmsg_seq = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
 
+                if nlmsg_len < NLMSG_HDR_SIZE || offset + nlmsg_len > ret as usize {
+                    break;
+                }
                 if nlmsg_seq != seq {
                     offset += nlmsg_len;
                     continue;
@@ -429,9 +450,22 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
                     return Ok(false);
                 }
                 if nlmsg_type == NLMSG_ERROR as u32 {
-                    return Err(VesselError::Network("netlink error message".to_string()));
+                    return match netlink_error(&buf[offset..offset + nlmsg_len]) {
+                        Some(error)
+                            if matches!(
+                                error.raw_os_error(),
+                                Some(libc::ENODEV) | Some(libc::ENXIO)
+                            ) =>
+                        {
+                            Ok(false)
+                        }
+                        Some(error) => Err(VesselError::Network(format!(
+                            "cannot query interface {name}: {error}"
+                        ))),
+                        None => Ok(false),
+                    };
                 }
-                if nlmsg_type != RTM_GETLINK as u32 {
+                if nlmsg_type != RTM_NEWLINK as u32 {
                     offset += nlmsg_len;
                     continue;
                 }
@@ -441,7 +475,9 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
                 let link_payload = &buf[payload_start..payload_end];
                 if link_payload.len() >= 16 {
                     for (attr_type, attr_val) in parse_rtattrs(&link_payload[16..]) {
-                        if attr_type == IFLA_IFNAME && attr_val == name_bytes {
+                        let attr_name =
+                            attr_val.split(|byte| *byte == 0).next().unwrap_or_default();
+                        if attr_type == IFLA_IFNAME && attr_name == name_bytes {
                             return Ok(true);
                         }
                     }
@@ -543,13 +579,15 @@ impl crate::network::NetlinkOps for NetlinkOpsImpl {
         }
         drop(socket);
 
-        // Add the gateway address: RTM_NEWADDR
+        // Add the gateway address: RTM_NEWADDR. The address must be attached
+        // to the bridge's ifindex and declare AF_INET, not AF_UNSPEC.
         let ip: std::net::Ipv4Addr = address.parse().map_err(|error| {
             VesselError::Network(format!("invalid bridge address {address}: {error}"))
         })?;
         let ip_bytes = ip.octets();
+        let index = interface_index(name)?;
 
-        let mut addr_payload = build_ifaddrmsg(AF_UNSPEC as u8, prefix, 0);
+        let mut addr_payload = build_ifaddrmsg(libc::AF_INET as u8, prefix, index);
         addr_payload.extend_from_slice(&build_rtattr(IFA_ADDRESS, &ip_bytes));
         addr_payload.extend_from_slice(&build_rtattr(IFA_LOCAL, &ip_bytes));
 

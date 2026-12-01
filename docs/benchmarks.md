@@ -20,10 +20,15 @@ has a comparable starting point. `scripts/bench-baseline.sh` times
 
 | Metric | Value |
 |---|---|
-| Median | _pending root run_ |
-| Mean | _pending root run_ |
-| p95 | _pending root run_ |
-| Min / max | _pending root run_ |
+| Median | _pending (Phase 19.1 benchmark job)_ |
+| Mean | _pending (Phase 19.1 benchmark job)_ |
+| p95 | _pending (Phase 19.1 benchmark job)_ |
+| Min / max | _pending (Phase 19.1 benchmark job)_ |
+
+The harness and thresholds exist (`make targets`), but this host cannot run
+them without root. Phase 19.1 runs the benchmark on the self-hosted nightly
+runner and uploads the result. Until that job is green, the Phase 12 comparison
+against runc/crun/youki is an open evidence gap, not a measured claim.
 
 ### Release profile (12.3)
 

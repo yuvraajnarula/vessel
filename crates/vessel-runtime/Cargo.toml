@@ -20,5 +20,8 @@ tracing.workspace = true
 workspace = true
 
 [features]
-default = ["netlink"]
+# The command backend is the validated default. The raw-netlink backend is
+# opt-in; its bridge/address/loopback paths are tested by `make test-netlink`
+# in a private network namespace, but it is not the supported default yet.
+default = []
 netlink = []

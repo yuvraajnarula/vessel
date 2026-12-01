@@ -155,6 +155,46 @@ check_limit_error "swap without memory" run --memory-swap 64m alpine true
 check_limit_error "swap smaller than memory" run --memory 32m --memory-swap 16m alpine true
 check_limit_error "path-like container name" run --name ../escape alpine true
 
+# 18.1/18.3: the resolver reads persisted network state without touching the
+# host's .local domain or starting a DNS server.
+mkdir -p "$VESSEL_ROOT/networks"
+cat >"$VESSEL_ROOT/networks/dev.json" <<'JSON'
+{
+  "version": 1,
+  "name": "br-dev",
+  "subnet": "10.90.0.0/16",
+  "gateway": "10.90.0.1",
+  "prefix": 16,
+  "next_host": 3,
+  "allocations": {
+    "container-id": {
+      "address": "10.90.0.2",
+      "host_if": "v0123456789ab",
+      "container_if": "c0123456789ab",
+      "hostname": "api",
+      "name": "api",
+      "ports": []
+    }
+  }
+}
+JSON
+dns_json=$("$bin" --json network dns api.dev.vessel.local)
+if jq -e '.address == "10.90.0.2" and .hostname == "api.dev.vessel.local"' >/dev/null 2>&1 <<<"$dns_json"; then
+    pass "network dns resolves a .vessel.local name from persisted state"
+else
+    fail "network dns output was: $dns_json"
+fi
+
+set +e
+dns_bad=$("$bin" --json network dns api.dev.example 2>/dev/null)
+dns_bad_rc=$?
+set -e
+if [[ $dns_bad_rc -eq 125 ]] && jq -e '.error.code == "E_INVALID_ARGUMENT"' >/dev/null 2>&1 <<<"$dns_bad"; then
+    pass "network dns rejects a non-.vessel.local name"
+else
+    fail "network dns invalid name: rc=$dns_bad_rc output=$dns_bad"
+fi
+
 if [[ $failures -ne 0 ]]; then
     echo "e2e: $failures check(s) failed" >&2
     exit 1

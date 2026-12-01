@@ -6,7 +6,7 @@
 //! crash because their shim is independent; startup reconciliation only marks
 //! records whose process actually disappeared (roadmap 5.2).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -133,24 +133,12 @@ impl DaemonState {
             }
         };
         for container in containers {
-            if container
-                .config
-                .labels
-                .get("vessel.sandbox")
-                .map(String::as_str)
-                != Some("true")
-            {
-                continue;
-            }
-            let Some(expires_at) = container
-                .config
-                .labels
-                .get("vessel.sandbox.expires_at")
-                .and_then(|value| value.parse::<u64>().ok())
-            else {
-                continue;
-            };
-            if expires_at > now {
+            if !sandbox_reapable(
+                container.state.status,
+                container.config.created_at,
+                &container.config.labels,
+                now,
+            ) {
                 continue;
             }
             if let Err(error) = engine.remove(&container.id, true) {
@@ -181,6 +169,35 @@ impl DaemonState {
             }
         }
     }
+}
+
+/// A sandbox is reapable when its TTL label has passed. A sandbox still in the
+/// `created` state gets a short grace period so the create/start handler cannot
+/// race the reaper; after that, reap it even if it never started so a broken
+/// create cannot leak a container.
+fn sandbox_reapable(
+    status: ContainerStatus,
+    created_at: u64,
+    labels: &BTreeMap<String, String>,
+    now: u64,
+) -> bool {
+    const START_GRACE_SECS: u64 = 30;
+    if labels.get("vessel.sandbox").map(String::as_str) != Some("true") {
+        return false;
+    }
+    let Some(expires_at) = labels
+        .get("vessel.sandbox.expires_at")
+        .and_then(|value| value.parse::<u64>().ok())
+    else {
+        return false;
+    };
+    if expires_at > now {
+        return false;
+    }
+    if status == ContainerStatus::Created && now < created_at.saturating_add(START_GRACE_SECS) {
+        return false;
+    }
+    true
 }
 
 pub async fn run(config: Config) -> Result<()> {
@@ -845,7 +862,7 @@ async fn top(stream: &mut UnixStream, selector: &str) -> Result<(), VesselError>
     if container.state.status != ContainerStatus::Running {
         return Err(VesselError::ContainerNotRunning(container.name));
     }
-    let procs_path = PathBuf::from(vessel_core::paths::CGROUP_ROOT)
+    let procs_path = vessel_core::paths::cgroup_root_for(ROOTLESS.load(Ordering::Relaxed))
         .join(&container.id)
         .join("cgroup.procs");
     let contents = fs::read_to_string(&procs_path).map_err(|error| {
@@ -1263,7 +1280,8 @@ fn cgroup_keyed(dir: &Path, name: &str, key: &str) -> Option<u64> {
 }
 
 fn collect_stats(container: &Container) -> Value {
-    let dir = PathBuf::from(vessel_core::paths::CGROUP_ROOT).join(&container.id);
+    let dir =
+        vessel_core::paths::cgroup_root_for(ROOTLESS.load(Ordering::Relaxed)).join(&container.id);
     let memory_usage = cgroup_number(&dir, "memory.current");
     let memory_limit = cgroup_number(&dir, "memory.max");
     let memory_cache = cgroup_keyed(&dir, "memory.stat", "file");
@@ -1767,6 +1785,31 @@ mod tests {
                 "{allowed} must be allowed"
             );
         }
+    }
+
+    #[test]
+    fn sandbox_reaper_skips_containers_still_starting() {
+        let mut labels = BTreeMap::new();
+        labels.insert("vessel.sandbox".to_string(), "true".to_string());
+        labels.insert("vessel.sandbox.expires_at".to_string(), "100".to_string());
+
+        assert!(!sandbox_reapable(
+            ContainerStatus::Created,
+            95,
+            &labels,
+            101
+        ));
+        assert!(sandbox_reapable(ContainerStatus::Created, 60, &labels, 101));
+        assert!(sandbox_reapable(ContainerStatus::Running, 95, &labels, 101));
+        assert!(!sandbox_reapable(ContainerStatus::Running, 95, &labels, 99));
+
+        labels.remove("vessel.sandbox");
+        assert!(!sandbox_reapable(
+            ContainerStatus::Running,
+            95,
+            &labels,
+            101
+        ));
     }
 }
 

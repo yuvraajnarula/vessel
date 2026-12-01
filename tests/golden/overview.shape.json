@@ -1,0 +1,74 @@
+{
+  "fields": {
+    "attention": {
+      "items": [],
+      "type": "array"
+    },
+    "counts": {
+      "fields": {
+        "checkpointed": {
+          "type": "number"
+        },
+        "created": {
+          "type": "number"
+        },
+        "dead": {
+          "type": "number"
+        },
+        "exited": {
+          "type": "number"
+        },
+        "running": {
+          "type": "number"
+        },
+        "total": {
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "daemon": {
+      "fields": {
+        "gid": {
+          "type": "number"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "rootless": {
+          "type": "boolean"
+        },
+        "socket": {
+          "type": "string"
+        },
+        "socket_present": {
+          "type": "boolean"
+        },
+        "uid": {
+          "type": "number"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "next_steps": {
+      "items": [
+        {
+          "fields": {
+            "command": {
+              "type": "string"
+            },
+            "why": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      ],
+      "type": "array"
+    }
+  },
+  "type": "object"
+}

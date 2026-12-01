@@ -4,14 +4,18 @@ Vessel is a Docker-class container engine written in Rust. It runs as a
 background service, is lighter than Docker, and is designed to be observed and
 controlled by both people and AI agents.
 
-The project is built one roadmap phase at a time. **Phases 0–18 are complete** —
-GC and disk accounting, state versioning, metrics and health, image trust, log
-drivers, feature gaps, packaging, security process, remote management with mTLS,
-agent onboarding (`overview`, `guide`, `schema`, `explain`, `policy show`, MCP,
-`sandbox`, untrusted-output marking, audit filters, agent evals), deterministic
-build plans (`--auto-generate`), remote-repository execution (`--github`), and
-local service discovery with HTTPS (`.vessel.local`, built-in reverse proxy,
-local CA).
+The project is built one roadmap phase at a time. **Phases 0–18 are implemented;
+Phase 19 (T3 readiness) is next.** GC and disk accounting, state versioning,
+metrics and health, image trust, log drivers, feature gaps, packaging, security
+process, remote management with mTLS, agent onboarding (`overview`, `guide`,
+`schema`, `explain`, `policy show`, MCP, `sandbox`, untrusted-output marking,
+audit filters, agent evals), deterministic build plans (`--auto-generate`),
+remote-repository execution (`--github`), and local service discovery with HTTPS
+(`.vessel.local`, built-in reverse proxy, local CA) are in place.
+
+The deferred T3 items — independent review, Kubernetes and stronger isolation —
+run through the stage-gate funnel in [docs/T3-FUNNEL.md](docs/T3-FUNNEL.md)
+(ADR 0020). They stay unchecked until their gates pass.
 
 ## Status
 
@@ -26,21 +30,23 @@ local CA).
 | 6 | Complete | Stats, bounded log views, context, redaction, structured daemon logs, MCP |
 | 7 | Complete | Bridge `vessel0`, nftables NAT, port publishing, user-defined networks |
 | 8 | Complete | Volumes, runtime flags, healthchecks, cp/diff/commit, read-only secret mounts |
-| 9 | Complete | Policy layer, hardening, rootless, cgroup delegation |
+| 9 | Complete | Policy layer, hardening, rootless, cgroup delegation; 9.8 privilege separation deferred (rootless supersedes) |
 | 10 | Complete | Rootless pull/unpack, auto-detect, slirp4netns bridge, uid mapping |
 | 11 | Complete | Docker API gateway: containers, images, logs, exec/attach, stats, top, events, networks, volumes |
-| 12 | Complete | Netlink seam, clone3/CLONE_INTO_CGROUP, parallel layer downloads, hybrid lazy pulling |
+| 12 | Complete | Netlink seam, clone3/CLONE_INTO_CGROUP, parallel layer downloads, hybrid lazy pulling; 12.6 warm pool skipped |
 | 13 | Complete | Checkpoint/restore, dashboard, WebAssembly, native image builder, image signing |
-| 14 | Complete | GC/disk accounting, state versioning, metrics/health, image trust, log drivers, feature gaps, packaging, security process, remote mTLS |
+| 14 | Complete | T2 hardening: GC/disk accounting, state versioning, metrics/health, image trust, log drivers, feature gaps, packaging, security process, remote mTLS; T3 items deferred |
 | 15 | Complete | Agent onboarding: overview, guide, schema, explain, policy show, MCP, sandbox, untrusted-output marking, audit filters, agent evals |
 | 16 | Complete | Deterministic build plans: `--auto-generate`, `--plan`, `--dry-run`, Plan IR, stack detection, dependency-layer caching, SBOM/provenance hooks |
 | 17 | Complete | Remote repo execution: `--github`, shallow fetch, egress allowlist, GITHUB_TOKEN + credential helper, agent-profile isolation, audit |
 | 18 | Complete | Local DNS `.vessel.local`, built-in HTTPS reverse proxy with local CA, proxy/DNS CLI |
+| 19 | Next | T3 readiness: CI evidence gate, isolation backends, Kubernetes spike, review funnel |
 
 The full plan and acceptance checks live in [Roadmap.md](Roadmap.md). Phase 3
 OCI validation results and known gaps are in [docs/COMPAT.md](docs/COMPAT.md);
 the image-store and OverlayFS decisions are in
-[ADR 0010](docs/adr/0010-image-store-and-overlayfs.md).
+[ADR 0010](docs/adr/0010-image-store-and-overlayfs.md). The T3 stage-gate
+funnel is in [docs/T3-FUNNEL.md](docs/T3-FUNNEL.md) (ADR 0020).
 
 ## Requirements
 
@@ -51,8 +57,8 @@ the image-store and OverlayFS decisions are in
 - Test image at `$VESSEL_TEST_ROOT/images/alpine/rootfs` (default
   `/var/lib/vessel-test`) for the legacy root suite and import tests
 
-Container execution is rootful-first. Rootless operation and user namespaces
-are scheduled for phase 10 (ADR 0005).
+Container execution is rootful-first, with rootless mode supported for a
+per-user daemon and rootless runs (phase 10; ADR 0005, ADR 0014, ADR 0015).
 
 ## Build and test
 
@@ -60,7 +66,9 @@ are scheduled for phase 10 (ADR 0005).
 make build          # debug build
 make release        # release build
 make lint           # cargo fmt --check + cargo clippy -D warnings
-make test           # unit tests + unprivileged CLI end-to-end checks
+make test           # unit tests + unprivileged e2e, meta and agent evals
+make ci             # unprivileged CI gate: lint, test, cargo deny, cargo audit
+make ci-root        # privileged CI gate: root, security, OCI, daemon and compat
 make test-root      # root tests, security, OCI and daemon/shim checks
 make test-daemon    # phase 5 daemon/shim checks only (root)
 make test-persist   # phase 5.9 unattended persistence check (root, 60 s)
@@ -209,7 +217,7 @@ vessel-oci features
 | `crates/vessel/` | `vessel` CLI |
 | `crates/vessel-oci/` | OCI runtime interface (`create`, `start`, `state`, `kill`, `delete`, `features`) |
 | `crates/vesseld/`, `vessel-shim/` | Daemon API and per-container shim |
-| `crates/vessel-compat/`, `vessel-mcp/` | Docker API stub (later phase) and the MCP stdio server |
+| `crates/vessel-compat/`, `vessel-mcp/` | Docker Engine API compatibility gateway and the MCP stdio server |
 | `tests/e2e/` | Unprivileged CLI checks |
 | `tests/images/` | Root-only image pull, overlay, archive and import checks |
 | `tests/security/` | Adversarial root-only isolation checks |

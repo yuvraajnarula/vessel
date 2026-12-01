@@ -183,6 +183,9 @@
         "restart_count": {
           "type": "number"
         },
+        "schema_version": {
+          "type": "number"
+        },
         "started_at": {
           "type": "number"
         },

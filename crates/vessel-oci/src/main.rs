@@ -14,9 +14,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use oci_spec::runtime::FeaturesBuilder;
 
-mod convert;
-mod hooks;
-mod state;
+use vessel_oci::{convert, hooks, state};
 
 use vessel_runtime::cgroup::{self, Cgroup};
 use vessel_runtime::process as runtime_process;

@@ -10,25 +10,18 @@ Generated context lives in `docs/STATE.md` and `docs/CODEMAP.md`.
 
 ## Current phase
 
-**Phase 15 (agent onboarding and overview) is complete.** Part A
-(`15.1`-`15.6`) and Part B (`15.7`-`15.16`) are implemented: `overview`, `guide`,
-`commands`, `schema`, `explain`, `policy show --as me`, MCP, the operating
-skill, `sandbox`, untrusted-output marking, audit filters, anti-rot tests, and
-agent evals. Phase 6 (`--json` observability) is complete (10/0; 6.9 `vessel-mcp`
-with `exec` tool added). Phase 16 (`--auto-generate`) is complete (7/7; DG6
-answered: deterministic-only, no LLM fallback). Phase 17 (`--github`) and Phase
-18 (local HTTPS) are complete.
+**Phases 0-18 are implemented.** Phase 19 (T3 readiness) is next: 19.1 makes
+the evidence gate green (`make ci`, `make ci-root`), 19.2-19.4 add the
+runtime-handler seam and gVisor/Kata backends, 19.5 is the Kubernetes spike,
+and 19.6-19.8 cover the review and release gate. The deferred T3 items
+(`14.12`, `14.14`, `14.15`) stay unchecked until the stage gates in
+`docs/T3-FUNNEL.md` (ADR 0020) pass.
 
-DG5 answered: **T2** — image trust (14.4), log drivers (14.6), failure/soak
-testing (14.7) are the next production-hardening targets. T3 items (independent
-security review, Kubernetes/CRI, stronger isolation) remain deferred.
+DG5 answered: **T2** is complete (14.4, 14.6, 14.7). T3 work now follows the
+funnel; do not start it before 19.1 is green.
 
-Phase 16 (`--auto-generate`) and Phase 17 (`--github`) depend on DG3/DG6/DG7 and
-come after Phase 15. Phase 18 (DNS and HTTPS) is optional and comes last.
-
-Deferred platform work: `14.3` AppArmor/SELinux profiles and `14.14`/`14.15`
-Kubernetes and stronger isolation need a regular distro VM. Warm pool `12.6` is
-skipped (see `docs/STATE.md`).
+Deferred platform work: `14.3` AppArmor/SELinux profiles need a regular distro
+VM. Warm pool `12.6` is skipped (see `docs/STATE.md`).
 
 ## Repository layout
 
@@ -64,7 +57,9 @@ vessel commands --json
 make build            # debug build
 make release          # release build
 make lint             # cargo fmt --check + cargo clippy -D warnings
-make test             # unit tests + unprivileged e2e
+make test             # unit tests + unprivileged e2e, meta and agent evals
+make ci               # canonical unprivileged gate: lint, test, deny, audit
+make ci-root          # privileged gate: root, security, OCI, daemon, compat
 make test-agent-evals # unprivileged agent scenarios
 make test-root        # root-only unit, security and OCI checks (isolated VESSEL_ROOT)
 make test-images      # root-only image/overlay checks (network)
@@ -74,8 +69,9 @@ cargo test            # unit tests only
 cd fuzz && cargo +nightly fuzz run unpack -- -max_total_time=600
 ```
 
-`make test-root` and `make test-images` are the only targets allowed to need
-root. They must never touch `/var/lib/vessel` or the user's running containers.
+`make test-root`, `make test-images`, `make test-compat` and `make ci-root`
+are the only targets allowed to need root. They must never touch
+`/var/lib/vessel` or the user's running containers.
 Root tests use `VESSEL_ROOT=/var/lib/vessel-test`, a separate cgroup subtree and
 a separate socket. The root suite runs single-threaded because it asserts that
 the shared cgroup parent is empty.
@@ -130,5 +126,7 @@ the shared cgroup parent is empty.
 
 - `docs/STATE.md` — generated phase progress, deferred work and ADR index.
 - `docs/CODEMAP.md` — generated crate map, key files and dependency graph.
+- `docs/ARCHITECTURE.md` — process model, trust boundaries and extension points.
+- `docs/T3-FUNNEL.md` — stage gates for review, Kubernetes and isolation.
 - `CLAUDE.md` — imports this file for Claude Code.
 - `skills/vessel/SKILL.md` — operating Vessel from an agent session.

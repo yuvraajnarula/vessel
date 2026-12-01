@@ -208,12 +208,12 @@ fi
 
 # TTL cleanup: the daemon reaps an expired sandbox even if the agent vanishes.
 set +e
-ttl_json=$("$bin" --json sandbox start --image alpine --ttl 1s -- sleep 60 2>/dev/null)
+ttl_json=$("$bin" --json sandbox start --image alpine --ttl 3s -- sleep 60 2>/dev/null)
 rc=$?
 set -e
 ttl_id=$(jq -r '.id // empty' <<<"$ttl_json" 2>/dev/null || true)
 if [[ $rc -eq 0 && -n "$ttl_id" ]]; then
-    sleep 5
+    sleep 7
     set +e
     still_there=$("$bin" ps -a --json 2>/dev/null | jq --arg id "$ttl_id" '[.[] | select(.id == $id)] | length')
     rc=$?

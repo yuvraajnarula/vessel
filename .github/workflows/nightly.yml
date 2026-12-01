@@ -20,6 +20,17 @@ on:
         description: "Run fuzz job on manual dispatch"
         type: boolean
         default: true
+      run_root:
+        description: "Run privileged root suites on manual dispatch"
+        type: boolean
+        default: true
+      run_bench:
+        description: "Run benchmark targets on manual dispatch"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
@@ -38,20 +49,77 @@ jobs:
   lint-and-test:
     needs: workflow-lint
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Format
-        run: cargo fmt --check
-      - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
-      - name: Unit tests
-        run: cargo test --workspace
-      - name: Unprivileged e2e
-        run: bash tests/e2e/run.sh
+      - name: Install test dependencies
+        run: sudo apt-get update && sudo apt-get install -y jq python3-jsonschema
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Unprivileged CI gate
+        run: make ci
+
+  # Privileged suites need root, cgroup v2 and the Alpine test rootfs. They run
+  # only on the dedicated self-hosted runner, never on fork pull requests.
+  root-suite:
+    needs: workflow-lint
+    if: >
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_root)
+    runs-on: [self-hosted, linux, vessel-root]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Privileged CI gate
+        run: make ci-root
+
+  # Registry pulls are network-dependent, so they run on the nightly schedule
+  # rather than on every root-suite run.
+  image-suite:
+    needs: workflow-lint
+    if: github.event_name == 'schedule'
+    runs-on: [self-hosted, linux, vessel-root]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Image and overlay suite
+        run: make test-images
+
+  bench:
+    needs: workflow-lint
+    if: >
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_bench)
+    runs-on: [self-hosted, linux, vessel-root]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        run: make release
+      - name: Benchmark targets
+        run: |
+          set -o pipefail
+          make targets | tee bench-targets.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-targets
+          path: bench-targets.txt
 
   nightly-soak:
     needs: workflow-lint
@@ -60,7 +128,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && inputs.run_soak)
     # Privileged suite: needs root, cgroup v2 and the test image at
     # $VESSEL_TEST_ROOT/images/alpine/rootfs. Use a dedicated runner.
-    runs-on: [self-hosted, linux, vessel-root] // actionlint:ignore runner-label
+    runs-on: [self-hosted, linux, vessel-root]
     timeout-minutes: 1500
     steps:
       - uses: actions/checkout@v4
@@ -92,3 +160,8 @@ jobs:
         run: cargo fuzz build --fuzz-dir fuzz
       - name: Run unpack fuzz target (hostile layers)
         run: cargo fuzz run unpack --fuzz-dir fuzz -- -max_total_time=60 -max_len=4096
+      - name: Run parser fuzz targets
+        run: |
+          for target in policy build_plan compat_create oci_config; do
+            cargo fuzz run "$target" --fuzz-dir fuzz -- -max_total_time=60 -max_len=65536
+          done
