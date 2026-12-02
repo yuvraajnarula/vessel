@@ -82,8 +82,27 @@ fi
 # State commands must work against an empty, isolated store. This keeps the
 # unprivileged suite from reading or writing the developer's real containers.
 e2e_root=$(mktemp -d)
-trap 'rm -rf "$e2e_root"' EXIT
+handler_daemon_pid=
+cleanup_e2e() {
+    "$bin" daemon stop >/dev/null 2>&1 || true
+    if [[ -n ${handler_daemon_pid:-} ]]; then
+        kill -9 "$handler_daemon_pid" 2>/dev/null || true
+        wait "$handler_daemon_pid" 2>/dev/null || true
+    fi
+    rm -rf "$e2e_root"
+}
+trap cleanup_e2e EXIT
 export VESSEL_ROOT="$e2e_root"
+export VESSEL_RUNTIME_DIR="$e2e_root/run"
+export VESSEL_EXEC_DIR="$e2e_root/exec"
+export XDG_DATA_HOME="$e2e_root/data"
+export XDG_RUNTIME_DIR="$e2e_root/user-run"
+export VESSELD_BIN="$repo_root/target/debug/vesseld"
+export VESSEL_SHIM_BIN="$repo_root/target/debug/vessel-shim"
+export VESSEL_NO_IDLE=1
+mkdir -p "$VESSEL_RUNTIME_DIR" "$VESSEL_EXEC_DIR" "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR" \
+    "$VESSEL_ROOT/images/alpine/rootfs"
+cp /bin/true "$VESSEL_ROOT/images/alpine/rootfs/true"
 
 set +e
 error_json=$("$bin" --json run ../../etc 2>/dev/null)
@@ -194,6 +213,163 @@ if [[ $dns_bad_rc -eq 125 ]] && jq -e '.error.code == "E_INVALID_ARGUMENT"' >/de
 else
     fail "network dns invalid name: rc=$dns_bad_rc output=$dns_bad"
 fi
+
+# Exercise the external-handler lifecycle without requiring namespaces,
+# cgroups, or a particular OCI runtime installation.
+fake_root="$e2e_root/fake-handler"
+fake_handler="$e2e_root/fake-handler-bin"
+cat >"$fake_handler" <<'HANDLER'
+#!/usr/bin/env bash
+set -euo pipefail
+root=$2
+operation=$3
+shift 3
+mkdir -p "$root"
+case "$operation" in
+    create)
+        [[ $1 == --bundle ]]
+        bundle=$2
+        id=$3
+        printf 'create %s\n' "$id" >>"$root/operations.log"
+        printf '%s' "$bundle" >"$root/$id.bundle"
+        printf created >"$root/$id.status"
+        ;;
+    start)
+        id=$1
+        printf 'start %s\n' "$id" >>"$root/operations.log"
+        printf running >"$root/$id.status"
+        ;;
+    state)
+        id=$1
+        status=$(cat "$root/$id.status")
+        printf 'state %s %s\n' "$id" "$status" >>"$root/operations.log"
+        exit_code=null
+        signal=null
+        [[ ! -f $root/$id.exit ]] || exit_code=$(cat "$root/$id.exit")
+        [[ ! -f $root/$id.signal ]] || signal=$(cat "$root/$id.signal")
+        bundle=$(cat "$root/$id.bundle")
+        printf '{"status":"%s","pid":4242,"bundle":"%s","exit_code":%s,"signal":%s}\n' \
+            "$status" "$bundle" "$exit_code" "$signal"
+        ;;
+    exec)
+        [[ $1 == --process ]]
+        process_file=$2
+        id=$3
+        test -s "$process_file"
+        printf 'exec %s\n' "$id" >>"$root/operations.log"
+        printf 'fake-handler exec\n'
+        ;;
+    kill)
+        id=$1
+        signal=$2
+        printf 'kill %s %s\n' "$id" "$signal" >>"$root/operations.log"
+        printf stopped >"$root/$id.status"
+        printf 137 >"$root/$id.exit"
+        printf 9 >"$root/$id.signal"
+        ;;
+    delete)
+        id=$1
+        printf 'delete %s\n' "$id" >>"$root/operations.log"
+        rm -f "$root/$id.status" "$root/$id.bundle" "$root/$id.exit" "$root/$id.signal"
+        ;;
+    *)
+        echo "unknown operation: $operation" >&2
+        exit 2
+        ;;
+esac
+HANDLER
+chmod +x "$fake_handler"
+
+export VESSEL_RUNTIME_HANDLER_BIN="$e2e_root/missing-handler"
+export VESSEL_RUNTIME_HANDLER_ROOT="$fake_root"
+export VESSEL_ROOTLESS=0
+export VESSEL_SOCKET="$e2e_root/handler.sock"
+start_handler_daemon() {
+    "$VESSELD_BIN" >"$e2e_root/handler-daemon.log" 2>&1 &
+    handler_daemon_pid=$!
+    for _ in $(seq 1 100); do
+        [[ -S $VESSEL_SOCKET ]] && return 0
+        sleep 0.05
+    done
+    fail "test daemon did not start: $(cat "$e2e_root/handler-daemon.log")"
+    return 1
+}
+start_handler_daemon
+set +e
+missing_handler_run=$("$bin" run -d --name missing-handler --network none --no-init \
+    --seccomp unconfined alpine /bin/true 2>&1)
+missing_handler_rc=$?
+set -e
+"$bin" daemon stop >/dev/null 2>&1 || true
+wait "$handler_daemon_pid" 2>/dev/null || true
+handler_daemon_pid=
+if [[ $missing_handler_rc -ne 0 ]] \
+    && grep -qi 'cannot execute OCI runtime' <<<"$missing_handler_run"; then
+    pass "configured missing handler fails closed instead of using native runtime"
+else
+    fail "missing handler: rc=$missing_handler_rc output=$missing_handler_run"
+fi
+
+export VESSEL_RUNTIME_HANDLER_BIN="$fake_handler"
+start_handler_daemon
+if run_handler=$("$bin" run -d --name handler-container --network none --no-init \
+    --seccomp unconfined alpine /bin/true 2>&1); then
+    pass "fake external handler creates and starts a container"
+else
+    fail "fake handler run failed: $run_handler"
+fi
+
+exec_output=$("$bin" exec handler-container /bin/true 2>&1)
+if grep -q 'fake-handler exec' <<<"$exec_output"; then
+    pass "fake external handler receives exec"
+else
+    fail "fake handler exec output: $exec_output"
+fi
+
+kill -9 "$handler_daemon_pid"
+wait "$handler_daemon_pid" 2>/dev/null || true
+handler_daemon_pid=
+sleep 0.2
+start_handler_daemon
+exec_after_restart=$("$bin" exec handler-container /bin/true 2>&1)
+if grep -q 'fake-handler exec' <<<"$exec_after_restart"; then
+    pass "external container survives daemon restart and exec still works"
+else
+    fail "external exec after restart: $exec_after_restart"
+fi
+
+if "$bin" kill handler-container >/dev/null 2>&1; then
+    pass "kill is routed to the external handler"
+else
+    fail "external handler kill failed"
+fi
+container_id=$(sed -n 's/^create //p' "$fake_root/operations.log" | head -1)
+deleted=0
+for _ in $(seq 1 50); do
+    if grep -q "^delete $container_id$" "$fake_root/operations.log"; then
+        deleted=1
+        break
+    fi
+    sleep 0.1
+done
+if [[ $deleted -eq 1 ]]; then
+    pass "external kill is observed by the shim and triggers handler delete"
+else
+    fail "external kill did not trigger handler delete: $(cat "$fake_root/operations.log")"
+fi
+
+if grep -q '^create ' "$fake_root/operations.log" \
+    && grep -q '^start ' "$fake_root/operations.log" \
+    && grep -q '^exec ' "$fake_root/operations.log" \
+    && grep -q '^kill .* KILL$' "$fake_root/operations.log" \
+    && grep -q "^delete $container_id$" "$fake_root/operations.log"; then
+    pass "fake handler observed create/start/exec/kill/delete"
+else
+    fail "fake handler lifecycle log is incomplete: $(cat "$fake_root/operations.log")"
+fi
+"$bin" daemon stop >/dev/null 2>&1 || true
+wait "$handler_daemon_pid" 2>/dev/null || true
+handler_daemon_pid=
 
 if [[ $failures -ne 0 ]]; then
     echo "e2e: $failures check(s) failed" >&2

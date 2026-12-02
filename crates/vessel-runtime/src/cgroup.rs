@@ -31,6 +31,12 @@ pub struct Cgroup {
 }
 
 impl Cgroup {
+    /// Returns an unmanaged cgroup handle for runtimes that apply OCI resource
+    /// limits themselves.
+    pub fn unmanaged() -> Self {
+        Cgroup { path: None }
+    }
+
     /// Creates the container cgroup and applies limits.
     ///
     /// The caller must have validated `id` (the runtime uses generated IDs, and

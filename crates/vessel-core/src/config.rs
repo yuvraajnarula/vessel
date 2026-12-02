@@ -664,6 +664,13 @@ pub struct ContainerConfig {
     /// legacy hand-extracted rootfs is used directly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlay_lowerdir: Option<PathBuf>,
+    /// Opt-in external OCI runtime handler. Default None preserves the native
+    /// Vessel runtime path. These fields are written with the immutable
+    /// container record so a daemon restart can reconstruct the handler.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_handler_binary: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_handler_root: Option<PathBuf>,
 }
 
 /// Mutable lifecycle data. Every update replaces the file atomically.

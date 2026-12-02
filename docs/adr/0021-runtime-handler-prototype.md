@@ -30,6 +30,21 @@ questions are settled would widen the trust boundary prematurely.
 - If an explicitly selected external handler is unavailable, fail with a
   stable error; never retry through `native`. Rollback for trusted workloads
   is to disable the prototype and use the unchanged native path.
+- The initial OCI exec adapter forwards shim-owned stdio through a private
+  process-spec file. It explicitly refuses PTY exec until console-socket
+  forwarding is implemented and tested.
+- The initial bundle writer is a strict prototype subset: rootful containers
+  with `network=none`, explicit `seccomp=unconfined`, and no user mounts,
+  secrets, health checks, sysctls, custom ulimits, overlay setup, or PTY.
+  Settings that cannot be represented faithfully are rejected before bundle
+  creation; default seccomp and username resolution remain unsupported.
+- The shim reconstructs an OCI handler from immutable container configuration
+  after a daemon restart. `VESSEL_RUNTIME_HANDLER_BIN` and
+  `VESSEL_RUNTIME_HANDLER_ROOT` seed the default-off prototype on initial
+  daemon creation; `vessel-engine` owns the lifecycle state transition and the
+  shim remains responsible for stdio, exec sessions, logs and restart policy.
+- External exec is non-TTY only in this prototype. PTY console and exec remain
+  refused rather than silently downgraded.
 
 ## G0 review
 

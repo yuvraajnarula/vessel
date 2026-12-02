@@ -7,10 +7,11 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::Arc;
 
 use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
 use serde::Deserialize;
@@ -23,6 +24,7 @@ use vessel_runtime::exec::{self, ExecSpec};
 use vessel_runtime::spec::UserSpec;
 
 use crate::io::{set_nonblocking_file, set_nonblocking_stream, ContainerIo, LogSink};
+use crate::{HandlerExec, HandlerExecProcess, HandlerExecStdio, HandlerExecUser, RuntimeHandler};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExecRequest {
@@ -48,6 +50,7 @@ struct ExecSession {
     client: Option<UnixStream>,
     master: Option<File>,
     pid: Option<i32>,
+    external_process: Option<Box<dyn HandlerExecProcess>>,
     /// Exit status recorded by `reap`, written once the PTY is drained.
     exit: Option<(i32, Option<i32>)>,
     pending: Vec<u8>,
@@ -70,10 +73,15 @@ pub struct Sessions {
     attach_pending: Option<AttachPending>,
     attach_client: Option<AttachClient>,
     rootless: bool,
+    external_handler: Option<Arc<dyn RuntimeHandler>>,
 }
 
 impl Sessions {
-    pub fn new(id: &str, rootless: bool) -> io::Result<Self> {
+    pub fn new(
+        id: &str,
+        rootless: bool,
+        external_handler: Option<Arc<dyn RuntimeHandler>>,
+    ) -> io::Result<Self> {
         let dir = paths::exec_dir_for(id, rootless);
         fs::create_dir_all(&dir)?;
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
@@ -100,6 +108,7 @@ impl Sessions {
             attach_pending: None,
             attach_client: None,
             rootless,
+            external_handler,
         })
     }
 
@@ -117,6 +126,7 @@ impl Sessions {
             client: None,
             master: None,
             pid: None,
+            external_process: None,
             exit: None,
             pending: Vec::new(),
         });
@@ -259,6 +269,65 @@ impl Sessions {
         namespaces: Option<exec::NamespaceFds>,
         stream: UnixStream,
     ) -> Result<(), VesselError> {
+        if let Some(handler) = self.external_handler.clone() {
+            if self.execs[index].request.tty {
+                let _ = (&stream).write_all(
+                    b"vessel: external OCI runtime exec PTY forwarding is not implemented yet\n",
+                );
+                write_status(id, &self.execs[index].token, 125, None, self.rootless);
+                self.execs.remove(index);
+                return Err(VesselError::RuntimeSetup(
+                    "external OCI runtime exec PTY forwarding is not implemented yet".into(),
+                ));
+            }
+            let argv = self.execs[index].request.argv.clone();
+            let env = exec_environment(config, &self.execs[index].request.env);
+            let cwd = self.execs[index]
+                .request
+                .cwd
+                .clone()
+                .or_else(|| config.working_dir.clone())
+                .unwrap_or_else(|| "/".to_string());
+            let user = exec_user(
+                self.execs[index].request.user.as_deref(),
+                config.user.as_deref(),
+            )?;
+            let user = user.map_or(
+                HandlerExecUser {
+                    uid: 0,
+                    gid: 0,
+                    additional_gids: Vec::new(),
+                },
+                |user| HandlerExecUser {
+                    uid: user.uid,
+                    gid: user.gid,
+                    additional_gids: user.additional_gids,
+                },
+            );
+            set_nonblocking_stream(&stream).map_err(VesselError::Io)?;
+            let stdin = duplicate_owned_fd(stream.as_raw_fd())?;
+            let stdout = duplicate_owned_fd(stream.as_raw_fd())?;
+            let stderr = duplicate_owned_fd(stream.as_raw_fd())?;
+            let process = handler.exec(
+                id,
+                HandlerExec {
+                    argv,
+                    env,
+                    cwd: Some(Path::new(&cwd).to_path_buf()),
+                    stdio: Some(HandlerExecStdio {
+                        stdin: Some(stdin),
+                        stdout,
+                        stderr,
+                    }),
+                    terminal: false,
+                    user,
+                },
+            )?;
+            self.execs[index].external_process = Some(process);
+            self.execs[index].listener = None;
+            drop(stream);
+            return Ok(());
+        }
         let init_pid = init_pid.ok_or_else(|| {
             VesselError::RuntimeSetup("container has no recorded PID 1 for exec".into())
         })?;
@@ -467,6 +536,29 @@ impl Sessions {
     pub fn reap(&mut self, id: &str) {
         let mut index = 0;
         while index < self.execs.len() {
+            if self.execs[index].external_process.is_some() {
+                let Some(process) = self.execs[index].external_process.as_mut() else {
+                    index += 1;
+                    continue;
+                };
+                let exited = process.try_wait();
+                match exited {
+                    Ok(None) => {
+                        index += 1;
+                        continue;
+                    }
+                    Ok(Some(code)) => {
+                        write_status(id, &self.execs[index].token, code, None, self.rootless);
+                        self.execs.remove(index);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "cannot reap external exec process");
+                        write_status(id, &self.execs[index].token, 125, None, self.rootless);
+                        self.execs.remove(index);
+                    }
+                }
+                continue;
+            }
             let Some(pid) = self.execs[index].pid else {
                 index += 1;
                 continue;
@@ -512,6 +604,11 @@ impl Sessions {
     /// container exit.
     pub fn shutdown(&mut self, id: &str) {
         for session in self.execs.drain(..) {
+            if session.external_process.is_some() {
+                write_status(id, &session.token, 137, Some(9), self.rootless);
+                let _ = fs::remove_file(paths::exec_socket_path_for(&session.token, self.rootless));
+                continue;
+            }
             if let Some(pid) = session.pid {
                 let _ = nix::sys::signal::kill(
                     nix::unistd::Pid::from_raw(pid),
@@ -553,6 +650,17 @@ pub fn read_status(id: &str, token: &str, rootless: bool) -> Option<Value> {
     let path = paths::exec_status_path_for(id, token, rootless);
     let bytes = fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
+}
+
+fn duplicate_owned_fd(fd: i32) -> Result<OwnedFd, VesselError> {
+    // SAFETY: fd is an open descriptor owned by the accepted exec stream.
+    let duplicated = unsafe { libc::dup(fd) };
+    if duplicated < 0 {
+        let error = io::Error::last_os_error();
+        return Err(VesselError::Io(error));
+    }
+    // SAFETY: dup returned one new owned descriptor.
+    Ok(unsafe { OwnedFd::from_raw_fd(duplicated) })
 }
 
 fn new_token() -> Result<String, VesselError> {

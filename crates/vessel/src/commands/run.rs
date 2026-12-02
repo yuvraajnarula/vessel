@@ -123,6 +123,8 @@ pub fn execute(
         log_driver,
         stop_signal,
         stop_timeout,
+        runtime_handler_binary: None,
+        runtime_handler_root: None,
     };
 
     if detach {

@@ -1429,6 +1429,14 @@ async fn create_container(
     // store from a rootless daemon (or vice versa), which would mix records
     // and paths across privilege boundaries.
     options.rootless = Some(rootless);
+    if options.runtime_handler_binary.is_none() {
+        options.runtime_handler_binary =
+            std::env::var_os("VESSEL_RUNTIME_HANDLER_BIN").map(std::path::PathBuf::from);
+    }
+    if options.runtime_handler_root.is_none() {
+        options.runtime_handler_root =
+            std::env::var_os("VESSEL_RUNTIME_HANDLER_ROOT").map(std::path::PathBuf::from);
+    }
     paths::ensure_data_root_for(rootless)?;
     let request_path = paths::shim_request_path_for(&id, rootless);
     if let Some(parent) = request_path.parent() {

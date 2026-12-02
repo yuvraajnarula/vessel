@@ -844,9 +844,12 @@ through the stage-gate funnel in `docs/T3-FUNNEL.md` (ADR 0020). Do not start
   Acceptance: the native suites are unchanged; a fake handler completes
   create/start/exec/kill/delete and survives daemon restart; state
   reconciliation has one documented owner.
-  *G0 approved 2026-12-01 in ADR 0021. The initial synchronous handler
-  contract and OCI command adapter are in progress; bundle generation,
-  engine/shim dispatch, and daemon-restart integration remain unimplemented.*
+  *G0 approved 2026-12-01 in ADR 0021. The synchronous handler contract,
+  OCI command adapter, private OCI exec process specs, and a fail-closed OCI
+  bundle writer for the documented minimal subset are implemented and
+  unit-tested. Engine dispatch and shim-owned exec forwarding are implemented;
+  daemon-restart reconstruction, persistent state, and PTY/refusal behavior are
+  covered by tests and remain gated on end-to-end runtime verification.*
 - [ ] 19.3 **gVisor backend.** Wire `runsc` through the seam, add
   `--isolation gvisor`, `allowed_isolation` policy, agent-profile enforcement
   and a `vessel doctor` handler report. Acceptance: the same image runs under

@@ -30,7 +30,9 @@ use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
 use nix::unistd::{ForkResult, Pid};
 use serde::{Deserialize, Serialize};
 
+use crate::oci_bundle::write_oci_bundle;
 use crate::policy::{PolicyDecision, PolicyEngine};
+use crate::runtime_handler::{OciRuntimeHandler, RuntimeHandler};
 use crate::store::ContainerStore;
 use vessel_core::caps;
 use vessel_core::config::{
@@ -170,6 +172,12 @@ pub struct RunOptions {
     /// Seconds to wait after the stop signal before SIGKILL (default 10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_timeout: Option<u64>,
+    /// Opt-in external OCI runtime handler. Neither field activates the
+    /// handler unless both binary and state-root paths are configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_handler_binary: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_handler_root: Option<PathBuf>,
 }
 
 pub struct Engine {
@@ -307,7 +315,7 @@ pub struct Running {
     config: ContainerConfig,
     init_pid: Option<i32>,
     store: ContainerStore,
-    handle: ChildHandle,
+    handle: RunningHandle,
     cgroup: Cgroup,
     state: ContainerState,
     network: Option<Allocation>,
@@ -318,6 +326,11 @@ pub struct Running {
     /// supervision loop keeps `vessel-shim` single-threaded; no background
     /// thread is created.
     health: Option<HealthRuntime>,
+}
+
+enum RunningHandle {
+    Native(ChildHandle),
+    External(Arc<dyn RuntimeHandler>),
 }
 
 impl Running {
@@ -346,7 +359,17 @@ impl Running {
     /// Namespace descriptors captured at startup, for `exec` in rootless mode
     /// where the container's `/proc/<pid>/ns` is not readable by the shim.
     pub fn namespace_fds(&self) -> Option<vessel_runtime::exec::NamespaceFds> {
-        self.handle.namespaces().map(|namespaces| namespaces.fds())
+        match &self.handle {
+            RunningHandle::Native(handle) => handle.namespaces().map(|namespaces| namespaces.fds()),
+            RunningHandle::External(_) => None,
+        }
+    }
+
+    pub fn external_handler(&self) -> Option<Arc<dyn RuntimeHandler>> {
+        match &self.handle {
+            RunningHandle::External(handler) => Some(Arc::clone(handler)),
+            RunningHandle::Native(_) => None,
+        }
     }
 
     /// Non-blocking check used by the shim's supervision loop.
@@ -355,9 +378,33 @@ impl Running {
             return Ok(None);
         }
         self.tick_health();
-        match self.handle.try_wait()? {
-            None => Ok(None),
-            Some(exit) => self.finish(Ok(exit)).map(Some),
+        match &mut self.handle {
+            RunningHandle::Native(handle) => match handle.try_wait()? {
+                None => Ok(None),
+                Some(exit) => self.finish(Ok(exit)).map(Some),
+            },
+            RunningHandle::External(handler) => {
+                let state = handler.state(&self.id)?;
+                match state.status.as_str() {
+                    "running" | "created" => Ok(None),
+                    "stopped" | "exited" => match state.exit_code {
+                        Some(code) => self
+                            .finish(Ok(Exit {
+                                code,
+                                signal: state.signal,
+                            }))
+                            .map(Some),
+                        None => self
+                            .finish(Err(VesselError::RuntimeSetup(
+                                "external OCI runtime state omitted the container exit code".into(),
+                            )))
+                            .map(Some),
+                    },
+                    status => Err(VesselError::RuntimeSetup(format!(
+                        "external OCI runtime returned unknown container status {status:?}"
+                    ))),
+                }
+            }
         }
     }
 
@@ -365,10 +412,29 @@ impl Running {
     pub fn wait(mut self) -> Result<i32, VesselError> {
         loop {
             self.tick_health();
-            match self.handle.try_wait() {
-                Ok(Some(exit)) => return self.finish(Ok(exit)),
-                Ok(None) => sleep(Duration::from_millis(50)),
-                Err(error) => return self.finish(Err(error)),
+            match &mut self.handle {
+                RunningHandle::Native(handle) => match handle.try_wait() {
+                    Ok(Some(exit)) => return self.finish(Ok(exit)),
+                    Ok(None) => sleep(Duration::from_millis(50)),
+                    Err(error) => return self.finish(Err(error)),
+                },
+                RunningHandle::External(handler) => match handler.state(&self.id) {
+                    Ok(state) if matches!(state.status.as_str(), "running" | "created") => {
+                        sleep(Duration::from_millis(50))
+                    }
+                    Ok(state) => {
+                        return match state.exit_code {
+                            Some(code) => self.finish(Ok(Exit {
+                                code,
+                                signal: state.signal,
+                            })),
+                            None => self.finish(Err(VesselError::RuntimeSetup(
+                                "external OCI runtime state omitted the container exit code".into(),
+                            ))),
+                        }
+                    }
+                    Err(error) => return self.finish(Err(error)),
+                },
             }
         }
     }
@@ -517,6 +583,19 @@ impl Running {
         }
         for proxy in &mut self.proxies {
             proxy.stop();
+        }
+        if let RunningHandle::External(handler) = &self.handle {
+            if let Err(error) = handler.delete(&self.id) {
+                tracing::warn!(id = %self.id, %error, "cannot delete external runtime container");
+            }
+            let bundle =
+                paths::container_runtime_dir_for(&self.id, self.config.rootless.unwrap_or(false))
+                    .join("oci-bundle");
+            if let Err(error) = fs::remove_dir_all(&bundle) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(id = %self.id, %error, "cannot remove OCI bundle");
+                }
+            }
         }
         self.proxies.clear();
         if let Some(mut session) = self.rootless_net.take() {
@@ -877,6 +956,8 @@ impl Engine {
             stop_signal: options.stop_signal.clone(),
             stop_timeout: options.stop_timeout,
             overlay_lowerdir,
+            runtime_handler_binary: options.runtime_handler_binary.clone(),
+            runtime_handler_root: options.runtime_handler_root.clone(),
             creator_uid: options.principal.as_ref().map(|p| p.uid),
             creator_gid: options.principal.as_ref().map(|p| p.gid),
             rootless: options.rootless,
@@ -966,7 +1047,17 @@ impl Engine {
             }
         }
 
-        let cgroup = match Cgroup::create(&id, &config.limits, config.rootless.unwrap_or(false)) {
+        let cgroup_result = match (
+            config.runtime_handler_binary.as_ref(),
+            config.runtime_handler_root.as_ref(),
+        ) {
+            (None, None) => Cgroup::create(&id, &config.limits, config.rootless.unwrap_or(false)),
+            (Some(_), Some(_)) => Ok(Cgroup::unmanaged()),
+            _ => Err(VesselError::RuntimeSetup(
+                "external runtime handler requires both binary and state-root paths".into(),
+            )),
+        };
+        let cgroup = match cgroup_result {
             Ok(cgroup) => cgroup,
             Err(error) => {
                 self.finish_failed(&store, &config, &error);
@@ -1246,7 +1337,7 @@ impl Engine {
                 config,
                 init_pid: Some(init_pid),
                 store: store.clone(),
-                handle,
+                handle: RunningHandle::Native(handle),
                 cgroup,
                 state: running,
                 network,
@@ -1285,6 +1376,126 @@ impl Engine {
     pub fn restart(&self, selector: &str) -> Result<Running, VesselError> {
         let prepared = self.prepare_restart(selector)?;
         self.start(prepared)
+    }
+
+    /// Starts a prepared container through an explicitly selected external
+    /// OCI runtime handler. The native spawn path is never used or implied.
+    pub fn start_with_handler(
+        &self,
+        prepared: Prepared,
+        handler: Arc<dyn RuntimeHandler>,
+    ) -> Result<Running, VesselError> {
+        let Prepared {
+            config,
+            spec: _,
+            cgroup,
+            store,
+            _netns_target,
+        } = prepared;
+
+        let runtime_dir =
+            paths::container_runtime_dir_for(&config.id, config.rootless.unwrap_or(false));
+        fs::create_dir_all(&runtime_dir).map_err(|error| {
+            VesselError::Filesystem(format!(
+                "cannot create external runtime directory {}: {error}",
+                runtime_dir.display()
+            ))
+        })?;
+        let bundle = runtime_dir.join("oci-bundle");
+        if bundle.exists() {
+            fs::remove_dir_all(&bundle).map_err(|error| {
+                VesselError::Filesystem(format!(
+                    "cannot remove previous OCI bundle {}: {error}",
+                    bundle.display()
+                ))
+            })?;
+        }
+        if let Err(error) = write_oci_bundle(&config, &bundle) {
+            let _ = cgroup.remove();
+            self.finish_failed(&store, &config, &error);
+            return Err(error);
+        }
+
+        if let Err(error) = handler.create(&config.id, &bundle) {
+            let _ = cgroup.remove();
+            if bundle.exists() {
+                let _ = fs::remove_dir_all(&bundle);
+            }
+            self.finish_failed(&store, &config, &error);
+            return Err(error);
+        }
+        if let Err(error) = handler.start(&config.id) {
+            let _ = handler.delete(&config.id);
+            let _ = cgroup.remove();
+            if bundle.exists() {
+                let _ = fs::remove_dir_all(&bundle);
+            }
+            self.finish_failed(&store, &config, &error);
+            return Err(error);
+        }
+        let handler_state = match handler.state(&config.id) {
+            Ok(state) => state,
+            Err(error) => {
+                let _ = handler.delete(&config.id);
+                let _ = cgroup.remove();
+                if bundle.exists() {
+                    let _ = fs::remove_dir_all(&bundle);
+                }
+                self.finish_failed(&store, &config, &error);
+                return Err(error);
+            }
+        };
+        if !matches!(handler_state.status.as_str(), "running" | "created") {
+            let error = VesselError::RuntimeSetup(format!(
+                "external OCI runtime returned unexpected start status {:?}",
+                handler_state.status
+            ));
+            let _ = handler.delete(&config.id);
+            let _ = cgroup.remove();
+            if bundle.exists() {
+                let _ = fs::remove_dir_all(&bundle);
+            }
+            self.finish_failed(&store, &config, &error);
+            return Err(error);
+        }
+
+        let pid = handler_state.pid.unwrap_or(-1);
+        let restart_count = store
+            .find(&config.id)
+            .map(|container| container.state.restart_count)
+            .unwrap_or(0);
+        let mut running = ContainerState::running(pid, None, now_unix());
+        running.restart_count = restart_count;
+        if let Err(error) = store.update_state(&config.id, &running) {
+            let _ = handler.kill(&config.id, "KILL");
+            let _ = handler.delete(&config.id);
+            let _ = cgroup.remove();
+            if bundle.exists() {
+                let _ = fs::remove_dir_all(&bundle);
+            }
+            return Err(VesselError::Filesystem(format!(
+                "cannot record running state for {}: {error}",
+                config.id
+            )));
+        }
+        if let Err(error) = cgroup.remove() {
+            tracing::warn!(id = %config.id, %error, "cannot remove unused native cgroup for external runtime");
+        }
+
+        Ok(Running {
+            id: config.id.clone(),
+            config,
+            init_pid: Some(pid),
+            store: store.clone(),
+            handle: RunningHandle::External(handler),
+            cgroup,
+            state: running,
+            network: None,
+            rootless_net: None,
+            proxies: Vec::new(),
+            finished: false,
+            health: None,
+        })
     }
 
     /// Lists containers, reconciling stale `running` records first. Without
@@ -1409,6 +1620,15 @@ impl Engine {
         let container = self.store.find(selector)?;
         if container.state.status != ContainerStatus::Running {
             return Err(VesselError::ContainerNotRunning(container.name));
+        }
+        if let (Some(binary), Some(root)) = (
+            container.config.runtime_handler_binary.as_ref(),
+            container.config.runtime_handler_root.as_ref(),
+        ) {
+            let handler = OciRuntimeHandler::new(binary.clone(), root.clone())?;
+            let signal_name = format!("{signal:?}");
+            let signal_name = signal_name.strip_prefix("SIG").unwrap_or(&signal_name);
+            return handler.kill(&container.id, signal_name);
         }
         let pid = container.state.pid.ok_or_else(|| {
             VesselError::RuntimeSetup(format!(
@@ -1631,30 +1851,51 @@ impl Engine {
                     container.name
                 )));
             }
-            let pid = container.state.pid.ok_or_else(|| {
-                VesselError::RuntimeSetup(format!(
-                    "container {} is marked running without a pid",
-                    container.name
-                ))
-            })?;
-            let start_time = container.state.pid_start_time.ok_or_else(|| {
-                VesselError::RuntimeSetup(format!(
-                    "container {} has no recorded process start time; refusing to kill by pid",
-                    container.name
-                ))
-            })?;
-            if process::is_same_process(pid, Some(start_time)) {
-                match kill(Pid::from_raw(pid), Signal::SIGKILL) {
-                    Ok(()) => {}
-                    Err(nix::errno::Errno::ESRCH) => {}
-                    Err(error) => {
-                        return Err(VesselError::RuntimeSetup(format!(
-                            "cannot kill container {} (pid {pid}): {error}",
-                            container.name
-                        )))
+            if let (Some(binary), Some(root)) = (
+                container.config.runtime_handler_binary.as_ref(),
+                container.config.runtime_handler_root.as_ref(),
+            ) {
+                let handler = OciRuntimeHandler::new(binary.clone(), root.clone())?;
+                handler.kill(&container.id, "KILL")?;
+                let deadline = Instant::now() + STOP_TIMEOUT;
+                loop {
+                    if self.store.find(&container.id)?.state.status != ContainerStatus::Running {
+                        break;
                     }
+                    if Instant::now() >= deadline {
+                        return Err(VesselError::RuntimeSetup(format!(
+                            "timed out waiting for external runtime container {} to stop",
+                            container.name
+                        )));
+                    }
+                    sleep(STOP_POLL);
                 }
-                wait_until_gone(pid, container.state.pid_start_time)?;
+            } else {
+                let pid = container.state.pid.ok_or_else(|| {
+                    VesselError::RuntimeSetup(format!(
+                        "container {} is marked running without a pid",
+                        container.name
+                    ))
+                })?;
+                let start_time = container.state.pid_start_time.ok_or_else(|| {
+                    VesselError::RuntimeSetup(format!(
+                        "container {} has no recorded process start time; refusing to kill by pid",
+                        container.name
+                    ))
+                })?;
+                if process::is_same_process(pid, Some(start_time)) {
+                    match kill(Pid::from_raw(pid), Signal::SIGKILL) {
+                        Ok(()) => {}
+                        Err(nix::errno::Errno::ESRCH) => {}
+                        Err(error) => {
+                            return Err(VesselError::RuntimeSetup(format!(
+                                "cannot kill container {} (pid {pid}): {error}",
+                                container.name
+                            )))
+                        }
+                    }
+                    wait_until_gone(pid, container.state.pid_start_time)?;
+                }
             }
         }
 
@@ -1694,6 +1935,63 @@ impl Engine {
     /// cgroups. This is the daemon's startup reconciliation.
     pub fn reconcile(&self) -> Result<(), VesselError> {
         for mut container in self.store.list()? {
+            if container.state.status == ContainerStatus::Running
+                && (container.config.runtime_handler_binary.is_some()
+                    || container.config.runtime_handler_root.is_some())
+            {
+                let handler_state = match (
+                    container.config.runtime_handler_binary.as_ref(),
+                    container.config.runtime_handler_root.as_ref(),
+                ) {
+                    (Some(binary), Some(root)) => {
+                        OciRuntimeHandler::new(binary.clone(), root.clone())
+                            .and_then(|handler| handler.state(&container.id))
+                    }
+                    _ => Err(VesselError::RuntimeSetup(
+                        "persisted external runtime handler configuration is incomplete".into(),
+                    )),
+                };
+                let reason = match handler_state {
+                    Ok(state) if matches!(state.status.as_str(), "running" | "created") => {
+                        continue;
+                    }
+                    Ok(state)
+                        if matches!(state.status.as_str(), "stopped" | "exited")
+                            && state.exit_code.is_some() =>
+                    {
+                        container.state.status = ContainerStatus::Exited;
+                        container.state.exit_code = state.exit_code;
+                        container.state.signal = state.signal;
+                        container.state.reason = Some(
+                            if state.signal.is_some() {
+                                "signaled"
+                            } else {
+                                "exited"
+                            }
+                            .into(),
+                        );
+                        container.state.reason_detail = None;
+                        container.state.finished_at = Some(now_unix());
+                        let _ = self.store.update_state(&container.id, &container.state);
+                        continue;
+                    }
+                    Ok(state) => format!(
+                        "external runtime state {:?} has no trustworthy exit status",
+                        state.status
+                    ),
+                    Err(error) => format!("cannot reconcile external runtime: {error}"),
+                };
+                container.state.status = ContainerStatus::Dead;
+                container.state.reason = Some("runtime_error".into());
+                container.state.reason_detail = Some(format!(
+                    "external runtime state reconciliation failed: {reason}"
+                ));
+                container.state.finished_at = Some(now_unix());
+                if let Err(error) = self.store.update_state(&container.id, &container.state) {
+                    tracing::warn!(id = %container.id, %error, "cannot record external runtime reconciliation");
+                }
+                continue;
+            }
             let lost = match container.state.status {
                 ContainerStatus::Running => !container
                     .state
@@ -2989,6 +3287,8 @@ mod tests {
             creator_gid: None,
             rootless: None,
             overlay_lowerdir: None,
+            runtime_handler_binary: None,
+            runtime_handler_root: None,
         }
     }
 

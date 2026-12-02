@@ -2531,6 +2531,8 @@ pub fn parse_create_body(
             .and_then(|v| v.as_str())
             .map(String::from),
         stop_timeout: host_config.get("StopTimeout").and_then(|v| v.as_u64()),
+        runtime_handler_binary: None,
+        runtime_handler_root: None,
     };
 
     if let Some(name) = &options.name {

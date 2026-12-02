@@ -526,6 +526,8 @@ mod tests {
             creator_uid: None,
             creator_gid: None,
             rootless: None,
+            runtime_handler_binary: None,
+            runtime_handler_root: None,
         }
     }
 

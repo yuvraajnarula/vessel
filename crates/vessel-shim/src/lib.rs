@@ -20,6 +20,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Error as IoError, ErrorKind, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -28,14 +29,14 @@ use nix::unistd::setsid;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use vessel_core::config::ContainerStatus;
+use vessel_core::config::{ContainerConfig, ContainerStatus};
 use vessel_core::events::EventLog;
 use vessel_core::paths;
 use vessel_core::VesselError;
 use vessel_engine::{Engine, Prepared, RunOptions, Running};
 pub use vessel_engine::{
-    HandlerExec, HandlerExecProcess, HandlerExecStdio, HandlerState, OciRuntimeHandler,
-    RuntimeHandler,
+    HandlerExec, HandlerExecProcess, HandlerExecStdio, HandlerExecUser, HandlerState,
+    OciRuntimeHandler, RuntimeHandler,
 };
 
 mod io;
@@ -327,6 +328,16 @@ pub fn run(id: String, rootless: bool) -> Result<()> {
         };
 
         let config = prepared.config.clone();
+        let handler = match configured_handler(&config) {
+            Ok(handler) => handler,
+            Err(error) => {
+                record_failure(&engine, &events, &id, &mut status, &error);
+                write_error(&runtime_dir, &status);
+                serve_failure(&listener, &status);
+                cleanup(&socket_path, &runtime_dir);
+                return Ok(());
+            }
+        };
         let name = config.name.clone();
         let policy = config.restart.clone();
         let remove_on_exit = config.remove_on_exit;
@@ -356,7 +367,7 @@ pub fn run(id: String, rootless: bool) -> Result<()> {
                 return Ok(());
             }
         };
-        let mut sessions = match Sessions::new(&id, rootless) {
+        let mut sessions = match Sessions::new(&id, rootless, handler.clone()) {
             Ok(sessions) => sessions,
             Err(error) => {
                 let error =
@@ -370,7 +381,7 @@ pub fn run(id: String, rootless: bool) -> Result<()> {
         };
         emit(&events, "create", &id, &name, BTreeMap::new());
 
-        let running = match start_capturing(&engine, prepared, &mut console) {
+        let running = match start_capturing(&engine, prepared, &mut console, handler.clone()) {
             Ok(running) => running,
             Err(error) => {
                 record_failure(&engine, &events, &id, &mut status, &error);
@@ -564,11 +575,34 @@ fn start_capturing(
     engine: &Engine,
     prepared: Prepared,
     console: &mut ContainerIo,
+    handler: Option<Arc<dyn RuntimeHandler>>,
 ) -> std::result::Result<Running, VesselError> {
     console.redirect_to_container();
-    let result = engine.start(prepared);
+    let result = match handler {
+        Some(handler) => engine.start_with_handler(prepared, handler),
+        None => engine.start(prepared),
+    };
     console.after_start();
     result
+}
+
+fn configured_handler(
+    config: &ContainerConfig,
+) -> std::result::Result<Option<Arc<dyn RuntimeHandler>>, VesselError> {
+    match (
+        config.runtime_handler_binary.as_deref(),
+        config.runtime_handler_root.as_deref(),
+    ) {
+        (None, None) => Ok(None),
+        (Some(binary), Some(root)) if !binary.as_os_str().is_empty() && !root.as_os_str().is_empty() => {
+            let handler = OciRuntimeHandler::new(binary.to_path_buf(), root.to_path_buf())?;
+            Ok(Some(Arc::new(handler)))
+        }
+        _ => Err(VesselError::InvalidArgument(
+            "external runtime handler requires both VESSEL_RUNTIME_HANDLER_BIN and VESSEL_RUNTIME_HANDLER_ROOT"
+                .into(),
+        )),
+    }
 }
 
 fn accept_control(listener: &UnixListener, context: &mut ControlContext<'_>) {

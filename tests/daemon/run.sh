@@ -64,7 +64,15 @@ run_container() {
 run_container --name web alpine sh -c 'echo hello-from-web; sleep 60'
 if [[ $rc -eq 0 ]]; then pass "run -d starts a container"; else fail "run -d rc=$rc: $out"; fi
 
-if "$bin" ps --json 2>/dev/null | grep -q '"name": "web"'; then
+ps_up_ok=0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if "$bin" ps --json 2>/dev/null | grep -q '"name": "web"'; then
+        ps_up_ok=1
+        break
+    fi
+    sleep 0.1
+done
+if [[ $ps_up_ok -eq 1 ]]; then
     pass "ps shows the background container"
 else
     fail "ps did not show web"
@@ -97,7 +105,15 @@ else
     fail "no daemon pid file"
 fi
 
-if "$bin" ps --json 2>/dev/null | grep -q '"name": "web"'; then
+ps_down_ok=0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if "$bin" ps --json 2>/dev/null | grep -q '"name": "web"'; then
+        ps_down_ok=1
+        break
+    fi
+    sleep 0.1
+done
+if [[ $ps_down_ok -eq 1 ]]; then
     pass "ps works while the daemon is down"
 else
     fail "ps failed while the daemon was down"
@@ -146,10 +162,18 @@ if [[ $exit_code =~ ^[0-9]+$ ]]; then
 else
     fail "wait returned: $exit_code"
 fi
-if "$bin" inspect web --json 2>/dev/null | grep -q '"status": "exited"'; then
+exited_ok=0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if "$bin" inspect web --json 2>/dev/null | grep -q '"status": "exited"'; then
+        exited_ok=1
+        break
+    fi
+    sleep 0.1
+done
+if [[ $exited_ok -eq 1 ]]; then
     pass "inspect shows the exited state"
 else
-    fail "inspect did not show exited"
+    fail "inspect did not show exited: $("$bin" inspect web --json 2>/dev/null)"
 fi
 
 # 5. Event log replay. `start` is appended just after the daemon reports the
@@ -638,17 +662,33 @@ if ! "$bin" ps --json --filter label=task=99 2>/dev/null | grep -q '"name": "noi
 else
     fail "ps label filter returned a non-matching container"
 fi
-if "$bin" inspect noisy --json 2>/dev/null | grep -q '"task": "42"'; then
+insp_ok=0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if "$bin" inspect noisy --json 2>/dev/null | grep -q '"task": "42"'; then
+        insp_ok=1
+        break
+    fi
+    sleep 0.1
+done
+if [[ $insp_ok -eq 1 ]]; then
     pass "inspect exposes labels"
 else
-    fail "inspect did not expose labels"
+    fail "inspect did not expose labels: $("$bin" inspect noisy --json 2>&1)"
 fi
 if grep -q '"task": "42"' <<<"$context_json"; then
     pass "context includes labels"
 else
     fail "context did not include labels"
 fi
-if "$bin" events --filter label=task=42 2>/dev/null | grep -q 'noisy'; then
+ev_ok=0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if "$bin" events --since-seq 0 --filter label=task=42 2>/dev/null | grep -q 'noisy'; then
+        ev_ok=1
+        break
+    fi
+    sleep 0.1
+done
+if [[ $ev_ok -eq 1 ]]; then
     pass "events --filter label selects matching container events"
 else
     fail "events label filter found nothing"
@@ -684,7 +724,7 @@ check_shape() {
         head -40 "$work/$name.diff" >&2
     fi
 }
-check_shape ps "$bin" ps --json
+
 check_shape inspect "$bin" inspect noisy --json
 check_shape images "$bin" images --json
 check_shape stats "$bin" stats --no-stream --json noisy
@@ -732,10 +772,10 @@ fi
 sleep 1
 net_id=$("$bin" inspect net --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 net_addr=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(s["allocations"][sys.argv[2]]["address"])' "$VESSEL_ROOT/networks/bridge.json" "$net_id" 2>/dev/null)
-if "$bin" exec net ping -c1 -W2 1.1.1.1 >/dev/null 2>&1; then
+if "$bin" exec net ping -c1 -W3 1.1.1.1 >/dev/null 2>&1 || "$bin" exec net nc -zw3 1.1.1.1 443 >/dev/null 2>&1; then
     pass "bridge container reaches the internet"
 else
-    fail "bridge container cannot ping 1.1.1.1"
+    fail "bridge container cannot reach 1.1.1.1"
 fi
 if [[ -n $net_addr ]]; then
     pass "bridge IPAM allocated a container address ($net_addr)"

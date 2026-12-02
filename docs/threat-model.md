@@ -33,6 +33,14 @@ containers, and the WebAssembly runtime (`wasmtime`, phase 13.2).
 4. **Image → store.** Images are content-addressed by digest. Unpack is
    hostile-layer-tolerant (fuzz target in `fuzz/`). Blobs are never executed;
    only layer snapshots become overlay lowerdirs.
+5. **Shim → external runtime handler.** When both handler paths are configured
+   by the daemon, the shim writes a constrained OCI bundle under Vessel's
+   runtime directory and invokes the configured host executable for
+   create/start/state/exec/kill/delete. The handler receives the bundle path,
+   container rootfs path, process arguments and environment, and control over
+   the container lifecycle. Its state is consulted during daemon restart
+   reconciliation; the shim remains responsible for logs, exec sessions and
+   recording exit state.
 
 ## Threat model
 
@@ -46,6 +54,7 @@ containers, and the WebAssembly runtime (`wasmtime`, phase 13.2).
 | Egress to attacker host from remote run | Network / data | `allowed_egress` allowlist (default registries/github), `*` is admin-only | Default-deny not applied to rootful admin profile by default |
 | Disk exhaustion denial of service | Data root | `E_DISK_FULL` (`VESSEL_MIN_FREE`, default 10 MiB), `vessel system prune`, automatic GC | No quota per user/image yet |
 | State file corruption | Container state | Atomic writes, corrupt records skipped on load, schema migration, future-schema refusal | Partial writes during power loss not crash-tested |
+| Compromised or misconfigured external runtime | Host and container isolation | Handler selection is opt-in and daemon-configured; incomplete configuration and unsupported bundle settings fail closed, with no native fallback | The runtime executable is fully trusted and runs with the daemon's privileges; a malicious or vulnerable handler can compromise the host or weaken container isolation |
 
 ## Security assumptions
 
@@ -56,6 +65,12 @@ containers, and the WebAssembly runtime (`wasmtime`, phase 13.2).
   cannot apply memory limits.
 - The admin profile can override allowlists (`*`). Operators should review
   `vessel policy show` before granting admin.
+- An external OCI runtime handler is a privileged host component, not an
+  isolation boundary. Only install a trusted runtime binary and protect its
+  executable and state-root paths from untrusted writers. Bundle data includes
+  workload-controlled arguments and environment and must be treated as
+  untrusted input by the handler. The current seam supports only its documented
+  minimal bundle subset; unsupported settings are refused before dispatch.
 
 ## Review cadence
 
